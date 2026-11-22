@@ -101,7 +101,7 @@ public final class StructureFinderXaeroBridge {
     static Component nearbyResultsLink() {
         register();
         return Component.translatable("chat.spark_fix.structure_finder.nearby_results")
-                .withStyle(Style.EMPTY.withColor(0x87B1F9)
+                .withStyle(Style.EMPTY.withColor(0x9BD5B5)
                         .withClickEvent(new ClickEvent.RunCommand("/spark_fix " + RESULTS_COMMAND)));
     }
 
@@ -148,7 +148,7 @@ public final class StructureFinderXaeroBridge {
     }
 
     private static Component resultsPageLink(String key, int page) {
-        return Component.translatable(key).withStyle(Style.EMPTY.withColor(0x87B1F9)
+        return Component.translatable(key).withStyle(Style.EMPTY.withColor(0x9BD5B5)
                 .withClickEvent(new ClickEvent.RunCommand("/spark_fix " + RESULTS_COMMAND + " " + page)));
     }
 

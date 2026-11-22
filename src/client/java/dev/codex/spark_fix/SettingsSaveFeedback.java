@@ -9,12 +9,12 @@ import net.minecraft.network.chat.Component;
 import java.util.List;
 
 /** Shared failure feedback for the ordinary and optional settings layouts. */
-final class SettingsSaveFeedback {
+public final class SettingsSaveFeedback {
     private static final SystemToast.SystemToastId SAVE_FAILURE_TOAST = new SystemToast.SystemToastId();
 
     private SettingsSaveFeedback() { }
 
-    static boolean saveNow() {
+    public static boolean saveNow() {
         if (SparkFixConfig.trySave()) return true;
         Minecraft client = Minecraft.getInstance();
         if (client != null && client.gui != null && client.gui.toastManager() != null) {

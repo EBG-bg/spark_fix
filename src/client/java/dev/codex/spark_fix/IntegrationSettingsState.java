@@ -16,6 +16,7 @@ final class IntegrationSettingsState {
     private boolean reiRecipeBridge;
     private boolean litematica;
     private boolean structureFinder;
+    private boolean collectPlayers;
     private ReiInlineSettings reiSettings;
     private boolean reiSettingsLoaded;
     private List<Component> saveFailures = List.of();
@@ -25,6 +26,7 @@ final class IntegrationSettingsState {
         this.reiRecipeBridge = SparkFixConfig.reiRecipeBridgeEnabled();
         this.litematica = SparkFixConfig.litematicaEnabled();
         this.structureFinder = SparkFixConfig.structureFinderEnabled();
+        this.collectPlayers = SparkFixConfig.collectPlayersEnabled();
     }
 
     boolean adofaigo() {
@@ -75,6 +77,12 @@ final class IntegrationSettingsState {
 
     void structureFinder(boolean value) { structureFinder = value; }
 
+    boolean collectPlayers() { return collectPlayers; }
+
+    void collectPlayers(boolean value) { collectPlayers = value; }
+
+    boolean anyEnabled() { return adofaigo || reiRecipeBridge || litematica || structureFinder || collectPlayers; }
+
     boolean structureFinderPendingRestart() {
         return structureFinder != SparkFixConfig.structureFinderEnabledAtStartup();
     }
@@ -106,7 +114,12 @@ final class IntegrationSettingsState {
         SparkFixConfig.setLitematicaEnabled(this.litematica);
         SparkFixConfig.setStructureFinderEnabled(this.structureFinder);
         List<Component> failed = new ArrayList<>();
-        if (!SparkFixConfig.trySave()) failed.add(Component.translatable("config.spark_fix.title"));
+        boolean previousCollectPlayers = SparkFixConfig.collectPlayersEnabled();
+        SparkFixConfig.setCollectPlayersEnabled(this.collectPlayers);
+        if (!SparkFixConfig.trySave()) {
+            SparkFixConfig.setCollectPlayersEnabled(previousCollectPlayers);
+            failed.add(Component.translatable("config.spark_fix.title"));
+        }
         if (reiSettings != null && reiSettings.saveFailed() && !reiSettings.trySave()) {
             failed.add(Component.literal("REI Recipe Bridge"));
         }

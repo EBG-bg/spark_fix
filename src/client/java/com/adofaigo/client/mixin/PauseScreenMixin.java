@@ -50,9 +50,10 @@ public abstract class PauseScreenMixin extends Screen {
         }
 
         int x = Math.max(4, firstIconX - 24);
-        this.addRenderableWidget(new AdofoigoIconButton(x, rowY, button -> {
+        AdofoigoIconButton icon = this.addRenderableWidget(new AdofoigoIconButton(x, rowY, button -> {
             SteamLauncher.launchOrFocus();
             minecraft.setScreenAndShow(null);
         }));
+        icon.registerGestureOverlay(pauseScreen);
     }
 }

@@ -29,6 +29,7 @@ final class LitematicaNumericWidget extends AbstractWidget {
     private AbstractWidget focused;
     private boolean syncing;
     private boolean draftDirty;
+    private boolean invalidDraft;
     private Component feedback;
 
     LitematicaNumericWidget(Font font, Object option, String name, int width) {
@@ -38,7 +39,9 @@ final class LitematicaNumericWidget extends AbstractWidget {
         integer = LitematicaConfigDiscovery.integerOption(option);
         minimum = LitematicaConfigDiscovery.number(option, integer ? "getMinIntegerValue" : "getMinDoubleValue");
         maximum = LitematicaConfigDiscovery.number(option, integer ? "getMaxIntegerValue" : "getMaxDoubleValue");
-        input = new EditBox(font, 0, 0, width, 20, getMessage());
+        input = new EditBox(font, 0, (20 - font.lineHeight) / 2, width, font.lineHeight + 2, getMessage());
+        input.setBordered(false);
+        input.setTextShadow(false);
         input.setMaxLength(64);
         input.setValue(LitematicaConfigDiscovery.value(option));
         input.setResponder(this::edit);
@@ -91,7 +94,8 @@ final class LitematicaNumericWidget extends AbstractWidget {
         if (syncing) return;
         draftDirty = true;
         feedback = null;
-        input.setTextColor(parseDraft(text) == null ? 0xFFFF7272 : 0xFFE0E0E0);
+        invalidDraft = parseDraft(text) == null;
+        input.setTextColor(invalidDraft ? IntegrationSettingsStyle.CONTROL_ERROR : IntegrationSettingsStyle.TITLE);
     }
 
     private Double parseDraft(String text) {
@@ -150,13 +154,16 @@ final class LitematicaNumericWidget extends AbstractWidget {
         try { if (!input.getValue().equals(current)) input.setValue(current); }
         finally { syncing = false; }
         draftDirty = false;
+        invalidDraft = false;
         input.setTextColor(0xFFE0E0E0);
         slider.sync();
     }
 
     @Override protected void extractWidgetRenderState(GuiGraphicsExtractor graphics, int x, int y, float tick) {
         if (!input.isFocused() && option instanceof LitematicaRenderLayerSettings.Setting) syncFromOption();
-        body().extractRenderState(graphics, x, y, tick);
+        var body = body();
+        body.extractRenderState(graphics, x, y, tick);
+        if (body == input) IntegrationSettingsStyle.underline(graphics, input, input.isMouseOver(x, y), invalidDraft);
         toggle.extractRenderState(graphics, x, y, tick);
     }
 
@@ -203,12 +210,12 @@ final class LitematicaNumericWidget extends AbstractWidget {
             int trackLeft = getX() + HANDLE_WIDTH / 2;
             int trackRight = getX() + getWidth() - HANDLE_WIDTH / 2;
             int trackY = getY() + 15;
-            graphics.fill(trackLeft, trackY, trackRight, trackY + 2, 0x8064778D);
-            graphics.fill(trackLeft, trackY, center, trackY + 2, 0xFF87B1F9);
+            graphics.fill(trackLeft, trackY, trackRight, trackY + 2, IntegrationSettingsStyle.SCROLL_TRACK);
+            graphics.fill(trackLeft, trackY, center, trackY + 2, IntegrationSettingsStyle.ACCENT);
             IntegrationSettingsStyle.roundedRect(graphics, center - 2, getY() + 11, 4, 8, 2,
-                    isHovered() || isFocused() ? 0xFFFFFFFF : 0xFFE5F0FF);
+                    isHovered() || isFocused() ? IntegrationSettingsStyle.TITLE : IntegrationSettingsStyle.MUTED);
             graphics.text(font, getMessage(), getX() + (getWidth() - font.width(getMessage())) / 2,
-                    getY() + 1, 0xFFEAF3FF);
+                    getY() + 1, IntegrationSettingsStyle.TITLE);
             handleCursor(graphics);
         }
         @Override protected void applyValue() {

@@ -77,9 +77,9 @@ final class LitematicaModuleButton extends AbstractWidget {
     @Override protected void extractWidgetRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float tick) {
         int x = getX();
         int y = getY();
-        IntegrationSettingsStyle.roundedRect(graphics, x, y, SIZE, SIZE, 6, 0xA087B1F9);
+        IntegrationSettingsStyle.roundedRect(graphics, x, y, SIZE, SIZE, 6, IntegrationSettingsStyle.CONTROL_BORDER);
         IntegrationSettingsStyle.roundedRect(graphics, x + 1, y + 1, SIZE - 2, SIZE - 2, 5,
-                isHoveredOrFocused() ? 0xBF355071 : 0x801A2B43);
+                isHoveredOrFocused() ? IntegrationSettingsStyle.CONTROL_HOVER : IntegrationSettingsStyle.CONTROL_NORMAL);
         Optional<Identifier> icon = ICONS.computeIfAbsent(module.id(), ignored -> loadIcon());
         if (icon.isPresent()) {
             graphics.blit(icon.get(), x + 3, y + 3, SIZE - 6, SIZE - 6, 0, 1, 0, 1);
@@ -89,8 +89,8 @@ final class LitematicaModuleButton extends AbstractWidget {
         }
         int badgeX = x + SIZE - 10;
         int badgeY = y + SIZE - 10;
-        IntegrationSettingsStyle.roundedRect(graphics, badgeX - 1, badgeY - 1, 11, 11, 4, 0xEE17283B);
-        int color = shown ? 0xFF56D886 : 0xFFFF7272;
+        IntegrationSettingsStyle.roundedRect(graphics, badgeX - 1, badgeY - 1, 11, 11, 4, 0xEE242B26);
+        int color = shown ? IntegrationSettingsStyle.SUCCESS : IntegrationSettingsStyle.CONTROL_ERROR;
         if (shown) {
             for (int i = 0; i < 3; i++) graphics.fill(badgeX + i, badgeY + 3 + i, badgeX + i + 2, badgeY + 5 + i, color);
             for (int i = 0; i < 5; i++) graphics.fill(badgeX + 3 + i, badgeY + 5 - i, badgeX + 5 + i, badgeY + 7 - i, color);

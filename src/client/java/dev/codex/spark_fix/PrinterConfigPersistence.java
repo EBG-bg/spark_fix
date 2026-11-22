@@ -69,9 +69,9 @@ public final class PrinterConfigPersistence {
             JsonObject merged = select(previous, archive, profile);
             merge(merged, current.getAsJsonObject());
             remember(archive, profile, merged);
-            writeAtomically(archivePath(file), archive);
             mark(merged, profile);
             writeAtomically(file, merged);
+            writeAtomically(archivePath(file), archive);
             return true;
         } catch (IOException | RuntimeException exception) {
             LOGGER.warn("Could not save printer settings; preserving the existing file {}", file, exception);

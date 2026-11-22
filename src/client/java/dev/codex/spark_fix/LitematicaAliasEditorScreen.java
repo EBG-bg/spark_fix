@@ -2,15 +2,12 @@ package dev.codex.spark_fix;
 
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.AbstractWidget;
-import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.CharacterEvent;
 import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
-import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.network.chat.Component;
-import net.minecraft.resources.Identifier;
 import org.lwjgl.glfw.GLFW;
 
 import java.util.ArrayList;
@@ -21,16 +18,12 @@ import java.util.function.Consumer;
 
 /** A primary-name field and free-standing alias tags sharing an unsaved draft. */
 final class LitematicaAliasEditorScreen extends Screen {
-    private static final int PANEL = 0x4887B1F9;
-    private static final int LABEL = 0xCEB7D2FB;
-    private static final int MAIN_TAG = 0xE6A7C8FA;
-    private static final int ALIAS_TAG = 0xDED3E4FC;
     private static final int ROW_HEIGHT = 24;
     private static final Object MAIN_ENTRY = new Object();
-    private static final Identifier FIELD = Identifier.withDefaultNamespace("widget/text_field");
 
     private final Screen parent;
     private final Consumer<Names> committed;
+    private final Component optionName;
     private final LitematicaNameDraft draft;
     private final List<AbstractWidget> formWidgets = new ArrayList<>();
     private final List<Chip> chips = new ArrayList<>();
@@ -46,6 +39,7 @@ final class LitematicaAliasEditorScreen extends Screen {
     private int viewportBottom;
     private int scroll;
     private int maxScroll;
+    private boolean draggingScroll;
     private Box mainBox;
     private Box aliasBox;
     private int mainLabelY;
@@ -57,14 +51,17 @@ final class LitematicaAliasEditorScreen extends Screen {
         super(Component.translatable("config.spark_fix.litematica_alias_title"));
         this.parent = parent;
         this.committed = committed;
+        this.optionName = Component.literal(option.name());
         this.draft = new LitematicaNameDraft(option.name(), names, aliases);
     }
 
     @Override
     protected void init() {
-        if (openedAt == 0L) openedAt = System.nanoTime();
+        if (openedAt == 0) openedAt = System.nanoTime();
         layoutWidgets();
     }
+
+    @Override protected void repositionElements() { layoutWidgets(); }
 
     private void layoutWidgets() {
         Object focusTarget = pendingFocus != null ? pendingFocus : inputTags.get(getFocused());
@@ -80,15 +77,17 @@ final class LitematicaAliasEditorScreen extends Screen {
 
         panelWidth = Math.min(900, Math.max(1, width - 24));
         panelLeft = (width - panelWidth) / 2;
-        viewportTop = 48;
-        viewportBottom = Math.max(viewportTop + 1, height - 48);
+        viewportTop = 56;
+        boolean compactFooter = panelWidth < 220;
+        int footerY = height - (compactFooter ? 55 : 36);
+        viewportBottom = Math.max(viewportTop + 1, footerY - (compactFooter ? 10 : 12));
         int boxX = panelLeft + 12;
-        int boxWidth = Math.max(1, panelWidth - 54);
+        int boxWidth = Math.max(1, panelWidth - 50);
 
         mainLabelY = viewportTop;
-        mainBox = layoutTags(true, boxX, mainLabelY + 24, boxWidth, previousInputs);
+        mainBox = layoutTags(true, boxX, mainLabelY + 17, boxWidth, previousInputs);
         aliasLabelY = mainBox.y + mainBox.height + 14;
-        aliasBox = layoutTags(false, boxX, aliasLabelY + 24, Math.max(1, panelWidth - 24), previousInputs);
+        aliasBox = layoutTags(false, boxX, aliasLabelY + 17, Math.max(1, panelWidth - 36), previousInputs);
         maxScroll = Math.max(0, aliasBox.y + aliasBox.height + 8 - viewportBottom);
         scroll = Math.clamp(scroll, 0, maxScroll);
 
@@ -107,48 +106,61 @@ final class LitematicaAliasEditorScreen extends Screen {
         for (AbstractWidget widget : formWidgets) widget.setY(widget.getY() - scroll);
         updateMoveButtons();
 
-        int buttonWidth = Math.max(1, Math.min(96, (panelWidth - 36) / 2));
-        int footerY = height - 36;
-        addRenderableWidget(Button.builder(Component.translatable("config.spark_fix.cancel"), ignored -> onClose())
-                .bounds(panelLeft + panelWidth - 2 * buttonWidth - 22, footerY, buttonWidth, 22).build());
-        addRenderableWidget(Button.builder(Component.translatable("config.spark_fix.done"), ignored -> commitAndClose())
-                .bounds(panelLeft + panelWidth - buttonWidth - 12, footerY, buttonWidth, 22).build());
+        if (compactFooter) {
+            int buttonWidth = Math.max(1, panelWidth - 24);
+            int buttonX = panelLeft + (panelWidth - buttonWidth) / 2;
+            addRenderableWidget(new SettingsButton(buttonX, footerY, buttonWidth, 20,
+                    Component.translatable("config.spark_fix.cancel"), this::onClose));
+            addRenderableWidget(new SettingsButton(buttonX, footerY + 24, buttonWidth, 20,
+                    Component.translatable("config.spark_fix.done"), this::commitAndClose));
+        } else {
+            int buttonWidth = Math.min(96, (panelWidth - 30) / 2);
+            int buttonX = panelLeft + (panelWidth - buttonWidth * 2 - 6) / 2;
+            addRenderableWidget(new SettingsButton(buttonX, footerY, buttonWidth, 20,
+                    Component.translatable("config.spark_fix.cancel"), this::onClose));
+            addRenderableWidget(new SettingsButton(buttonX + buttonWidth + 6, footerY, buttonWidth, 20,
+                    Component.translatable("config.spark_fix.done"), this::commitAndClose));
+        }
         if (focus != null) {
             if (getFocused() != focus) setFocused(focus);
         } else if (!children().contains(getFocused())) setFocused(null);
     }
 
     private Box layoutTags(boolean main, int x, int y, int boxWidth, Map<Object, EditBox> previousInputs) {
-        int inset = main ? Math.min(8, Math.max(1, boxWidth / 8)) : 0;
-        int innerWidth = Math.max(1, boxWidth - inset * 2);
-        int cursorX = x + inset;
-        int cursorY = y + (main ? 8 : 0);
-        int right = x + boxWidth - inset;
+        int cursorX = x;
+        int cursorY = y;
+        int right = x + boxWidth;
         List<LitematicaNameDraft.Tag> tags = main ? draft.main : draft.aliases;
-        for (LitematicaNameDraft.Tag tag : tags) {
-            int chipWidth = Math.min(innerWidth, Math.min(280, Math.max(90, font.width(tag.text) + 36)));
-            if (cursorX > x + inset && cursorX + chipWidth > right) {
-                cursorX = x + inset;
+        for (int i = 0; i < tags.size(); i++) {
+            LitematicaNameDraft.Tag tag = tags.get(i);
+            int chipWidth = Math.min(boxWidth, Math.min(280, Math.max(78, font.width(tag.text) + 30)));
+            int addSpace = !main && i == tags.size() - 1 ? 24 : 0;
+            if (addSpace != 0) {
+                chipWidth = Math.min(chipWidth, Math.max(1, boxWidth - addSpace));
+                int remaining = right - cursorX - addSpace;
+                if (remaining >= Math.min(chipWidth, font.width(tag.text) + 24)) chipWidth = Math.min(chipWidth, remaining);
+            }
+            if (cursorX > x && cursorX + chipWidth + addSpace > right) {
+                cursorX = x;
                 cursorY += ROW_HEIGHT + 6;
             }
             addTagInput(tag, main, cursorX, cursorY, chipWidth, previousInputs.get(tag));
             cursorX += chipWidth + 6;
         }
         if (main) {
-            int entryWidth = Math.min(innerWidth, 156);
-            if (cursorX > x + inset && cursorX + Math.min(entryWidth, 100) > right) {
-                cursorX = x + inset;
+            if (cursorX > x && cursorX + Math.min(boxWidth, 100) > right) {
+                cursorX = x;
                 cursorY += ROW_HEIGHT + 6;
             }
-            mainEntry = input(cursorX + 3, cursorY + 7, Math.max(1, right - cursorX - 6),
+            mainEntry = input(cursorX, cursorY + 6, Math.max(1, right - cursorX - 2),
                     pendingMainText, Component.translatable("config.spark_fix.litematica_name_new"),
                     previousInputs.get(MAIN_ENTRY));
-            mainEntry.setHint(Component.translatable("config.spark_fix.litematica_name_new"));
+            mainEntry.setHint(Component.translatable("config.spark_fix.litematica_name_new").withColor(0xA9B9AD));
             mainEntry.setResponder(value -> pendingMainText = value);
             inputTags.put(mainEntry, MAIN_ENTRY);
         }
         int addX = x + boxWidth + 6;
-        int addY = y + 8;
+        int addY = cursorY + 2;
         if (!main) {
             // Keep the alias action beside the tags, including when the list is empty.
             if (cursorX + 18 > right) {
@@ -171,11 +183,11 @@ final class LitematicaAliasEditorScreen extends Screen {
 
     private void addTagInput(LitematicaNameDraft.Tag tag, boolean main, int x, int y, int tagWidth, EditBox previous) {
         chips.add(new Chip(tag, main, x, y, tagWidth));
-        EditBox input = input(x + 6, y + 7, Math.max(1, tagWidth - 28), tag.text,
+        EditBox input = input(x, y + 7, Math.max(1, tagWidth - 22), tag.text,
                 Component.translatable(main ? "config.spark_fix.litematica_alias_main"
                         : "config.spark_fix.litematica_alias_aliases"), previous);
-        input.setTextColor(0xFF233249);
-        input.setHint(Component.translatable("config.spark_fix.litematica_tag_empty"));
+        input.setTextColor(main ? IntegrationSettingsStyle.TITLE : IntegrationSettingsStyle.SECONDARY);
+        input.setHint(Component.translatable("config.spark_fix.litematica_tag_empty").withColor(0xA9B9AD));
         input.setResponder(value -> {
             tag.text = value;
             layoutDirty = true;
@@ -199,6 +211,11 @@ final class LitematicaAliasEditorScreen extends Screen {
                 @Override public boolean isMouseOver(double mouseX, double mouseY) {
                     return inViewport(mouseX, mouseY) && super.isMouseOver(mouseX, mouseY);
                 }
+
+                @Override public void extractWidgetRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float tick) {
+                    super.extractWidgetRenderState(graphics, mouseX, mouseY, tick);
+                    IntegrationSettingsStyle.underline(graphics, this, isMouseOver(mouseX, mouseY), false);
+                }
             };
             input.setMaxLength(128);
             input.setBordered(false);
@@ -221,6 +238,10 @@ final class LitematicaAliasEditorScreen extends Screen {
         SettingsIconButton button = new SettingsIconButton(x, y, 18, icon, label, action) {
             @Override public boolean isMouseOver(double mouseX, double mouseY) {
                 return inViewport(mouseX, mouseY) && super.isMouseOver(mouseX, mouseY);
+            }
+
+            @Override protected int enabledColor() {
+                return icon == Icon.ADD ? IntegrationSettingsStyle.ACCENT : IntegrationSettingsStyle.SECONDARY;
             }
         };
         formWidgets.add(button);
@@ -301,6 +322,13 @@ final class LitematicaAliasEditorScreen extends Screen {
     @Override
     public boolean mouseClicked(MouseButtonEvent click, boolean doubled) {
         if (layoutDirty) layoutWidgets();
+        if (click.button() == GLFW.GLFW_MOUSE_BUTTON_LEFT && maxScroll > 0
+                && click.y() >= viewportTop && click.y() < viewportBottom
+                && click.x() >= panelLeft + panelWidth - 8 && click.x() < panelLeft + panelWidth) {
+            draggingScroll = true;
+            scrollTo(click.y());
+            return true;
+        }
         if (super.mouseClicked(click, doubled)) return true;
         if (click.button() != GLFW.GLFW_MOUSE_BUTTON_LEFT || !inViewport(click.x(), click.y())) return false;
         for (Chip chip : chips) {
@@ -332,43 +360,63 @@ final class LitematicaAliasEditorScreen extends Screen {
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double horizontal, double vertical) {
         if (!inViewport(mouseX, mouseY)) return false;
-        int next = Math.clamp(scroll - (int) Math.round(vertical * 24), 0, maxScroll);
-        if (next != scroll) {
-            int delta = scroll - next;
-            scroll = next;
-            for (AbstractWidget widget : formWidgets) widget.setY(widget.getY() + delta);
-        }
+        int next = Math.clamp(scroll - (int) Math.round(vertical * 24 * SparkFixConfig.scrollSensitivity()), 0, maxScroll);
+        applyScroll(next);
         return true;
+    }
+
+    @Override
+    public boolean mouseDragged(MouseButtonEvent event, double deltaX, double deltaY) {
+        if (!draggingScroll) return super.mouseDragged(event, deltaX, deltaY);
+        scrollTo(event.y());
+        return true;
+    }
+
+    @Override
+    public boolean mouseReleased(MouseButtonEvent event) {
+        if (!draggingScroll) return super.mouseReleased(event);
+        draggingScroll = false;
+        return true;
+    }
+
+    private void scrollTo(double mouseY) {
+        int thumb = IntegrationSettingsStyle.scrollThumbHeight(viewportTop, viewportBottom, maxScroll);
+        double travel = Math.max(1, viewportBottom - viewportTop - thumb);
+        double fraction = Math.clamp((mouseY - viewportTop - thumb / 2.0) / travel, 0, 1);
+        applyScroll((int) Math.round(maxScroll * fraction));
+    }
+
+    private void applyScroll(int next) {
+        if (next == scroll) return;
+        int delta = scroll - next;
+        scroll = next;
+        for (AbstractWidget widget : formWidgets) widget.setY(widget.getY() + delta);
     }
 
     @Override
     public void extractBackground(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
         if (layoutDirty) layoutWidgets();
         super.extractBackground(graphics, mouseX, mouseY, partialTick);
-        float progress = Math.clamp((System.nanoTime() - openedAt) / 180_000_000f, 0f, 1f);
-        float eased = progress * progress * (3f - 2f * progress);
-        int panelColor = (Math.round((PANEL >>> 24) * eased) << 24) | (PANEL & 0xFFFFFF);
-        IntegrationSettingsStyle.roundedRect(graphics, panelLeft, 12, panelWidth, height - 24, 12, panelColor);
-        graphics.centeredText(font, title, width / 2, 23, 0xFFFFFFFF);
+        float progress = Math.clamp((System.nanoTime() - openedAt) / 140_000_000f, 0, 1);
+        int color = IntegrationSettingsStyle.blend(IntegrationSettingsStyle.PANEL, IntegrationSettingsStyle.SHEET,
+                progress * progress * (3 - 2 * progress));
+        IntegrationSettingsStyle.roundedRect(graphics, panelLeft, 10, panelWidth, height - 20, 12, color);
+        IntegrationSettingsStyle.title(graphics, font, title, panelLeft + 12, 21, panelWidth - 24);
+        graphics.text(font, IntegrationSettingsStyle.fit(font, optionName.getString(), panelWidth - 24),
+                panelLeft + 12, 36, IntegrationSettingsStyle.SECONDARY, false);
         graphics.enableScissor(panelLeft + 8, viewportTop, panelLeft + panelWidth - 8, viewportBottom);
         label(graphics, mainBox.x, mainLabelY - scroll, mainBox.width,
                 Component.translatable("config.spark_fix.litematica_alias_main"));
         label(graphics, aliasBox.x, aliasLabelY - scroll, aliasBox.width,
                 Component.translatable("config.spark_fix.litematica_alias_aliases"));
-        // Only primary names use an enclosing field; aliases sit directly on the panel.
-        graphics.blitSprite(RenderPipelines.GUI_TEXTURED, FIELD,
-                mainBox.x, mainBox.y - scroll, mainBox.width, mainBox.height);
-        for (Chip chip : chips) {
-            IntegrationSettingsStyle.roundedRect(graphics, chip.x, chip.y - scroll, chip.width,
-                    ROW_HEIGHT, 6, chip.main ? MAIN_TAG : ALIAS_TAG);
-        }
         graphics.disableScissor();
+        IntegrationSettingsStyle.scrollbar(graphics, panelLeft + panelWidth - 5,
+                viewportTop, viewportBottom, maxScroll, scroll);
     }
 
     private void label(GuiGraphicsExtractor graphics, int x, int y, int availableWidth, Component text) {
-        int labelWidth = Math.min(availableWidth, font.width(text) + 18);
-        IntegrationSettingsStyle.roundedRect(graphics, x, y, labelWidth, 19, 6, LABEL);
-        graphics.text(font, text, x + 8, y + 5, 0xFF233249, false);
+        graphics.text(font, IntegrationSettingsStyle.fit(font, text.getString(), availableWidth),
+                x, y + 2, IntegrationSettingsStyle.ACCENT, false);
     }
 
     @Override

@@ -1,0 +1,53 @@
+package dev.codex.spark_fix;
+
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.PlayerFaceExtractor;
+import net.minecraft.client.gui.components.Tooltip;
+import net.minecraft.network.chat.Component;
+
+final class CollectPlayersIconButton extends Button {
+    private static CollectedPlayerTextures textures;
+    private static CollectedPlayerStore.Preview shown;
+    private static CollectedPlayerStore.Preview outgoing;
+    private static long changedAt;
+
+    CollectPlayersIconButton(int x, int y, Runnable open) {
+        super(x, y, 20, 20, Component.translatable("gui.spark_fix.collect_players.title"),
+                ignored -> open.run(), DEFAULT_NARRATION);
+        setTooltip(Tooltip.create(Component.translatable("gui.spark_fix.collect_players.open")));
+    }
+
+    static void drawHead(GuiGraphicsExtractor graphics, int x, int y, int size) {
+        long now = System.nanoTime();
+        var preview = CollectPlayers.modulePortrait(now / 3_000_000_000L);
+        if (textures == null) textures = new CollectedPlayerTextures(Minecraft.getInstance());
+        if (preview == null) {
+            shown = null;
+            outgoing = null;
+        } else if (!preview.equals(shown) && textures.portraitReady(preview)) {
+            outgoing = shown;
+            shown = preview;
+            changedAt = now;
+        }
+        float t = Math.clamp((now - changedAt) / 180_000_000f, 0f, 1f);
+        if (outgoing != null && t < 1) {
+            int offset = Math.round(size * t * t * (3 - 2 * t));
+            graphics.enableScissor(x, y, x + size, y + size);
+            textures.drawPortrait(graphics, outgoing, x, y - offset, size);
+            textures.drawPortrait(graphics, shown, x, y + size - offset, size);
+            graphics.disableScissor();
+            return;
+        }
+        outgoing = null;
+        if (!textures.drawPortrait(graphics, shown, x, y, size)) {
+            PlayerFaceExtractor.extractRenderState(graphics, CollectPlayers.MODULE_ICON, x, y, size, true, false, -1);
+        }
+    }
+
+    @Override protected void extractContents(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
+        extractDefaultSprite(graphics);
+        drawHead(graphics, getX() + 2, getY() + 2, 16);
+    }
+}

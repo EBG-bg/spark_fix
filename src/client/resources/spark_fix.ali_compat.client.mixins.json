@@ -4,7 +4,8 @@
   "package": "dev.codex.spark_fix.mixin.client",
   "compatibilityLevel": "JAVA_25",
   "client": [
-    "AliJeiClientCompatibilityMixin"
+    "AliJeiClientCompatibilityMixin",
+    "AliFontInitializationMixin"
   ],
   "injectors": {
     "defaultRequire": 0

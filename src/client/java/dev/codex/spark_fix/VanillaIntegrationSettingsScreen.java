@@ -3,6 +3,7 @@ package dev.codex.spark_fix;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.PlayerFaceExtractor;
 import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.Screen;
@@ -10,8 +11,6 @@ import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.network.chat.Component;
 import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.resources.Identifier;
-import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.item.Items;
 import org.lwjgl.glfw.GLFW;
 
 import java.util.ArrayList;
@@ -24,7 +23,6 @@ class VanillaIntegrationSettingsScreen extends Screen {
     private static final Identifier LITEMATICA_ICON = Identifier.fromNamespaceAndPath("litematica", "icon.png");
     private final Screen parent;
     private final IntegrationSettingsState state = new IntegrationSettingsState();
-    private final ItemStack structureFinderIcon = new ItemStack(Items.CRACKED_STONE_BRICKS);
     private final List<Card> cards = new ArrayList<>();
     private final List<TextLine> labels = new ArrayList<>();
     private final List<AbstractWidget> contentWidgets = new ArrayList<>();
@@ -32,6 +30,7 @@ class VanillaIntegrationSettingsScreen extends Screen {
     private boolean reiExpanded;
     private boolean litematicaExpanded;
     private boolean structureFinderExpanded;
+    private boolean collectPlayersExpanded;
     private boolean rebuildRequested;
     private double scrollOffset;
     private int contentTop;
@@ -41,10 +40,12 @@ class VanillaIntegrationSettingsScreen extends Screen {
     private int left;
     private int titleWidth;
     private int subtitleY;
+    private boolean draggingScroll;
     private final IntegrationSettingsStyle.HoverFade adofaigoCardFade = new IntegrationSettingsStyle.HoverFade();
     private final IntegrationSettingsStyle.HoverFade reiCardFade = new IntegrationSettingsStyle.HoverFade();
     private final IntegrationSettingsStyle.HoverFade litematicaCardFade = new IntegrationSettingsStyle.HoverFade();
     private final IntegrationSettingsStyle.HoverFade structureFinderCardFade = new IntegrationSettingsStyle.HoverFade();
+    private final IntegrationSettingsStyle.HoverFade collectPlayersCardFade = new IntegrationSettingsStyle.HoverFade();
 
     VanillaIntegrationSettingsScreen(Screen parent) {
         super(Component.translatable("config.spark_fix.integration_title"));
@@ -57,25 +58,24 @@ class VanillaIntegrationSettingsScreen extends Screen {
         cards.clear();
         labels.clear();
         contentWidgets.clear();
-        panelWidth = Math.min(580, Math.max(220, width - 32));
+        panelWidth = Math.max(1, Math.min(580, width - 32));
         left = (width - panelWidth) / 2;
-        boolean wideHeader = panelWidth >= 480;
-        titleWidth = panelWidth - (wideHeader ? 270 : 70);
-        int titleHeight = font.wordWrapHeight(title, titleWidth);
-        subtitleY = 26 + Math.max(24, titleHeight) + 10;
-        int sliderY = wideHeader ? 26 : subtitleY;
-        addRenderableWidget(new ScrollSensitivitySlider(left + panelWidth - 194, sliderY, 180));
-        if (!wideHeader) subtitleY += 34;
+        boolean wideHeader = panelWidth >= 350;
+        int sensitivityWidth = wideHeader ? 145 : Math.min(180, panelWidth - 28);
+        titleWidth = panelWidth - (wideHeader ? sensitivityWidth + 78 : 70);
+        subtitleY = wideHeader ? 49 : 73;
+        int sliderY = wideHeader ? 21 : 45;
+        addRenderableWidget(new ScrollSensitivitySlider(left + panelWidth - sensitivityWidth - 14, sliderY, sensitivityWidth));
         contentTop = subtitleY;
         if (state.pendingRestart()) {
             contentTop += font.wordWrapHeight(Component.translatable(
                     "config.spark_fix.integration_subtitle"), panelWidth - 28) + 12;
         }
-        contentBottom = height - 58;
-        addRenderableWidget(Button.builder(Component.literal("‹"), ignored -> saveAndClose())
-                .bounds(left + 14, 26, 26, 24).build());
-        addRenderableWidget(Button.builder(Component.translatable("config.spark_fix.done"), ignored -> saveAndClose())
-                .bounds(left + panelWidth - 104, height - 48, 90, 24).build());
+        contentBottom = height - 47;
+        addRenderableWidget(new SettingsButton(left + 14, 21, 26, 24,
+                Component.literal("‹"), this::saveAndClose));
+        addRenderableWidget(new SettingsButton(left + panelWidth - 104, height - 39, 90, 20,
+                Component.translatable("config.spark_fix.done"), this::saveAndClose));
 
         int y = contentTop - (int) scrollOffset;
         y = heading("config.spark_fix.integrations_section", y);
@@ -115,7 +115,17 @@ class VanillaIntegrationSettingsScreen extends Screen {
                     rebuildRequested = true;
                 });
         if (state.structureFinder() && structureFinderExpanded) y = structureFinderDetails(y);
-        if (!state.adofaigo() && !state.reiRecipeBridge() && !state.litematica() && !state.structureFinder()) {
+        y = module(CollectPlayers.NAME, "config.spark_fix.collect_players_summary", state.collectPlayers(),
+                false, collectPlayersExpanded, y, () -> {
+                    collectPlayersExpanded = !collectPlayersExpanded;
+                    rebuildRequested = true;
+                }, () -> {
+                    state.collectPlayers(!state.collectPlayers());
+                    collectPlayersExpanded = state.collectPlayers();
+                    rebuildRequested = true;
+                });
+        if (state.collectPlayers() && collectPlayersExpanded) y = collectPlayersDetails(y);
+        if (!state.anyEnabled()) {
             y += text(Component.translatable("config.spark_fix.disabled_until_enabled"),
                     left + 24, y, panelWidth - 48, IntegrationSettingsStyle.MUTED) + 8;
         }
@@ -132,18 +142,23 @@ class VanillaIntegrationSettingsScreen extends Screen {
     }
 
     private int heading(String key, int y) {
-        return y + text(Component.translatable(key), left + 18, y, panelWidth - 36, 0xFFCAE2FF) + 10;
+        return y + text(Component.translatable(key), left + 18, y, panelWidth - 36, IntegrationSettingsStyle.ACCENT) + 10;
     }
 
     private int module(String name, String summary, boolean selected, boolean pending,
                        boolean expanded, int y, Runnable fold, Runnable toggle) {
-        boolean compact = panelWidth < 380;
+        boolean compact = panelWidth < 420;
         int iconWidth = name.equals("Litematica") && !state.litematicaInstalled() ? 0 : 32;
         int textLeft = left + 24 + iconWidth + 6;
-        int textWidth = panelWidth - (compact ? 56 : 212) - (iconWidth == 0 ? 0 : 38);
-        int nameHeight = text(Component.literal(name.equals("adofaigo") ? "adofai" : name), textLeft, y + 10, textWidth, 0xFFFFFFFF);
+        int textWidth = panelWidth - (compact ? 56 : 212)
+                - (iconWidth == 0 ? 0 : 38);
+        Component title = Component.literal(name.equals("adofaigo") ? "adofai" : name);
+        int titleWidth = Math.max(1, textWidth);
+        int titleHeight = font.wordWrapHeight(title, titleWidth);
+        int nameHeight = titleHeight;
+        text(title, textLeft, y + 10, titleWidth, IntegrationSettingsStyle.TITLE);
         int summaryHeight = text(Component.translatable(summary), textLeft, y + 15 + nameHeight,
-                textWidth, IntegrationSettingsStyle.MUTED);
+                textWidth, IntegrationSettingsStyle.SECONDARY);
         int bodyHeight = nameHeight + summaryHeight + 5;
         int toggleY = compact ? y + 18 + bodyHeight : y + 10;
         int toggleX = compact ? left + 24 : left + panelWidth - 168;
@@ -156,6 +171,7 @@ class VanillaIntegrationSettingsScreen extends Screen {
                     Component.translatable(name.equals("adofaigo") ? "config.spark_fix.adofaigo_section"
                             : name.equals("Litematica") ? "config.spark_fix.litematica_section"
                             : name.equals("Structure Finder") ? "config.spark_fix.structure_finder_section"
+                            : name.equals(CollectPlayers.NAME) ? "gui.spark_fix.collect_players.title"
                             : "config.spark_fix.rei_bridge_section"),
                     expanded, fold);
             contentWidgets.add(disclosure);
@@ -168,12 +184,23 @@ class VanillaIntegrationSettingsScreen extends Screen {
         }
         cards.add(new Card(y, h, IntegrationSettingsStyle.MODULE_CARD, selected ? fold : null, enable,
                 name.equals("adofaigo") ? adofaigoCardFade : name.equals("Litematica") ? litematicaCardFade
-                        : name.equals("Structure Finder") ? structureFinderCardFade : reiCardFade,
+                        : name.equals("Structure Finder") ? structureFinderCardFade
+                        : name.equals(CollectPlayers.NAME) ? collectPlayersCardFade : reiCardFade,
                 name.equals("adofaigo") ? ADOFAIGO_ICON : name.equals("Litematica")
                         ? state.litematicaInstalled() ? LITEMATICA_ICON : null
-                        : name.equals("Structure Finder") ? null : REI_BRIDGE_ICON,
-                name.equals("adofaigo") || name.equals("Litematica") ? 32 : 128,
+                        : name.equals("Structure Finder") ? null
+                        : name.equals(CollectPlayers.NAME) ? CollectPlayers.MODULE_ICON : REI_BRIDGE_ICON,
                 name.equals("Structure Finder")));
+        return y + h + 9;
+    }
+
+    @Override protected void repositionElements() { init(); }
+
+    private int collectPlayersDetails(int y) {
+        int h = 10;
+        h += text(Component.translatable("config.spark_fix.collect_players_help"), left + 24, y + h,
+                panelWidth - 48, IntegrationSettingsStyle.MUTED) + 8;
+        cards.add(new Card(y, h, IntegrationSettingsStyle.SETTINGS_PANEL, null, null, null, null, false));
         return y + h + 9;
     }
 
@@ -186,7 +213,7 @@ class VanillaIntegrationSettingsScreen extends Screen {
         } else {
             h += addReiSettings(y + h);
         }
-        cards.add(new Card(y, h, IntegrationSettingsStyle.SETTINGS_PANEL, null, null, null, null, 0, false));
+        cards.add(new Card(y, h, IntegrationSettingsStyle.SETTINGS_PANEL, null, null, null, null, false));
         return y + h + 9;
     }
 
@@ -197,13 +224,13 @@ class VanillaIntegrationSettingsScreen extends Screen {
                     panelWidth - 48, IntegrationSettingsStyle.MUTED) + 10;
         } else if (!SparkFixConfig.litematicaEnabledAtStartup()) {
             h += text(Component.translatable("config.spark_fix.restart_required"), left + 24, y + h,
-                    panelWidth - 48, 0xFFFFFF55) + 10;
+                    panelWidth - 48, IntegrationSettingsStyle.WARNING) + 10;
         } else {
             AbstractWidget open = projectionButton(left + 24, y + h, panelWidth - 48,
                     () -> saveThen(() -> minecraft.setScreenAndShow(IntegrationSettingsRouter.createLitematica(this))));
             h += open.getHeight() + 10;
         }
-        cards.add(new Card(y, h, IntegrationSettingsStyle.SETTINGS_PANEL, null, null, null, null, 0, false));
+        cards.add(new Card(y, h, IntegrationSettingsStyle.SETTINGS_PANEL, null, null, null, null, false));
         return y + h + 9;
     }
 
@@ -211,14 +238,14 @@ class VanillaIntegrationSettingsScreen extends Screen {
         int h = 10;
         if (!SparkFixConfig.structureFinderEnabledAtStartup()) {
             h += text(Component.translatable("config.spark_fix.restart_required"), left + 24, y + h,
-                    panelWidth - 48, 0xFFFFFF55) + 10;
+                    panelWidth - 48, IntegrationSettingsStyle.WARNING) + 10;
         } else {
             Button open = button(Component.translatable("gui.spark_fix.structure_finder.open"),
                     left + 24, y + h, panelWidth - 48,
                     () -> saveThen(() -> minecraft.setScreenAndShow(new StructureFinderScreen(this))));
             h += open.getHeight() + 10;
         }
-        cards.add(new Card(y, h, IntegrationSettingsStyle.SETTINGS_PANEL, null, null, null, null, 0, false));
+        cards.add(new Card(y, h, IntegrationSettingsStyle.SETTINGS_PANEL, null, null, null, null, false));
         return y + h + 9;
     }
 
@@ -228,7 +255,7 @@ class VanillaIntegrationSettingsScreen extends Screen {
     }
 
     private Button button(Component message, int x, int y, int width, Runnable action) {
-        Button button = Button.builder(message, ignored -> action.run()).bounds(x, y, width, 24).build();
+        Button button = new SettingsButton(x, y, width, 24, message, action);
         contentWidgets.add(button);
         addRenderableWidget(button);
         return button;
@@ -315,6 +342,12 @@ class VanillaIntegrationSettingsScreen extends Screen {
 
     @Override
     public boolean mouseClicked(MouseButtonEvent click, boolean doubled) {
+        if (click.button() == GLFW.GLFW_MOUSE_BUTTON_LEFT && maxScroll() > 0 && click.y() >= contentTop
+                && click.y() < contentBottom && click.x() >= left + panelWidth - 13 && click.x() < left + panelWidth - 4) {
+            draggingScroll = true;
+            scrollTo(click.y());
+            return true;
+        }
         // Controls consume their own clicks before the rest of the module card can fold.
         if (super.mouseClicked(click, doubled)) return true;
         if (click.button() != GLFW.GLFW_MOUSE_BUTTON_LEFT
@@ -334,6 +367,32 @@ class VanillaIntegrationSettingsScreen extends Screen {
         return false;
     }
 
+    @Override public boolean mouseDragged(MouseButtonEvent event, double dx, double dy) {
+        if (!draggingScroll) return super.mouseDragged(event, dx, dy);
+        scrollTo(event.y());
+        return true;
+    }
+
+    @Override public boolean mouseReleased(MouseButtonEvent event) {
+        if (!draggingScroll) return super.mouseReleased(event);
+        draggingScroll = false;
+        return true;
+    }
+
+    private int maxScroll() { return Math.max(0, contentHeight - (contentBottom - contentTop)); }
+
+    private int thumbHeight() {
+        int usable = Math.max(1, contentBottom - contentTop);
+        return Math.min(usable, Math.max(14, usable * usable / Math.max(usable, contentHeight)));
+    }
+
+    private void scrollTo(double mouseY) {
+        int thumb = thumbHeight();
+        scrollOffset = maxScroll() * Math.clamp((mouseY - contentTop - thumb / 2.0)
+                / Math.max(1, contentBottom - contentTop - thumb), 0, 1);
+        rebuildRequested = true;
+    }
+
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double horizontalAmount, double verticalAmount) {
         if (mouseY < contentTop || mouseY > contentBottom || mouseX < left || mouseX > left + panelWidth) return false;
@@ -351,11 +410,13 @@ class VanillaIntegrationSettingsScreen extends Screen {
         super.extractBackground(graphics, mouseX, mouseY, partialTick);
         IntegrationSettingsStyle.roundedRect(graphics, left, 16, panelWidth, height - 32, 12,
                 IntegrationSettingsStyle.PANEL);
-        graphics.textWithWordWrap(font, title, left + 50, 32, titleWidth, 0xFFFFFFFF);
+        graphics.fill(left + 14, contentBottom + 4, left + panelWidth - 14, contentBottom + 5,
+                IntegrationSettingsStyle.DIVIDER);
+        IntegrationSettingsStyle.title(graphics, font, title, left + 50, 28, titleWidth);
         if (state.pendingRestart()) {
             graphics.textWithWordWrap(font, Component.translatable("config.spark_fix.integration_subtitle"),
                     left + 14, subtitleY,
-                    panelWidth - 28, 0xFFFFFF55);
+                    panelWidth - 28, IntegrationSettingsStyle.WARNING);
         }
         graphics.enableScissor(left + 14, contentTop, left + panelWidth - 14, contentBottom);
         for (Card card : cards) {
@@ -374,19 +435,26 @@ class VanillaIntegrationSettingsScreen extends Screen {
             graphics.textWithWordWrap(font, label.message(), label.x(), label.y(), label.width(), label.color());
         }
         for (Card card : cards) {
-            if (card.icon() != null) {
+            if (CollectPlayers.MODULE_ICON.equals(card.icon())) {
+                PlayerFaceExtractor.extractRenderState(graphics, card.icon(), left + 26, card.y() + 12,
+                        28, true, false, 0xFFFFFFFF);
+            } else if (card.icon() != null) {
                 graphics.blit(RenderPipelines.GUI_TEXTURED, card.icon(), left + 24, card.y() + 10,
-                        0.0F, 0.0F, 32, 32, card.iconSize(), card.iconSize());
+                        0.0F, 0.0F, 32, 32, 32, 32, 32, 32);
             }
             if (card.structureFinder()) {
-                graphics.pose().pushMatrix();
-                graphics.pose().translate(left + 24, card.y() + 10);
-                graphics.pose().scale(2, 2);
-                graphics.item(structureFinderIcon, 0, 0);
-                graphics.pose().popMatrix();
+                IntegrationSettingsStyle.structureIcon(graphics, left + 24, card.y() + 10);
             }
         }
         graphics.disableScissor();
+        if (maxScroll() > 0 && contentBottom > contentTop) {
+            int x = left + panelWidth - 10;
+            int thumb = thumbHeight();
+            int y = contentTop + (int) Math.round(scrollOffset / maxScroll() * (contentBottom - contentTop - thumb));
+            graphics.fill(x, contentTop, x + 2, contentBottom, IntegrationSettingsStyle.DIVIDER);
+            IntegrationSettingsStyle.roundedRect(graphics, x - 1, y, 4, thumb, 2,
+                    IntegrationSettingsStyle.SCROLL_THUMB);
+        }
     }
 
     private static final class ToggleButton extends Button {
@@ -434,6 +502,6 @@ class VanillaIntegrationSettingsScreen extends Screen {
     }
 
     private record Card(int y, int height, int color, Runnable fold, Button enable,
-                        IntegrationSettingsStyle.HoverFade fade, Identifier icon, int iconSize, boolean structureFinder) {}
+                        IntegrationSettingsStyle.HoverFade fade, Identifier icon, boolean structureFinder) {}
     private record TextLine(Component message, int x, int y, int width, int color) {}
 }

@@ -49,15 +49,16 @@ class SettingsIconButton extends AbstractWidget {
     @Override
     protected void extractWidgetRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
         if (framed) {
-            IntegrationSettingsStyle.roundedRect(graphics, getX(), getY(), getWidth(), getHeight(), 6, 0xA0A7C8FA);
+            IntegrationSettingsStyle.roundedRect(graphics, getX(), getY(), getWidth(), getHeight(), 6,
+                    IntegrationSettingsStyle.CONTROL_BORDER);
             IntegrationSettingsStyle.roundedRect(graphics, getX() + 1, getY() + 1,
                     getWidth() - 2, getHeight() - 2, 5,
-                    isHoveredOrFocused() && active ? 0xD12B5371 : 0xB51B3B56);
+                    isHoveredOrFocused() && active ? IntegrationSettingsStyle.CONTROL_HOVER
+                            : IntegrationSettingsStyle.CONTROL_NORMAL);
         } else if (isHoveredOrFocused() && active) {
-            IntegrationSettingsStyle.roundedRect(graphics, getX(), getY(), getWidth(), getHeight(), 6, 0x24FFFFFF);
+            IntegrationSettingsStyle.roundedRect(graphics, getX(), getY(), getWidth(), getHeight(), 6, 0x24D9F1E1);
         }
-        int color = !active ? 0x607E8793 : icon == Icon.ADD ? 0xFF56D886
-                : icon == Icon.INFO || icon == Icon.MODE || icon == Icon.RESET ? 0xFFD3E4FC : 0xFF27364D;
+        int color = !active ? 0x608D9890 : enabledColor();
         int x = getX() + getWidth() / 2;
         int y = getY() + getHeight() / 2;
         switch (icon) {
@@ -101,5 +102,11 @@ class SettingsIconButton extends AbstractWidget {
                 }
             }
         }
+    }
+
+    protected int enabledColor() {
+        return icon == Icon.ADD ? IntegrationSettingsStyle.SUCCESS
+                : icon == Icon.INFO || icon == Icon.MODE || icon == Icon.RESET
+                ? IntegrationSettingsStyle.TITLE : IntegrationSettingsStyle.SECONDARY;
     }
 }

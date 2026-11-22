@@ -4,6 +4,8 @@
   "package": "cn.reibridge.mixin",
   "compatibilityLevel": "JAVA_25",
   "client": [
+    "ClientRecipeFallbackMixin",
+    "DisplayRegistryImplMixin",
     "ClientPacketListenerMixin",
     "REIConfigObjectMixin",
     "REIFreshScissorStackMixin",

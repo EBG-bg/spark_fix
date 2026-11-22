@@ -19,6 +19,7 @@ final class PatchMonitor {
 
         final int color;
         State(int color) { this.color = color; }
+        boolean needsAttention() { return this == PARTIAL || this == UNMATCHED || this == UNSUPPORTED; }
         String key() { return "gui.spark_fix.patch_monitor.state." + name().toLowerCase(java.util.Locale.ROOT); }
     }
 
@@ -40,9 +41,15 @@ final class PatchMonitor {
     }
 
     static final List<Patch> PATCHES = List.of(
+            new Patch("iris_gui_items", "iris", "1.11.2+mc26.2", "", List.of(
+                    hook("IrisGuiItemAtlasMixin", "sparkFix$clearItemAtlas", "sparkFix$drawItemSlot"),
+                    hook("IrisGuiDepthQueryMixin", "sparkFix$useAtlasDepth"),
+                    hook("ImmediatelyFastAnimatedAtlasMixin", "sparkFix$clearAnimatedItemAtlas"))),
             patch("singleplayer_exit", "", hook("IntegratedServerThreadFixMixin", "sparkFix$refreshChatOnRenderThread")),
             patch("tabtps_exit", "tabtps-fabric"),
             patch("ali_wait", "ali", hook("AliJeiClientCompatibilityMixin", "sparkFix$skipUnavailableServerWait")),
+            new Patch("ali_recipe_font", "ali", "2.5.0", "", List.of(
+                    hook("AliFontInitializationMixin", "sparkFix$deferEllipsisWidth", "sparkFix$currentEllipsisWidth"))),
             patch("chat_history", "chatpatches", hook("ChatPatchesHolderSetCodecMixin", "sparkFix$allowChatPatchesHolderSet")),
             patch("waypoint_updates", "", hook("ClientWaypointManagerFixMixin", "sparkFix$recoverOrphanWaypointUpdate")),
             new Patch("locator", "player-locator-plus", "2.4.0", "", List.of(hook("PlayerLocatorPlusProjectionMixin",
@@ -55,7 +62,7 @@ final class PatchMonitor {
             patch("rei_placement", "roughlyenoughitems", hook("ReiClientTransferMixin", "sparkFix$useVanillaContainerClicks")),
             patch("boat_use", "", hook("BoatHandsBusyMixin", "sparkFix$recordBoatHandsBusy", "sparkFix$clearBoatHandsBusy",
                     "sparkFix$ignoreStaleRowingState"), hook("BoatConsumableUseMixin", "sparkFix$allowConsumablesWhileRowing",
-                    "sparkFix$fallThroughFailedMainHandBlockUse", "sparkFix$fallThroughFailedMainHandUse"),
+                    "sparkFix$fallThroughFailedBlockUse"),
                     hook("BoatConsumableRendererMixin", "sparkFix$showConsumableUseAnimation")),
             patch("printer_scan", "litematica-printer", hook("PrinterInvalidBoundsMixin", "sparkFix$skipInvalidBounds"),
                     hook("PrinterScanBoundsMixin", "sparkFix$preserveEmptyIntersection"),
@@ -74,6 +81,9 @@ final class PatchMonitor {
                     bridge("REIMenuTooltipMixin", "reiRecipeBridge$deferMenuTooltip"),
                     bridge("REISubMenuEntryMixin", "reiRecipeBridge$keepSubmenuOnScreen"),
                     bridge("REIMenuRenderMixin", "reiRecipeBridge$renderDeferredSubmenus"))),
+            new Patch("rei_recipe_fallback", "roughlyenoughitems", "26.2.820", "rei", List.of(
+                    bridge("ClientRecipeFallbackMixin", "sparkFix$includeServerUnlockedRecipes"),
+                    bridge("DisplayRegistryImplMixin", "sparkFix$removeFallbackBeforeServerRecipes"))),
             new Patch("litematica_page", "litematica", "", "litematica", List.of(
                     hook("LitematicaMainMenuMixin", "sparkFix$addSettingsButton"),
                     hook("LitematicaEntryRenderMixin", "sparkFix$drawProjectionEntry")))
@@ -96,6 +106,18 @@ final class PatchMonitor {
             reports.add(evaluate(patch, mods, enabled, hooks, PatchHooks.isRuntimeReady(patch.id())));
         }
         return List.copyOf(reports);
+    }
+
+    static String diagnostic(List<Report> reports) {
+        var result = new StringBuilder("Spark Fix");
+        FabricLoader.getInstance().getModContainer("spark_fix").ifPresent(mod ->
+                result.append(' ').append(mod.getMetadata().getVersion().getFriendlyString()));
+        for (Report report : reports) {
+            result.append('\n').append(report.patch().id()).append(": ").append(report.state())
+                    .append(" | ").append(report.target());
+            if (report.expected() > 0) result.append(" | ").append(report.found()).append('/').append(report.expected());
+        }
+        return result.toString();
     }
 
     static Report evaluate(Patch patch, Map<String, String> mods, boolean enabled,

@@ -58,13 +58,13 @@ final class ReiCacheMaintenanceScreen extends Screen {
         panelLeft = (width - panelWidth) / 2;
         int inner = Math.max(1, panelWidth - 28);
         int buttonWidth = Math.max(1, (inner - 12) / 3);
-        inspectButton = addRenderableWidget(Button.builder(Component.translatable("rei_recipe_bridge.cache_maintenance.inspect"),
-                ignored -> inspect()).bounds(panelLeft + 14, height - 36, buttonWidth, 22).build());
-        cleanButton = addRenderableWidget(Button.builder(Component.translatable("rei_recipe_bridge.cache_maintenance.clean"),
-                ignored -> clean()).bounds(panelLeft + 20 + buttonWidth, height - 36, buttonWidth, 22).build());
+        inspectButton = addRenderableWidget(new SettingsButton(panelLeft + 14, height - 36, buttonWidth, 22,
+                Component.translatable("rei_recipe_bridge.cache_maintenance.inspect"), this::inspect));
+        cleanButton = addRenderableWidget(new SettingsButton(panelLeft + 20 + buttonWidth, height - 36, buttonWidth, 22,
+                Component.translatable("rei_recipe_bridge.cache_maintenance.clean"), this::clean));
         cleanButton.setTooltip(Tooltip.create(Component.translatable("rei_recipe_bridge.cache_maintenance.clean_hint")));
-        addRenderableWidget(Button.builder(Component.translatable("config.spark_fix.done"), ignored -> onClose())
-                .bounds(panelLeft + 26 + 2 * buttonWidth, height - 36, buttonWidth, 22).build());
+        addRenderableWidget(new SettingsButton(panelLeft + 26 + 2 * buttonWidth, height - 36, buttonWidth, 22,
+                Component.translatable("config.spark_fix.done"), this::onClose));
         viewportTop = 44;
         viewportBottom = Math.max(viewportTop + 1, height - 46);
         if (!requested) inspect();
@@ -132,11 +132,10 @@ final class ReiCacheMaintenanceScreen extends Screen {
 
     private void rebuildLines() {
         lines.clear();
-        append(Component.translatable("rei_recipe_bridge.cache_maintenance.description"), IntegrationSettingsStyle.MUTED);
         if (stats != null) {
             append(Component.translatable("rei_recipe_bridge.cache_maintenance.total", formatBytes(stats.totalBytes())), 0xFFFFFFFF);
             append(Component.translatable("rei_recipe_bridge.cache_maintenance.reclaimable",
-                    formatBytes(stats.reclaimableBytes()), stats.reclaimableFiles()), 0xFFAFCEF9);
+                    formatBytes(stats.reclaimableBytes()), stats.reclaimableFiles()), IntegrationSettingsStyle.ACCENT);
             if (stats.skippedServers() > 0) append(Component.translatable("rei_recipe_bridge.cache_maintenance.skipped", stats.skippedServers()), 0xFFFFD782);
             if (stats.reclaimableFiles() == 0 && pending == null) append(Component.translatable("rei_recipe_bridge.cache_maintenance.nothing"), 0xFF83DFAC);
         }
@@ -147,6 +146,7 @@ final class ReiCacheMaintenanceScreen extends Screen {
         List<String> problems = new ArrayList<>(cleanupProblems);
         if (stats != null) for (String problem : stats.problems()) if (!problems.contains(problem)) problems.add(problem);
         for (String problem : problems) append(Component.literal(problem), 0xFFFFD782);
+        append(Component.translatable("rei_recipe_bridge.cache_maintenance.description"), IntegrationSettingsStyle.SECONDARY);
         maxScroll = Math.max(0, lines.size() * font.lineHeight - (viewportBottom - viewportTop));
         targetScroll = Math.clamp(targetScroll, 0, maxScroll);
         scroll = Math.clamp(scroll, 0, maxScroll);
@@ -207,8 +207,9 @@ final class ReiCacheMaintenanceScreen extends Screen {
         lastFrame = now;
         scroll += (targetScroll - scroll) * (1 - Math.exp(-elapsed * 18));
         if (Math.abs(targetScroll - scroll) < 0.1) scroll = targetScroll;
-        IntegrationSettingsStyle.roundedRect(graphics, panelLeft, 10, panelWidth, height - 20, 12, IntegrationSettingsStyle.PANEL);
-        graphics.centeredText(font, title, width / 2, 22, 0xFFFFFFFF);
+        IntegrationSettingsStyle.sheet(graphics, panelLeft, 10, panelWidth, height - 20);
+        IntegrationSettingsStyle.title(graphics, font, title, panelLeft + 14, 22, panelWidth - 28);
+        graphics.fill(panelLeft + 14, 36, panelLeft + panelWidth - 14, 37, IntegrationSettingsStyle.DIVIDER);
         graphics.enableScissor(panelLeft + 12, viewportTop, panelLeft + panelWidth - 14, viewportBottom);
         int y = viewportTop - (int) Math.round(scroll);
         for (TextLine line : lines) {

@@ -45,6 +45,9 @@ public final class SparkFixConfig {
     private static final String REI_RECIPE_BRIDGE_ENABLED_KEY = "rei_recipe_bridge.enabled";
     private static final String LITEMATICA_ENABLED_KEY = "litematica.enabled";
     private static final String STRUCTURE_FINDER_ENABLED_KEY = "structure_finder.enabled";
+    private static final String COLLECT_PLAYERS_ENABLED_KEY = "collect_players.enabled";
+    private static final String COLLECT_PLAYERS_SERVER_KEY = "collect_players.server";
+    private static final String COLLECT_PLAYERS_SERVER_NAME_KEY = "collect_players.server_name";
     private static final String STRUCTURE_FINDER_TYPES_KEY = "structure_finder.selected_types";
     private static final String STRUCTURE_FINDER_SIMILARITY_KEY = "structure_finder.similarity";
     private static final String STRUCTURE_FINDER_SCAN_THREADS_KEY = "structure_finder.scan_threads";
@@ -71,6 +74,9 @@ public final class SparkFixConfig {
     private static boolean reiRecipeBridgeEnabled;
     private static boolean litematicaEnabled;
     private static boolean structureFinderEnabled;
+    private static boolean collectPlayersEnabled;
+    private static String collectPlayersServer = "";
+    private static String collectPlayersServerName = "";
     private static boolean structureFinderEnabledAtStartup;
     private static Set<String> selectedStructureTypes = Set.of();
     private static int structureFinderSimilarity = 85;
@@ -79,6 +85,7 @@ public final class SparkFixConfig {
     private static boolean reiRecipeBridgeEnabledAtStartup;
     private static boolean litematicaEnabledAtStartup;
     private static boolean loaded;
+    private static double collectionScroll = 1.0;
     private static double scrollSensitivity = DEFAULT_SCROLL_SENSITIVITY;
     private static double litematicaScrollSensitivity = DEFAULT_SCROLL_SENSITIVITY;
     private static double litematicaCompactness = DEFAULT_LITEMATICA_COMPACTNESS;
@@ -118,6 +125,7 @@ public final class SparkFixConfig {
         try (InputStream input = Files.newInputStream(file)) {
             properties.load(input);
             maxReiClicks = readMaxReiClicks(properties.getProperty(MAX_REI_CLICKS_KEY));
+            collectionScroll = readScrollSensitivity(properties, "collect_players.scroll_speed", 3.0);
             scrollSensitivity = readScrollSensitivity(properties, SCROLL_SENSITIVITY_KEY, MAX_SCROLL_SENSITIVITY);
             litematicaScrollSensitivity = readScrollSensitivity(properties, LITEMATICA_SCROLL_SENSITIVITY_KEY,
                     MAX_LITEMATICA_SCROLL_SENSITIVITY);
@@ -142,6 +150,9 @@ public final class SparkFixConfig {
                 properties.getProperty(LITEMATICA_ENABLED_KEY, Boolean.FALSE.toString())
             );
             structureFinderEnabled = Boolean.parseBoolean(properties.getProperty(STRUCTURE_FINDER_ENABLED_KEY, "false"));
+            collectPlayersEnabled = Boolean.parseBoolean(properties.getProperty(COLLECT_PLAYERS_ENABLED_KEY, "false"));
+            collectPlayersServer = properties.getProperty(COLLECT_PLAYERS_SERVER_KEY, "");
+            collectPlayersServerName = properties.getProperty(COLLECT_PLAYERS_SERVER_NAME_KEY, "");
             List<String> structureTypes = readStringList(properties, STRUCTURE_FINDER_TYPES_KEY);
             selectedStructureTypes = structureTypes == null ? Set.of() : new LinkedHashSet<>(structureTypes);
             try {
@@ -206,6 +217,7 @@ public final class SparkFixConfig {
 
         Properties properties = new Properties();
         properties.setProperty(MAX_REI_CLICKS_KEY, Integer.toString(maxReiClicks));
+        properties.setProperty("collect_players.scroll_speed", Double.toString(collectionScroll));
         properties.setProperty(SCROLL_SENSITIVITY_KEY, Double.toString(scrollSensitivity));
         properties.setProperty(LITEMATICA_SCROLL_SENSITIVITY_KEY, Double.toString(litematicaScrollSensitivity));
         properties.setProperty(LITEMATICA_COMPACTNESS_KEY, Double.toString(litematicaCompactness));
@@ -215,6 +227,11 @@ public final class SparkFixConfig {
         properties.setProperty(REI_RECIPE_BRIDGE_ENABLED_KEY, Boolean.toString(reiRecipeBridgeEnabled));
         properties.setProperty(LITEMATICA_ENABLED_KEY, Boolean.toString(litematicaEnabled));
         properties.setProperty(STRUCTURE_FINDER_ENABLED_KEY, Boolean.toString(structureFinderEnabled));
+        properties.setProperty(COLLECT_PLAYERS_ENABLED_KEY, Boolean.toString(collectPlayersEnabled));
+        if (!collectPlayersServer.isEmpty()) {
+            properties.setProperty(COLLECT_PLAYERS_SERVER_KEY, collectPlayersServer);
+            properties.setProperty(COLLECT_PLAYERS_SERVER_NAME_KEY, collectPlayersServerName);
+        }
         properties.setProperty(STRUCTURE_FINDER_SIMILARITY_KEY, Integer.toString(structureFinderSimilarity));
         properties.setProperty(STRUCTURE_FINDER_SCAN_THREADS_KEY, Integer.toString(structureFinderScanThreads()));
         writeStringList(properties, STRUCTURE_FINDER_TYPES_KEY, new ArrayList<>(selectedStructureTypes));
@@ -337,6 +354,27 @@ public final class SparkFixConfig {
     public static synchronized boolean structureFinderEnabled() {
         load();
         return structureFinderEnabled;
+    }
+
+    static synchronized boolean collectPlayersEnabled() { load(); return collectPlayersEnabled; }
+
+    static synchronized void setCollectPlayersEnabled(boolean value) { load(); collectPlayersEnabled = value; }
+
+    static synchronized String collectPlayersServer() { load(); return collectPlayersServer; }
+
+    static synchronized String collectPlayersServerName() { load(); return collectPlayersServerName; }
+
+    static synchronized boolean trySetCollectPlayersServer(String address, String name) {
+        load();
+        if (address.equals(collectPlayersServer) && name.equals(collectPlayersServerName)) return true;
+        String previousAddress = collectPlayersServer;
+        String previousName = collectPlayersServerName;
+        collectPlayersServer = address;
+        collectPlayersServerName = name;
+        if (trySave()) return true;
+        collectPlayersServer = previousAddress;
+        collectPlayersServerName = previousName;
+        return false;
     }
 
     public static synchronized void setStructureFinderEnabled(boolean value) {
@@ -628,6 +666,16 @@ public final class SparkFixConfig {
         reiRecipeBridgeEnabledAtStartup = reiRecipeBridgeEnabled;
         litematicaEnabledAtStartup = litematicaEnabled;
         structureFinderEnabledAtStartup = structureFinderEnabled;
+    }
+
+    static synchronized double collectionScroll() { load(); return collectionScroll; }
+    static synchronized boolean cycleCollectionScroll() {
+        load();
+        double old = collectionScroll;
+        collectionScroll = old < 1 ? 1 : old < 2 ? 2 : old < 3 ? 3 : 0.5;
+        if (trySave()) return true;
+        collectionScroll = old;
+        return false;
     }
 
     public static synchronized double scrollSensitivity() {
