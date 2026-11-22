@@ -2,6 +2,8 @@ package dev.codex.spark_fix;
 
 import io.netty.buffer.Unpooled;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import com.google.gson.Gson;
+import com.google.gson.JsonParseException;
 import net.fabricmc.loader.api.FabricLoader;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientChunkEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
@@ -43,7 +45,10 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.concurrent.CompletableFuture;
@@ -71,9 +76,15 @@ public final class StructureFinder {
     private static final long WORKER_SLICE_NANOS = 8_000_000;
     private static final long WORKER_REST_NANOS = 2_000_000;
     private static final String MATCHER_RULES = "matcher-4";
+    private static final Gson PAUSE_STATE_JSON = new Gson();
+    private static final Path PAUSE_STATE_FILE = FabricLoader.getInstance().getConfigDir()
+            .resolve("spark_fix").resolve("structure-finder-paused.txt");
     private static final Object PAUSE_LOCK = new Object();
     private static volatile boolean paused;
     private static ScanProgress pausedProgress;
+    private static String persistedPauseIdentity;
+    private static int persistedPauseCompleted;
+    private static int persistedPauseTotal;
     private static final Set<Long> LOADED_CHUNKS = new LinkedHashSet<>();
     private static final Set<Long> NEW_CHUNKS = new LinkedHashSet<>();
     private static final Set<Long> CHANGED_CHUNKS = new LinkedHashSet<>();
@@ -152,10 +163,12 @@ public final class StructureFinder {
     public enum ScanStage { IDLE, LOADING, PREPARING, SCANNING, RETRYING, PARTIAL, PAUSED, COMPLETE, FAILED }
 
     public record ScanProgress(ScanStage stage, int completed, int total, double fraction, long revision) {}
+    private record PersistedPauseState(int format, boolean paused, String identity, int completed, int total) { }
 
     public static void register() {
         if (registered) return;
         registered = true;
+        loadPauseState();
         StructureFinderXaeroBridge.register();
         selected = validTypes(SparkFixConfig.selectedStructureTypes());
         similarity = SparkFixConfig.structureFinderSimilarity();
@@ -189,10 +202,85 @@ public final class StructureFinder {
     public static void setPaused(boolean value) {
         synchronized (PAUSE_LOCK) {
             if (paused == value) return;
-            if (value) pausedProgress = currentScanProgress();
+            if (value) {
+                pausedProgress = currentScanProgress();
+                persistedPauseIdentity = pauseProgressIdentity();
+                persistedPauseCompleted = pausedProgress.completed();
+                persistedPauseTotal = pausedProgress.total();
+            } else {
+                pausedProgress = null;
+                persistedPauseIdentity = null;
+                persistedPauseCompleted = 0;
+                persistedPauseTotal = 0;
+            }
             paused = value;
+            savePauseState(value);
             if (!value) PAUSE_LOCK.notifyAll();
         }
+    }
+
+    private static void loadPauseState() {
+        if (!Files.isRegularFile(PAUSE_STATE_FILE)) return;
+        try {
+            String saved = Files.readString(PAUSE_STATE_FILE, StandardCharsets.UTF_8).trim();
+            if (saved.equalsIgnoreCase("true") || saved.equalsIgnoreCase("false")) {
+                paused = Boolean.parseBoolean(saved);
+                return;
+            }
+            PersistedPauseState state = PAUSE_STATE_JSON.fromJson(saved, PersistedPauseState.class);
+            if (state == null || state.format() != 1 || state.completed() < 0 || state.total() < 0) {
+                throw new java.io.IOException("Invalid Structure Finder pause state");
+            }
+            paused = state.paused();
+            persistedPauseIdentity = state.identity();
+            persistedPauseCompleted = state.completed();
+            persistedPauseTotal = state.total();
+        } catch (java.io.IOException | JsonParseException exception) {
+            SparkFixClient.LOGGER.warn("Could not read Structure Finder pause state", exception);
+        }
+    }
+
+    private static void savePauseState(boolean value) {
+        Path temporary = null;
+        try {
+            Files.createDirectories(PAUSE_STATE_FILE.getParent());
+            temporary = Files.createTempFile(PAUSE_STATE_FILE.getParent(), "structure-finder-", ".tmp");
+            var state = new PersistedPauseState(1, value,
+                    value ? persistedPauseIdentity : null,
+                    value ? persistedPauseCompleted : 0,
+                    value ? persistedPauseTotal : 0);
+            Files.writeString(temporary, PAUSE_STATE_JSON.toJson(state), StandardCharsets.UTF_8);
+            try {
+                Files.move(temporary, PAUSE_STATE_FILE,
+                        StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (AtomicMoveNotSupportedException exception) {
+                Files.move(temporary, PAUSE_STATE_FILE, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } catch (java.io.IOException exception) {
+            SparkFixClient.LOGGER.warn("Could not save Structure Finder pause state", exception);
+        } finally {
+            if (temporary != null) {
+                try {
+                    Files.deleteIfExists(temporary);
+                } catch (java.io.IOException exception) {
+                    SparkFixClient.LOGGER.warn("Could not remove Structure Finder pause state temporary file", exception);
+                }
+            }
+        }
+    }
+
+    private static void restorePauseProgress() {
+        if (!paused || pausedProgress != null || persistedPauseIdentity == null
+                || !persistedPauseIdentity.equals(pauseProgressIdentity())) return;
+        int total = Math.max(persistedPauseTotal, persistedPauseCompleted);
+        int completed = Math.min(persistedPauseCompleted, total);
+        pausedProgress = progress(ScanStage.PAUSED, completed, total,
+                total == 0 ? 0 : completed / (double) total);
+    }
+
+    private static String pauseProgressIdentity() {
+        if (cacheIdentity == null) return null;
+        return cacheIdentity + "\nselected:" + selected.stream().sorted().toList();
     }
 
     public static boolean canRescanNearby() {
@@ -287,8 +375,11 @@ public final class StructureFinder {
         int completed = Math.min(completedChunks.size(), total);
         if (loadError != null) return progress(retryingTemplates() ? ScanStage.RETRYING : ScanStage.FAILED,
                 completed, total, 0);
-        if (paused && pausedProgress != null) return progress(ScanStage.PAUSED,
-                pausedProgress.completed(), pausedProgress.total(), pausedProgress.fraction());
+        if (paused) {
+            if (pausedProgress != null) return progress(ScanStage.PAUSED,
+                    pausedProgress.completed(), pausedProgress.total(), pausedProgress.fraction());
+            return progress(ScanStage.PAUSED, completed, total, total == 0 ? 0 : completed / (double) total);
+        }
         if (!templatesReady) return progress(ScanStage.LOADING, completed, total, 0);
         if (indexDirty) return progress(ScanStage.PREPARING, completed, total, 0);
         if (anchors.isEmpty()) return progress(ScanStage.IDLE, 0, 0, 0);
@@ -333,7 +424,6 @@ public final class StructureFinder {
         if (world == level) return;
         closeScanCache();
         world = level;
-        setPaused(false);
         StructureFinderXaeroBridge.clear();
         LOADED_CHUNKS.clear();
         TICK_CHUNKS.clear();
@@ -378,18 +468,18 @@ public final class StructureFinder {
         passPreparation = null;
         newChunkPreparation = null;
         changedChunkPreparation = null;
-        if (paused) pausedProgress = progress(ScanStage.PAUSED, 0, 0, 0);
+        if (paused) pausedProgress = null;
     }
 
     private static void tick(Minecraft client) {
         if (client.level != world) changeWorld(client.level);
         if (world == null || client.player == null || selected.isEmpty()) return;
-        if (client.isPaused() && !isXaeroScreen(client.gui.screen())) return;
+        if (client.isPaused() && !isXaeroScreen(client.gui.screen())
+                && !(paused && client.gui.screen() instanceof StructureFinderScreen)) return;
         RESULTS.expire(System.nanoTime() / 1_000_000);
         detections = RESULTS.detections();
         sendNotifications(client);
-        if (paused) return;
-        scanTick++;
+        if (!paused) scanTick++;
         TICK_CHUNKS.clear();
         long deadline = System.nanoTime() + TICK_BUDGET_NANOS;
         pruneLoadedChunks(client, Math.min(deadline, System.nanoTime() + TICK_BUDGET_NANOS / 8));
@@ -406,6 +496,10 @@ public final class StructureFinder {
         if (indexDirty && !rebuildIndex(deadline)) return;
         if (anchors.isEmpty()) return;
         prepareScanCache(client);
+        if (paused) {
+            restorePauseProgress();
+            return;
+        }
         if (scanCache != null && !scanCache.ready()) return;
         configureWorkers(SparkFixConfig.structureFinderScanThreads());
         if (!passStarted) beginPass(client);

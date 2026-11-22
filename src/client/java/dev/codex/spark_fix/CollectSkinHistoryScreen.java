@@ -1,0 +1,181 @@
+package dev.codex.spark_fix;
+
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.Tooltip;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.input.KeyEvent;
+import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.CommonComponents;
+import org.lwjgl.glfw.GLFW;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.List;
+import static dev.codex.spark_fix.CollectPlayersScreen.text;
+
+final class CollectSkinHistoryScreen extends Screen {
+    private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm").withZone(ZoneId.systemDefault());
+    private final Screen parent;
+    private final String server;
+    private final CollectedPlayerStore.Player player;
+    private CollectedPlayerTextures textures;
+    private CollectedPlayerModelPreview modelPreview;
+    private List<CollectedSkinHistory.Entry> entries = List.of();
+    private Button prev, viewButton, next;
+    private int current;
+    private int panelLeft, panelWidth, imageSize, imageTop, footerY;
+    private boolean loading, failed, rawView = true;
+    private int request;
+    private int modelRequest;
+
+    CollectSkinHistoryScreen(Screen parent, String server, CollectedPlayerStore.Player player) {
+        super(text("history_title", player.name().isEmpty() ? player.key() : player.name()));
+        this.parent = parent; this.server = server; this.player = player;
+    }
+    @Override protected void init() {
+        if (textures == null) textures = new CollectedPlayerTextures(minecraft);
+        panelWidth = Math.max(1, Math.min(500, width - 32));
+        panelLeft = (width - panelWidth) / 2;
+        footerY = height - 29;
+        imageSize = Math.max(1, Math.min(160, Math.min(panelWidth - 32, height - 132)));
+        imageTop = Math.max(38, (height - imageSize - 32) / 2 - 2);
+        int gap = panelWidth >= 200 ? 4 : 2;
+        int buttonWidth = Math.max(1, (panelWidth - gap * 3) / 4);
+        boolean compact = buttonWidth < Math.max(font.width(text("history_prev")), font.width(text("history_next"))) + 12;
+        prev = addRenderableWidget(new SettingsButton(panelLeft, footerY, buttonWidth, 20,
+                compact ? Component.literal("‹") : text("history_prev"), () -> move(-1)));
+        prev.setTooltip(Tooltip.create(text("history_prev")));
+        viewButton = addRenderableWidget(new SettingsButton(panelLeft + buttonWidth + gap, footerY, buttonWidth, 20,
+                text("history_view_3d"), this::toggleView));
+        viewButton.setTooltip(Tooltip.create(text("history_view_toggle")));
+        next = addRenderableWidget(new SettingsButton(panelLeft + 2 * (buttonWidth + gap), footerY, buttonWidth, 20,
+                compact ? Component.literal("›") : text("history_next"), () -> move(1)));
+        next.setTooltip(Tooltip.create(text("history_next")));
+        int doneX = panelLeft + 3 * (buttonWidth + gap);
+        int doneWidth = Math.max(1, panelWidth - 3 * (buttonWidth + gap));
+        addRenderableWidget(new SettingsButton(doneX, footerY, doneWidth, 20,
+                CommonComponents.GUI_DONE, this::onClose));
+        int generation = ++request;
+        loading = true;
+        update();
+        CollectPlayers.get().history(server, player).whenComplete((list, error) -> minecraft.execute(() -> {
+            if (request != generation) return;
+            loading = false; failed = error != null;
+            if (error != null) SparkFixClient.LOGGER.warn("Could not open collected skin history for {}", player.key(), error);
+            entries = list == null ? List.of() : list;
+            current = Math.min(current, Math.max(0, entries.size() - 1));
+            rawView = currentSkin() != null;
+            update();
+            loadModelPreview();
+        }));
+    }
+    private void move(int delta) {
+        current = Math.clamp(current + delta, 0, Math.max(0, entries.size() - 1));
+        rawView = currentSkin() != null;
+        update();
+        loadModelPreview();
+    }
+    private java.nio.file.Path currentSkin() { return entries.isEmpty() ? null : entries.get(current).skin(); }
+    private void toggleView() {
+        if (currentSkin() == null) return;
+        rawView = !rawView;
+        update();
+        loadModelPreview();
+    }
+    private void update() {
+        prev.active = !loading && current > 0;
+        next.active = !loading && current + 1 < entries.size();
+        viewButton.active = !loading && currentSkin() != null;
+        viewButton.setMessage(text(rawView ? "history_view_3d" : "history_view_original"));
+    }
+    @Override public void tick() { if (modelPreview != null) modelPreview.tick(); }
+    @Override public boolean keyPressed(KeyEvent event) {
+        if (event.key() == GLFW.GLFW_KEY_LEFT && prev.active) { move(-1); return true; }
+        if (event.key() == GLFW.GLFW_KEY_RIGHT && next.active) { move(1); return true; }
+        return super.keyPressed(event);
+    }
+    @Override public void extractRenderState(GuiGraphicsExtractor g, int mx, int my, float delta) {
+        super.extractRenderState(g, mx, my, delta);
+        if (loading || failed || entries.isEmpty()) {
+            g.centeredText(font, IntegrationSettingsStyle.fit(font,
+                    text(loading ? "history_loading" : failed ? "history_failed" : "history_empty").getString(), panelWidth - 24),
+                    width / 2, height / 2, failed ? IntegrationSettingsStyle.WARNING : IntegrationSettingsStyle.SECONDARY);
+            return;
+        }
+        var e = entries.get(current);
+        int x = (width - imageSize) / 2, y = imageTop;
+        IntegrationSettingsStyle.roundedRect(g, x - 8, y - 8, imageSize + 16, imageSize + 16, 8,
+                IntegrationSettingsStyle.SETTINGS_PANEL);
+        if (rawView && e.skin() != null) {
+            var raw = new CollectedPlayerStore.Preview(e.skin(), e.firstSeen());
+            if (!textures.drawSkin(g, raw, x, y, imageSize, imageSize)) {
+                String status = textures.skinFailed(raw) ? "history_skin_missing" : "history_skin_loading";
+                g.centeredText(font, text(status), width / 2, y + imageSize / 2,
+                        IntegrationSettingsStyle.SECONDARY);
+            }
+        } else if (modelPreview != null && e.skin() != null) {
+            modelPreview.draw(g, x, y, imageSize, mx, delta);
+        } else {
+            var picture = textures.get(e.preview(), e.size());
+            if (picture != null && picture.id != null) {
+                g.blit(RenderPipelines.GUI_TEXTURED, picture.id, x, y, 0, 0, imageSize, imageSize,
+                        e.size(), e.size(), e.size(), e.size());
+            }
+        }
+        int labelY = y + imageSize + 8;
+        String kind = IntegrationSettingsStyle.fit(font,
+                text("history_" + e.kind(), current + 1, entries.size()).getString(), panelWidth - 24);
+        String date = IntegrationSettingsStyle.fit(font,
+                text("history_date", DATE.format(Instant.ofEpochMilli(e.firstSeen()))).getString(), panelWidth - 24);
+        g.centeredText(font, kind, width / 2, labelY, IntegrationSettingsStyle.TITLE);
+        g.centeredText(font, date, width / 2, labelY + font.lineHeight + 3, IntegrationSettingsStyle.SECONDARY);
+    }
+
+    @Override public void extractBackground(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
+        super.extractBackground(graphics, mouseX, mouseY, partialTick);
+        IntegrationSettingsStyle.sheet(graphics, panelLeft - 8, 4, panelWidth + 16, height - 8);
+        IntegrationSettingsStyle.title(graphics, font, title, panelLeft + 14, 12, panelWidth - 28);
+        graphics.fill(panelLeft + 14, 32, panelLeft + panelWidth - 14, 33, IntegrationSettingsStyle.DIVIDER);
+        graphics.fill(panelLeft + 14, footerY - 5, panelLeft + panelWidth - 14, footerY - 4, IntegrationSettingsStyle.DIVIDER);
+    }
+
+    private void loadModelPreview() {
+        int generation = ++modelRequest;
+        closeModelPreview();
+        if (rawView || minecraft.level == null || entries.isEmpty()) return;
+        var skin = entries.get(current).skin();
+        if (skin == null) return;
+        java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+            try (var input = java.nio.file.Files.newInputStream(skin)) {
+                return CollectedPlayerImages.checkedSkin(input.readNBytes(CollectedPlayerImages.MAX_SKIN_PNG_BYTES + 1));
+            } catch (java.io.IOException failure) {
+                throw new java.util.concurrent.CompletionException(failure);
+            }
+        }, net.minecraft.util.Util.nonCriticalIoPool()).whenComplete((bytes, failure) -> minecraft.execute(() -> {
+            if (generation != modelRequest || minecraft.gui.screen() != this) return;
+            if (failure != null) {
+                SparkFixClient.LOGGER.debug("Could not load an archived skin for the 3D preview", failure);
+                return;
+            }
+            modelPreview = CollectedPlayerModelPreview.create(minecraft, player, bytes, entries.get(current).model());
+        }));
+    }
+
+    private void closeModelPreview() {
+        if (modelPreview != null) {
+            modelPreview.close();
+            modelPreview = null;
+        }
+    }
+
+    @Override public void removed() {
+        request++;
+        modelRequest++;
+        closeModelPreview();
+        if (textures != null) textures.clear();
+    }
+    @Override public boolean isPauseScreen() { return false; }
+    @Override public void onClose() { minecraft.setScreenAndShow(parent); }
+}

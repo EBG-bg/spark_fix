@@ -19,14 +19,25 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public final class SparkFixClient implements ClientModInitializer {
     static final Logger LOGGER = LoggerFactory.getLogger("spark_fix");
+    private static final String LEGACY_COMPAT_PACK = "file/spark_fix-26.2-resource-compat.zip";
     private static final AtomicBoolean CLEANUP_STARTED = new AtomicBoolean();
 
     @Override
     public void onInitializeClient() {
+        ClientLifecycleEvents.CLIENT_STARTED.register(client -> {
+            var repository = client.getResourcePackRepository();
+            if (repository.removePack(LEGACY_COMPAT_PACK)) {
+                client.options.updateResourcePacks(repository);
+                client.options.save();
+                client.reloadResourcePacks();
+                LOGGER.info("Disabled the obsolete external spark_fix compatibility pack.");
+            }
+        });
         SparkFixConfig.load();
         StructureFinderXaeroBridge.register();
         if (SparkFixConfig.adofaigoEnabledAtStartup()) AdofoigoLaunchHud.register();
         if (SparkFixConfig.structureFinderEnabledAtStartup()) StructureFinder.register();
+        CollectPlayers.register();
         if (FabricLoader.getInstance().isModLoaded("roughlyenoughitems")) {
             BridgeConfig.load();
             if (SparkFixConfig.reiRecipeBridgeEnabledAtStartup()) {

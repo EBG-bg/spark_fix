@@ -226,13 +226,17 @@ final class StructureFinderScanCache implements AutoCloseable {
 
     static void shutdown() {
         IO.shutdown();
-        try {
-            if (!IO.awaitTermination(2, TimeUnit.SECONDS)) {
-                LOGGER.warn("Structure Finder scan cache is still saving during client shutdown");
+        boolean interrupted = false;
+        while (!IO.isTerminated()) {
+            try {
+                if (!IO.awaitTermination(1, TimeUnit.MINUTES)) {
+                    LOGGER.warn("Waiting for Structure Finder scan cache to finish saving during shutdown");
+                }
+            } catch (InterruptedException exception) {
+                interrupted = true;
             }
-        } catch (InterruptedException exception) {
-            Thread.currentThread().interrupt();
         }
+        if (interrupted) Thread.currentThread().interrupt();
     }
 
     private void scheduleSave() {

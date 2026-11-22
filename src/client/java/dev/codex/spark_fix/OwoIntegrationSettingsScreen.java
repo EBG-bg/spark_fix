@@ -20,6 +20,7 @@ import io.wispforest.owo.ui.core.VerticalAlignment;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.AbstractWidget;
+import net.minecraft.client.gui.components.PlayerFaceExtractor;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
@@ -39,6 +40,7 @@ final class OwoIntegrationSettingsScreen extends BaseOwoScreen<FlowLayout> {
     private boolean reiExpanded;
     private boolean litematicaExpanded;
     private boolean structureFinderExpanded;
+    private boolean collectPlayersExpanded;
     private boolean rebuildQueued;
     private int panelWidth;
     private SettingsScroll scroll;
@@ -48,6 +50,7 @@ final class OwoIntegrationSettingsScreen extends BaseOwoScreen<FlowLayout> {
     private final IntegrationSettingsStyle.HoverFade reiCardFade = new IntegrationSettingsStyle.HoverFade();
     private final IntegrationSettingsStyle.HoverFade litematicaCardFade = new IntegrationSettingsStyle.HoverFade();
     private final IntegrationSettingsStyle.HoverFade structureFinderCardFade = new IntegrationSettingsStyle.HoverFade();
+    private final IntegrationSettingsStyle.HoverFade collectPlayersCardFade = new IntegrationSettingsStyle.HoverFade();
 
     OwoIntegrationSettingsScreen(Screen parent) {
         super(Component.translatable("config.spark_fix.integration_title"));
@@ -83,24 +86,25 @@ final class OwoIntegrationSettingsScreen extends BaseOwoScreen<FlowLayout> {
         root.verticalAlignment(VerticalAlignment.CENTER);
         FlowLayout panel = UIContainers.verticalFlow(Sizing.fixed(panelWidth),
                 Sizing.fixed(Math.max(160, this.height - 32)));
-        panel.padding(Insets.of(14));
-        panel.gap(10);
+        panel.padding(Insets.of(5, 5, 14, 14));
+        panel.gap(4);
         panel.surface((graphics, component) -> IntegrationSettingsStyle.roundedRect(graphics,
                 component.x(), component.y(), component.width(), component.height(), 12,
                 IntegrationSettingsStyle.PANEL));
 
         FlowLayout header = UIContainers.horizontalFlow(Sizing.fill(), Sizing.content());
-        header.gap(10);
+        header.gap(8);
         header.verticalAlignment(VerticalAlignment.CENTER);
         header.child(action(Component.literal("‹"), this::saveAndClose, 26, 24));
         LabelComponent titleLabel = label(this.title, 0xFFFFFFFF);
-        boolean wideHeader = panelWidth >= 480;
-        titleLabel.maxWidth(panelWidth - (wideHeader ? 270 : 70));
+        boolean wideHeader = panelWidth >= 350;
+        int sensitivityWidth = wideHeader ? 145 : Math.min(180, panelWidth - 28);
+        titleLabel.maxWidth(panelWidth - (wideHeader ? sensitivityWidth + 78 : 70));
         FlowLayout titleArea = UIContainers.horizontalFlow(Sizing.expand(), Sizing.content());
         titleArea.child(titleLabel);
         header.child(titleArea);
-        var sensitivity = new FocusableWidgetComponent(new ScrollSensitivitySlider(0, 0, 180));
-        sensitivity.sizing(Sizing.fixed(180), Sizing.fixed(24));
+        var sensitivity = new FocusableWidgetComponent(new ScrollSensitivitySlider(0, 0, sensitivityWidth));
+        sensitivity.sizing(Sizing.fixed(sensitivityWidth), Sizing.fixed(24));
         if (wideHeader) header.child(sensitivity);
         panel.child(header);
         if (!wideHeader) {
@@ -111,11 +115,12 @@ final class OwoIntegrationSettingsScreen extends BaseOwoScreen<FlowLayout> {
         }
         if (state.pendingRestart()) {
             panel.child(label(Component.translatable("config.spark_fix.integration_subtitle"),
-                    0xFFFFFF55));
+                    IntegrationSettingsStyle.WARNING));
         }
 
         FlowLayout content = UIContainers.verticalFlow(Sizing.fill(), Sizing.content());
         content.gap(9);
+        content.padding(Insets.right(8));
         content.child(section("config.spark_fix.integrations_section"));
         content.child(module("adofaigo", "config.spark_fix.adofaigo_summary", state.adofaigo(),
                 state.adofaigoPendingRestart(), adofaigoExpanded, () -> {
@@ -164,7 +169,7 @@ final class OwoIntegrationSettingsScreen extends BaseOwoScreen<FlowLayout> {
                         IntegrationSettingsStyle.MUTED));
             } else if (!SparkFixConfig.litematicaEnabledAtStartup()) {
                 details.child(label(Component.translatable("config.spark_fix.restart_required"),
-                        0xFFFFFF55));
+                        IntegrationSettingsStyle.WARNING));
             } else {
                 var open = new FocusableWidgetComponent(new ProjectionButton(0, 0, panelWidth - 48,
                         () -> saveThen(() -> minecraft.setScreenAndShow(IntegrationSettingsRouter.createLitematica(this)))));
@@ -184,7 +189,7 @@ final class OwoIntegrationSettingsScreen extends BaseOwoScreen<FlowLayout> {
         if (state.structureFinder() && structureFinderExpanded) {
             FlowLayout details = details();
             if (!SparkFixConfig.structureFinderEnabledAtStartup()) {
-                details.child(label(Component.translatable("config.spark_fix.restart_required"), 0xFFFFFF55));
+                details.child(label(Component.translatable("config.spark_fix.restart_required"), IntegrationSettingsStyle.WARNING));
             } else {
                 ActionComponent open = action(Component.translatable("gui.spark_fix.structure_finder.open"),
                         () -> saveThen(() -> minecraft.setScreenAndShow(new StructureFinderScreen(this))), panelWidth - 48, 24);
@@ -193,24 +198,48 @@ final class OwoIntegrationSettingsScreen extends BaseOwoScreen<FlowLayout> {
             }
             content.child(details);
         }
-        if (!state.adofaigo() && !state.reiRecipeBridge() && !state.litematica() && !state.structureFinder()) {
+        content.child(module(CollectPlayers.NAME, "config.spark_fix.collect_players_summary", state.collectPlayers(),
+                false, collectPlayersExpanded, () -> {
+                    collectPlayersExpanded = !collectPlayersExpanded;
+                    queueRebuild();
+                }, () -> {
+                    state.collectPlayers(!state.collectPlayers());
+                    collectPlayersExpanded = state.collectPlayers();
+                    queueRebuild();
+                }));
+        if (state.collectPlayers() && collectPlayersExpanded) {
+            FlowLayout details = details();
+            details.child(label(Component.translatable("config.spark_fix.collect_players_help"), IntegrationSettingsStyle.MUTED));
+            content.child(details);
+        }
+        if (!state.anyEnabled()) {
             content.child(label(Component.translatable("config.spark_fix.disabled_until_enabled"),
                     IntegrationSettingsStyle.MUTED));
         }
 
         scroll = new SettingsScroll(content);
-        scroll.scrollbarThiccness(3);
-        scroll.scrollbar(ScrollContainer.Scrollbar.flat(Color.ofArgb(0x99FFFFFF)));
+        scroll.scrollbarThiccness(6);
+        scroll.scrollbar((graphics, x, y, width, height, trackX, trackY, trackWidth, trackHeight,
+                          lastInteraction, direction, active) -> {
+            if (!active) return;
+            int rail = trackX + trackWidth / 2;
+            graphics.fill(rail, trackY, rail + 1, trackY + trackHeight, IntegrationSettingsStyle.DIVIDER);
+            IntegrationSettingsStyle.roundedRect(graphics, rail - 1, y, 3, height, 2,
+                    IntegrationSettingsStyle.SCROLL_THUMB);
+        });
         panel.child(scroll);
         FlowLayout footer = UIContainers.horizontalFlow(Sizing.fill(), Sizing.fixed(24));
         footer.horizontalAlignment(HorizontalAlignment.RIGHT);
-        footer.child(action(Component.translatable("config.spark_fix.done"), this::saveAndClose, 90, 24));
+        footer.verticalAlignment(VerticalAlignment.BOTTOM);
+        footer.surface((graphics, component) -> graphics.fill(component.x(), component.y(),
+                component.x() + component.width(), component.y() + 1, IntegrationSettingsStyle.DIVIDER));
+        footer.child(action(Component.translatable("config.spark_fix.done"), this::saveAndClose, 90, 20));
         panel.child(footer);
         root.child(panel);
     }
 
     private LabelComponent section(String key) {
-        LabelComponent heading = label(Component.translatable(key), 0xFFCAE2FF);
+        LabelComponent heading = label(Component.translatable(key), IntegrationSettingsStyle.ACCENT);
         heading.margins(Insets.vertical(3));
         return heading;
     }
@@ -227,26 +256,28 @@ final class OwoIntegrationSettingsScreen extends BaseOwoScreen<FlowLayout> {
                 return true;
             });
         }
-        boolean compact = panelWidth < 380;
+        boolean compact = panelWidth < 420;
         FlowLayout row = compact
                 ? UIContainers.verticalFlow(Sizing.fill(), Sizing.content())
                 : UIContainers.horizontalFlow(Sizing.fill(), Sizing.content());
         row.gap(8);
         row.verticalAlignment(VerticalAlignment.CENTER);
-        FlowLayout text = UIContainers.verticalFlow(compact ? Sizing.fill() : Sizing.expand(), Sizing.content());
+        FlowLayout text = UIContainers.verticalFlow(Sizing.expand(), Sizing.content());
         text.gap(5);
         LabelComponent nameLabel = label(Component.literal(name.equals("adofaigo") ? "adofai" : name), 0xFFFFFFFF);
-        nameLabel.maxWidth(Math.max(80, panelWidth - (compact ? 56 : 206)));
-        text.child(nameLabel);
-        LabelComponent summary = label(Component.translatable(description), IntegrationSettingsStyle.MUTED);
-        summary.maxWidth(Math.max(80, panelWidth - (compact ? 56 : 206)));
-        text.child(summary);
+        // Reserve the icon, card padding, scrollbar and (on one row) both controls.
         boolean litematica = name.equals("Litematica");
         boolean structureFinder = name.equals("Structure Finder");
-        BaseUIComponent icon = structureFinder ? new StructureFinderModuleIcon() : new IntegrationModuleIcon(
-                name.equals("adofaigo") ? ADOFAIGO_ICON : litematica
-                        ? state.litematicaInstalled() ? LITEMATICA_ICON : null : REI_BRIDGE_ICON,
-                name.equals("adofaigo") || litematica ? 32 : 512);
+        boolean collectPlayers = name.equals(CollectPlayers.NAME);
+        int controlReservation = selected ? 142 : 112;
+        int textWidth = Math.max(56, panelWidth - 96 - (compact ? 0 : controlReservation));
+        nameLabel.maxWidth(textWidth);
+        text.child(nameLabel);
+        LabelComponent summary = label(Component.translatable(description), IntegrationSettingsStyle.SECONDARY);
+        summary.maxWidth(textWidth);
+        text.child(summary);
+        BaseUIComponent icon = structureFinder ? new StructureFinderModuleIcon() : collectPlayers ? new CollectPlayersIcon() : new IntegrationModuleIcon(name.equals("adofaigo") ? ADOFAIGO_ICON : litematica
+                        ? state.litematicaInstalled() ? LITEMATICA_ICON : null : REI_BRIDGE_ICON);
         if (compact) {
             FlowLayout identity = UIContainers.horizontalFlow(Sizing.fill(), Sizing.content());
             identity.gap(8);
@@ -262,7 +293,7 @@ final class OwoIntegrationSettingsScreen extends BaseOwoScreen<FlowLayout> {
         button.selected = selected;
         button.outlined = true;
         var cardFade = name.equals("adofaigo") ? adofaigoCardFade : litematica ? litematicaCardFade
-                : structureFinder ? structureFinderCardFade : reiCardFade;
+                : structureFinder ? structureFinderCardFade : collectPlayers ? collectPlayersCardFade : reiCardFade;
         card.surface((graphics, component) -> {
             boolean hovered = selected && component.isInBoundingBox(pointerX, pointerY)
                     && graphics.containsPointInScissor(pointerX, pointerY)
@@ -280,17 +311,14 @@ final class OwoIntegrationSettingsScreen extends BaseOwoScreen<FlowLayout> {
         if (selected) {
             String disclosureKey = name.equals("adofaigo") ? "config.spark_fix.adofaigo_section"
                     : litematica ? "config.spark_fix.litematica_section"
-                    : structureFinder ? "config.spark_fix.structure_finder_section" : "config.spark_fix.rei_bridge_section";
+                    : structureFinder ? "config.spark_fix.structure_finder_section"
+                    : collectPlayers ? "gui.spark_fix.collect_players.title" : "config.spark_fix.rei_bridge_section";
             ActionComponent disclosure = action(Component.translatable(disclosureKey), fold, 24, 24);
             disclosure.expanded = expanded;
             disclosure.tooltip(disclosure.message);
             controls.child(disclosure);
         }
-        if (compact) {
-            row.child(controls);
-        } else {
-            row.child(controls);
-        }
+        row.child(controls);
         card.child(row);
         if (pending) card.child(label(Component.translatable("config.spark_fix.restart_required"), 0xFFFFD782));
         return card;
@@ -421,22 +449,20 @@ final class OwoIntegrationSettingsScreen extends BaseOwoScreen<FlowLayout> {
     @Override
     public void onClose() { saveAndClose(); }
 
+    private static final class CollectPlayersIcon extends BaseUIComponent {
+        private CollectPlayersIcon() { sizing(Sizing.fixed(32), Sizing.fixed(32)); }
+
+        @Override public void draw(OwoUIGraphics graphics, int mouseX, int mouseY, float partialTicks, float delta) {
+            PlayerFaceExtractor.extractRenderState(graphics, CollectPlayers.MODULE_ICON, x() + 2, y() + 2,
+                    28, true, false, 0xFFFFFFFF);
+        }
+    }
+
     private static final class StructureFinderModuleIcon extends BaseUIComponent {
         private StructureFinderModuleIcon() { sizing(Sizing.fixed(32), Sizing.fixed(32)); }
 
         @Override public void draw(OwoUIGraphics graphics, int mouseX, int mouseY, float partialTicks, float delta) {
-            // Do not construct an ItemStack while owo is building its component tree:
-            // 26.2 can still have unbound item components at this point. The compact
-            // cracked-brick mark keeps the integration page safe during early init.
-            int left = x() + 4;
-            int top = y() + 4;
-            graphics.fill(left, top, left + 24, top + 24, 0xFF7C8794);
-            graphics.fill(left + 2, top + 2, left + 22, top + 22, 0xFFB3BBC4);
-            int crack = 0xFF53606D;
-            graphics.fill(left + 5, top + 5, left + 7, top + 11, crack);
-            graphics.fill(left + 7, top + 10, left + 12, top + 12, crack);
-            graphics.fill(left + 12, top + 12, left + 14, top + 18, crack);
-            graphics.fill(left + 14, top + 17, left + 20, top + 19, crack);
+            IntegrationSettingsStyle.structureIcon(graphics, x(), y());
         }
     }
 

@@ -2,6 +2,7 @@ package dev.codex.spark_fix;
 
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.Checkbox;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.screens.Screen;
@@ -20,14 +21,22 @@ final class PatchMonitorScreen extends Screen {
     private final List<PatchRow> rows = new ArrayList<>();
     private List<PatchMonitor.Report> reports = List.of();
     private String query = "";
-    private int panelLeft, panelWidth, viewportTop, viewportBottom, maxScroll, refreshTicks;
+    private boolean attentionOnly;
+    private Component count = Component.empty();
+    private Component emptyMessage = Component.empty();
+    private int panelLeft, panelWidth, viewportTop, viewportBottom, maxScroll, refreshTicks, copiedTicks;
     private double scroll, targetScroll;
     private long lastFrame;
     private boolean draggingScroll;
     private EditBox search;
+    private Button copy;
+
+    private static Component text(String key, Object... args) {
+        return Component.translatable("gui.spark_fix.patch_monitor." + key, args);
+    }
 
     PatchMonitorScreen(Screen parent) {
-        super(Component.translatable("gui.spark_fix.patch_monitor.title"));
+        super(text("title"));
         this.parent = parent;
     }
 
@@ -38,29 +47,57 @@ final class PatchMonitorScreen extends Screen {
         panelWidth = Math.min(680, Math.max(1, width - 20));
         panelLeft = (width - panelWidth) / 2;
         int contentWidth = Math.max(1, panelWidth - 28);
-        int searchY = Math.max(59, 36 + font.split(Component.translatable("gui.spark_fix.patch_monitor.subtitle"), contentWidth).size() * font.lineHeight + 7);
-        int refreshWidth = Math.min(80, Math.max(45, contentWidth / 4));
-        search = addRenderableWidget(new EditBox(font, panelLeft + 14, searchY,
-                Math.max(1, contentWidth - refreshWidth - 6), 20,
-                Component.translatable("gui.spark_fix.patch_monitor.search")));
+        int left = panelLeft + 14;
+        int right = left + contentWidth;
+        int searchY = Math.max(59, 36 + font.split(text("subtitle"), contentWidth).size() * font.lineHeight + 7);
+        var filterLabel = text("filter_attention");
+        int filterWidth = Math.min(contentWidth / 2, font.width(filterLabel) + Checkbox.getBoxSize(font) + 4);
+        int searchWidth = Math.max(1, contentWidth - filterWidth - 8);
+        search = addRenderableWidget(new SettingsSearchBox(font, left, searchY, searchWidth, 20,
+                text("search"), text("search_hint")));
         search.setMaxLength(128);
-        search.setHint(Component.translatable("gui.spark_fix.patch_monitor.search"));
+        search.setTooltip(Tooltip.create(text("search")));
         search.setValue(query);
-        search.setResponder(value -> { query = value; targetScroll = scroll = 0; rebuildRows(); });
-        addRenderableWidget(Button.builder(Component.translatable("gui.spark_fix.patch_monitor.refresh"),
-                ignored -> refresh()).bounds(panelLeft + 14 + contentWidth - refreshWidth, searchY, refreshWidth, 20).build());
-        viewportTop = searchY + 27;
+        search.setResponder(value -> { query = value; resetRows(); });
+        var filter = Checkbox.builder(filterLabel, font).pos(right - filterWidth, searchY + 1).maxWidth(filterWidth)
+                .selected(attentionOnly).onValueChange((box, value) -> {
+                    attentionOnly = value;
+                    resetRows();
+                }).build();
+        filter.setTooltip(Tooltip.create(text("filter_help")));
+        addRenderableWidget(filter);
+        viewportTop = searchY + 28 + font.lineHeight + 5;
         viewportBottom = Math.max(viewportTop + 1, height - 44);
-        addRenderableWidget(Button.builder(Component.translatable("config.spark_fix.done"), ignored -> onClose())
-                .bounds(width / 2 - 70, height - 32, 140, 20).build());
+        int footerY = height - 32;
+        int footerWidth = Math.max(1, Math.min(120, (contentWidth - 12) / 3));
+        addRenderableWidget(new SettingsButton(left, footerY, footerWidth, 20, text("refresh"), this::refresh));
+        copy = addRenderableWidget(new SettingsButton(left + footerWidth + 6, footerY, footerWidth, 20,
+                text(copiedTicks > 0 ? "copied" : "copy"), this::copyDiagnostic));
+        copy.setTooltip(Tooltip.create(text("copy_help")));
+        addRenderableWidget(new SettingsButton(right - footerWidth, footerY, footerWidth, 20,
+                Component.translatable("config.spark_fix.done"), this::onClose));
         refresh();
-        setInitialFocus(search);
     }
+
+    @Override protected void repositionElements() { rebuildWidgets(); }
 
     private void refresh() { reports = PatchMonitor.snapshot(); rebuildRows(); }
 
+    private void resetRows() {
+        targetScroll = scroll = 0;
+        rebuildRows();
+    }
+
+    private void copyDiagnostic() {
+        refresh();
+        minecraft.keyboardHandler.setClipboard(PatchMonitor.diagnostic(reports));
+        copy.setMessage(text("copied"));
+        copiedTicks = 40;
+    }
+
     @Override public void tick() {
         super.tick();
+        if (copiedTicks > 0 && --copiedTicks == 0) copy.setMessage(text("copy"));
         if (++refreshTicks >= 20) {
             refreshTicks = 0;
             List<PatchMonitor.Report> latest = PatchMonitor.snapshot();
@@ -74,7 +111,10 @@ final class PatchMonitorScreen extends Screen {
         rows.clear();
         String[] terms = query.strip().toLowerCase(Locale.ROOT).split("\\s+");
         int offset = 0;
+        int attention = 0;
         for (PatchMonitor.Report report : reports) {
+            if (report.state().needsAttention()) attention++;
+            else if (attentionOnly) continue;
             String text = (Component.translatable(report.patch().titleKey()).getString() + " "
                     + Component.translatable(report.patch().descriptionKey()).getString() + " "
                     + Component.translatable(report.state().key()).getString() + " " + report.target()).toLowerCase(Locale.ROOT);
@@ -88,6 +128,8 @@ final class PatchMonitorScreen extends Screen {
             offset += row.getHeight() + 6;
         }
         if (focusedId != null && rows.stream().noneMatch(row -> row.report.patch().id().equals(focusedId))) setFocused(search);
+        count = text("count", rows.size(), reports.size(), attention);
+        emptyMessage = text(attentionOnly && attention == 0 ? "empty_attention" : "empty");
         maxScroll = Math.max(0, offset - 6 - (viewportBottom - viewportTop));
         targetScroll = Math.clamp(targetScroll, 0, maxScroll);
         scroll = Math.clamp(scroll, 0, maxScroll);
@@ -154,15 +196,18 @@ final class PatchMonitorScreen extends Screen {
     @Override public void extractBackground(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
         super.extractBackground(graphics, mouseX, mouseY, partialTick);
         animateScroll();
-        IntegrationSettingsStyle.roundedRect(graphics, panelLeft, 10, panelWidth, height - 20, 12, IntegrationSettingsStyle.PANEL);
-        graphics.centeredText(font, title, width / 2, 20, 0xFFFFFFFF);
-        graphics.textWithWordWrap(font, Component.translatable("gui.spark_fix.patch_monitor.subtitle"),
-                panelLeft + 14, 36, Math.max(1, panelWidth - 28), IntegrationSettingsStyle.MUTED);
-        if (rows.isEmpty()) graphics.centeredText(font, Component.translatable("gui.spark_fix.patch_monitor.empty"), width / 2, viewportTop + 16, IntegrationSettingsStyle.MUTED);
+        IntegrationSettingsStyle.sheet(graphics, panelLeft, 10, panelWidth, height - 20);
+        IntegrationSettingsStyle.title(graphics, font, title, panelLeft + 14, 20, panelWidth - 28);
+        graphics.textWithWordWrap(font, text("subtitle"), panelLeft + 14, 36,
+                Math.max(1, panelWidth - 28), IntegrationSettingsStyle.SECONDARY);
+        graphics.text(font, IntegrationSettingsStyle.fit(font, count.getString(), panelWidth - 28),
+                panelLeft + 14, viewportTop - font.lineHeight - 5, IntegrationSettingsStyle.SECONDARY, false);
     }
     @Override public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
         super.extractRenderState(graphics, mouseX, mouseY, partialTick);
         graphics.enableScissor(panelLeft + 10, viewportTop, panelLeft + panelWidth - 14, viewportBottom);
+        if (rows.isEmpty()) graphics.centeredText(font, IntegrationSettingsStyle.fit(font, emptyMessage.getString(), panelWidth - 28),
+                width / 2, viewportTop + 16, IntegrationSettingsStyle.MUTED);
         for (PatchRow row : rows) if (row.getBottom() > viewportTop && row.getY() < viewportBottom) row.extractRenderState(graphics, mouseX, mouseY, partialTick);
         graphics.disableScissor();
         if (maxScroll > 0) {
@@ -177,7 +222,11 @@ final class PatchMonitorScreen extends Screen {
     private final class PatchRow extends Button {
         private final PatchMonitor.Report report;
         private final int offset;
+        private final IntegrationSettingsStyle.HoverFade hoverFade = new IntegrationSettingsStyle.HoverFade();
         private final List<net.minecraft.util.FormattedCharSequence> heading, description, detail;
+        private final Component state;
+        private final int badgeWidth;
+        private final boolean badgeBelow;
 
         PatchRow(PatchMonitor.Report report, int offset) {
             super(panelLeft + 14, 0, Math.max(1, panelWidth - 38), 20,
@@ -185,24 +234,43 @@ final class PatchMonitorScreen extends Screen {
             this.report = report;
             this.offset = offset;
             int textWidth = Math.max(1, getWidth() - 18);
-            heading = font.split(getMessage(), textWidth);
+            state = Component.translatable(report.state().key());
+            badgeWidth = Math.min(textWidth, font.width(state) + 8);
+            int headingWidth = textWidth - badgeWidth - 10;
+            badgeBelow = headingWidth < 96;
+            heading = font.split(Component.translatable(report.patch().titleKey()), badgeBelow ? textWidth : headingWidth);
             description = font.split(Component.translatable(report.patch().descriptionKey()), textWidth);
             var details = Component.literal(report.target());
             if (report.expected() > 0) details.append(" · ").append(Component.translatable("gui.spark_fix.patch_monitor.hooks", report.found(), report.expected()));
             detail = font.split(details, textWidth);
-            setHeight(16 + (heading.size() + description.size() + detail.size()) * font.lineHeight + 5);
+            setHeight(21 + (heading.size() + description.size() + detail.size()) * font.lineHeight
+                    + (badgeBelow ? font.lineHeight + 5 : 0));
             setTooltip(Tooltip.create(Component.translatable("gui.spark_fix.patch_monitor.detail." + report.state().name().toLowerCase(Locale.ROOT))));
         }
         @Override public boolean isMouseOver(double x, double y) { return inViewport(x, y) && super.isMouseOver(x, y); }
         @Override protected void extractContents(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
+            float hover = hoverFade.sample(isHoveredOrFocused());
             IntegrationSettingsStyle.roundedRect(graphics, getX(), getY(), getWidth(), getHeight(), 8,
-                    isHoveredOrFocused() ? 0x70324F6B : 0x401B2D40);
+                    IntegrationSettingsStyle.blend(IntegrationSettingsStyle.PATCH_ROW,
+                            IntegrationSettingsStyle.PATCH_ROW_HOVER, hover));
             int y = getY() + 8;
-            for (var line : heading) { graphics.text(font, line, getX() + 9, y, report.state().color); y += font.lineHeight; }
+            if (!badgeBelow) drawBadge(graphics, getRight() - badgeWidth - 9, y);
+            for (var line : heading) { graphics.text(font, line, getX() + 9, y, IntegrationSettingsStyle.TITLE, false); y += font.lineHeight; }
             y += 3;
-            for (var line : description) { graphics.text(font, line, getX() + 9, y, 0xFFE8EDF5); y += font.lineHeight; }
+            if (badgeBelow) {
+                drawBadge(graphics, getX() + 9, y);
+                y += font.lineHeight + 5;
+            }
+            for (var line : description) { graphics.text(font, line, getX() + 9, y, IntegrationSettingsStyle.MUTED); y += font.lineHeight; }
             y += 2;
-            for (var line : detail) { graphics.text(font, line, getX() + 9, y, 0xFFB4C4DB); y += font.lineHeight; }
+            for (var line : detail) { graphics.text(font, line, getX() + 9, y, IntegrationSettingsStyle.SECONDARY); y += font.lineHeight; }
+        }
+
+        private void drawBadge(GuiGraphicsExtractor graphics, int x, int y) {
+            int color = report.state().color;
+            IntegrationSettingsStyle.roundedRect(graphics, x, y - 2, badgeWidth, font.lineHeight + 4,
+                    4, (color & 0xFFFFFF) | 0x24000000);
+            graphics.text(font, IntegrationSettingsStyle.fit(font, state.getString(), badgeWidth - 8), x + 4, y, color, false);
         }
     }
 }

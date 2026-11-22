@@ -29,10 +29,10 @@ final class LitematicaStringListButton extends Button {
     @Override
     protected void extractContents(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
         IntegrationSettingsStyle.roundedRect(graphics, getX(), getY(), getWidth(), getHeight(), 6,
-                active && isHoveredOrFocused() ? 0xCC87B1F9 : 0x8887B1F9);
+                active && isHoveredOrFocused() ? IntegrationSettingsStyle.CONTROL_BORDER : IntegrationSettingsStyle.MODULE_CARD_HOVER);
         IntegrationSettingsStyle.roundedRect(graphics, getX() + 1, getY() + 1,
                 getWidth() - 2, getHeight() - 2, 5,
-                active && isHoveredOrFocused() ? 0xE12B5371 : 0xD51B3048);
+                active && isHoveredOrFocused() ? IntegrationSettingsStyle.CONTROL_HOVER : IntegrationSettingsStyle.CONTROL_NORMAL);
         extractDefaultLabel(graphics.textRenderer());
     }
 }

@@ -35,7 +35,14 @@ import java.util.LinkedHashSet;
 class VanillaLitematicaSettingsScreen extends Screen {
     private static final int CARD_GAP = 6;
     private static final int MAX_COLUMNS = 5;
-    private static final int SECTION_HEIGHT = 26;
+    private static final int MIN_CARD_WIDTH = 152;
+    private static final int TOOLBAR_HEIGHT = 26;
+    private static final int TOOLBAR_ROW = 22;
+    private static final int TOOLBAR_GAP = 6;
+    private static final int MIN_SEARCH_WIDTH = 68;
+    private static final Component FAVORITES_LABEL = Component.translatable("config.spark_fix.litematica_favorites");
+    private static final Component OTHER_SETTINGS_LABEL = Component.translatable("config.spark_fix.litematica_all_settings");
+    private static final Component MODIFIED_LABEL = Component.translatable("config.spark_fix.litematica_only_modified");
     private static final long SETTLE_NANOS = 180_000_000L;
     private static final long SCROLL_NANOS = 180_000_000L;
     private static final SystemToast.SystemToastId SAVE_FAILURE_TOAST = new SystemToast.SystemToastId();
@@ -99,6 +106,10 @@ class VanillaLitematicaSettingsScreen extends Screen {
     private long scrollStartedAt;
     private int panelLeft;
     private int panelWidth;
+    private int sectionHeight = TOOLBAR_HEIGHT;
+    private int compactCategoryWidth;
+    private int modifiedButtonWidth;
+    private boolean compactCategories;
     private int contentTop;
     private int contentBottom;
     private int contentHeight;
@@ -171,6 +182,17 @@ class VanillaLitematicaSettingsScreen extends Screen {
         return mainNames;
     }
 
+    @Override protected void repositionElements() {
+        var focus = getFocused();
+        if (focus != null && (focus == favoritesSearchBox || focus == allSettingsSearchBox
+                || focus == favoritesCategories || focus == allCategories
+                || focus == favoritesModifiedButton || focus == allModifiedButton)) {
+            // The contents rebuild against the new dimensions and transfer focus to the same toolbar control.
+            init();
+            if (getFocused() == null) setInitialFocus();
+        } else super.repositionElements();
+    }
+
     @Override
     protected void init() {
         cachedOptions = null;
@@ -205,16 +227,16 @@ class VanillaLitematicaSettingsScreen extends Screen {
                 slidersWidth - columnsWidth - 6, ScrollSensitivitySlider.Scope.LITEMATICA);
         scrollSensitivitySlider.setHeight(20);
         addRenderableWidget(scrollSensitivitySlider);
-        addRenderableWidget(Button.builder(Component.translatable("config.spark_fix.done"), ignored -> closeScreen())
-                .bounds(panelLeft + panelWidth - (narrowHeader ? 60 : 100), narrowHeader ? 12 : slidersY,
-                        narrowHeader ? 44 : 84, narrowHeader ? 16 : 20).build());
+        addRenderableWidget(new SettingsButton(panelLeft + panelWidth - (narrowHeader ? 60 : 100),
+                narrowHeader ? 12 : slidersY, narrowHeader ? 44 : 84, narrowHeader ? 16 : 20,
+                Component.translatable("config.spark_fix.done"), this::closeScreen));
         int resetRight = panelLeft + panelWidth - 16 - (narrowHeader ? 48 : 0);
         Component resetLabel = Component.translatable("config.spark_fix.litematica_layout_reset");
         Component resetHint = Component.translatable("config.spark_fix.litematica_layout_reset_hint");
         int resetWidth = font.width(resetLabel) + 12;
         if (resetWidth <= resetRight - (width + font.width(title)) / 2 - 6) {
-            layoutResetButton = Button.builder(resetLabel, ignored -> resetSettingsLayout())
-                    .bounds(resetRight - resetWidth, 12, resetWidth, 16).build();
+            layoutResetButton = new SettingsButton(resetRight - resetWidth, 12, resetWidth, 16,
+                    resetLabel, this::resetSettingsLayout);
         } else {
             layoutResetButton = new SettingsIconButton(resetRight - 18, 11, 18, SettingsIconButton.Icon.RESET,
                     resetLabel, this::resetSettingsLayout, true);
@@ -298,13 +320,15 @@ class VanillaLitematicaSettingsScreen extends Screen {
         rebuildLayout();
     }
 
-    private List<LitematicaCategoryBar.Choice> categoryChoices(boolean favorite) {
+    private List<LitematicaCategoryBar.Choice> categoryChoices(boolean favorite, boolean includeAddons) {
         List<LitematicaCategoryBar.Choice> choices = new ArrayList<>();
         choices.add(new LitematicaCategoryBar.Choice("", Component.translatable("config.spark_fix.litematica_category_all")));
         for (var category : categories) {
-            if (category.group().equals("litematica") && !hiddenModules.contains(moduleByGroup.getOrDefault(category.group(), category.group()))) {
-                choices.add(new LitematicaCategoryBar.Choice(category.id(), category.label()));
-            }
+            String group = category.group();
+            if (!(includeAddons || group.equals("litematica")) || hiddenModules.contains(moduleByGroup.getOrDefault(group, group))) continue;
+            Component label = group.equals("litematica") ? category.label()
+                    : Component.literal(moduleNames.getOrDefault(group, group)).append(" / ").append(category.label());
+            choices.add(new LitematicaCategoryBar.Choice(category.id(), label));
         }
         String selected = favorite ? favoritesCategory : allCategory;
         if (!selected.isEmpty() && choices.stream().noneMatch(choice -> choice.id().equals(selected))) {
@@ -338,6 +362,12 @@ class VanillaLitematicaSettingsScreen extends Screen {
         filteredColumns.keySet().removeIf(key -> key.startsWith(favorite ? "favorites." : "settings."));
         clearAddonMenu();
         layoutDirty = true;
+    }
+
+    private LitematicaCategoryBar openCategoryMenu() {
+        if (favoritesCategories != null && favoritesCategories.menuOpen()) return favoritesCategories;
+        if (allCategories != null && allCategories.menuOpen()) return allCategories;
+        return null;
     }
 
     private void clearAddonMenu() {
@@ -391,11 +421,14 @@ class VanillaLitematicaSettingsScreen extends Screen {
         boolean focusAll = allSettingsSearchBox != null && getFocused() == allSettingsSearchBox;
         boolean focusFavoriteCategory = favoritesCategories != null && getFocused() == favoritesCategories;
         boolean focusAllCategory = allCategories != null && getFocused() == allCategories;
-        boolean keepSearchPinned = ((focusAll || focusAllCategory) && othersPinned())
-                || ((focusFavorites || focusFavoriteCategory) && favoritesPinned());
+        boolean focusFavoriteModified = favoritesModifiedButton != null && getFocused() == favoritesModifiedButton;
+        boolean focusAllModified = allModifiedButton != null && getFocused() == allModifiedButton;
+        boolean focusOtherToolbar = focusAll || focusAllCategory || focusAllModified;
+        boolean focusFavoritesToolbar = focusFavorites || focusFavoriteCategory || focusFavoriteModified;
+        boolean keepSearchPinned = (focusOtherToolbar && othersPinned()) || (focusFavoritesToolbar && favoritesPinned());
         int searchCursor = focusFavorites ? favoritesSearchBox.getCursorPosition()
                 : focusAll ? allSettingsSearchBox.getCursorPosition() : 0;
-        if (contentWidgets.contains(getFocused())) setFocused(null);
+        if (focusOtherToolbar || focusFavoritesToolbar || contentWidgets.contains(getFocused())) setFocused(null);
         for (AbstractWidget widget : contentWidgets) removeWidget(widget);
         contentWidgets.clear();
         cards.clear();
@@ -407,18 +440,21 @@ class VanillaLitematicaSettingsScreen extends Screen {
         othersHeading = null;
         favoritesCategories = null;
         allCategories = null;
+        favoritesModifiedButton = null;
+        allModifiedButton = null;
+        measureSectionToolbar();
         int y = contentTop - scroll;
         Set<String> favorites = new HashSet<>(favoriteOrder);
-        y = section(Component.translatable("config.spark_fix.litematica_favorites"), y, true);
+        y = section(FAVORITES_LABEL, y, true);
         List<Option> matching = options(favoritesQuery, true);
         y = layoutRegion(ordered(matching.stream().filter(option -> favorites.contains(option.key())).toList(), favoriteOrder), true, y);
         y += 12;
-        y = section(Component.translatable("config.spark_fix.litematica_all_settings"), y, false);
+        y = section(OTHER_SETTINGS_LABEL, y, false);
         matching = options(allSettingsQuery, false);
         y = layoutRegion(ordered(matching.stream().filter(option -> !favorites.contains(option.key())).toList(), settingsOrder), false, y);
         contentHeight = Math.max(0, y - contentTop + scroll);
         if (keepSearchPinned) {
-            int sectionScroll = (focusAll || focusAllCategory ? othersHeaderY : favoritesHeaderY) - contentTop + scroll;
+            int sectionScroll = (focusOtherToolbar ? othersHeaderY : favoritesHeaderY) - contentTop + scroll;
             contentHeight = Math.max(contentHeight, sectionScroll + contentBottom - contentTop);
             scrollTo(sectionScroll);
         } else scrollTo(scroll);
@@ -427,7 +463,11 @@ class VanillaLitematicaSettingsScreen extends Screen {
             setFocused(focusedSearch);
             focusedSearch.moveCursorTo(searchCursor, false);
         } else if (focusAllCategory || focusFavoriteCategory) {
-            setFocused(focusAllCategory ? allCategories : favoritesCategories);
+            var category = focusAllCategory ? allCategories : favoritesCategories;
+            if (category != null && category.visible) setFocused(category);
+        } else if (focusAllModified || focusFavoriteModified) {
+            var modified = focusAllModified ? allModifiedButton : favoritesModifiedButton;
+            if (modified.visible) setFocused(modified);
         } else if (focusedValue != null) {
             for (AbstractWidget widget : contentWidgets) {
                 if (widget instanceof ScaledEditor scaled && scaled.editor == focusedValue) {
@@ -515,44 +555,51 @@ class VanillaLitematicaSettingsScreen extends Screen {
         return cachedOptions;
     }
 
+    private void measureSectionToolbar() {
+        int width = Math.max(1, panelWidth - 36);
+        int headingWidth = Math.max(font.width(FAVORITES_LABEL), font.width(OTHER_SETTINGS_LABEL));
+        modifiedButtonWidth = Math.min(Math.max(1, width / 2), font.width(MODIFIED_LABEL) + 23);
+        compactCategoryWidth = Math.min(90, Math.max(1, (width - TOOLBAR_GAP) / 2));
+        int singleRow = headingWidth + modifiedButtonWidth + 2 * TOOLBAR_GAP + MIN_SEARCH_WIDTH;
+        if (!categories.isEmpty()) {
+            int tabs = Math.max(LitematicaCategoryBar.requiredWidth(font, categoryChoices(false, false)),
+                    LitematicaCategoryBar.requiredWidth(font, categoryChoices(true, false)));
+            compactCategories = width < singleRow + TOOLBAR_GAP + tabs;
+            singleRow += TOOLBAR_GAP + (compactCategories ? compactCategoryWidth : tabs);
+        } else compactCategories = false;
+        sectionHeight = singleRow > width ? TOOLBAR_HEIGHT + TOOLBAR_ROW : TOOLBAR_HEIGHT;
+    }
+
     private int section(Component label, int y, boolean favorites) {
         if (favorites) favoritesHeaderY = y;
         else othersHeaderY = y;
-        boolean hasCategories = !categories.isEmpty();
-        int headingWidth = Math.min(font.width(label), Math.max(24, hasCategories ? panelWidth / 4 : panelWidth - 126));
-        StringWidget heading = new StringWidget(panelLeft + 18, y + 2, headingWidth, 20, label, font);
+        boolean stacked = sectionHeight > TOOLBAR_HEIGHT;
+        int left = panelLeft + 18;
+        int right = panelLeft + panelWidth - 18;
+        int modifiedX = right - modifiedButtonWidth;
+        int headingWidth = Math.min(font.width(label), Math.max(1, modifiedX - left - TOOLBAR_GAP));
+        StringWidget heading = new StringWidget(left, y + 2, headingWidth, 20, label, font);
         heading.setMaxWidth(headingWidth);
         if (favorites) favoritesHeading = heading;
         else othersHeading = heading;
         contentWidgets.add(heading);
         addWidget(heading);
-        int searchX = panelLeft + 18 + headingWidth + 10;
-        Component modifiedLabel = Component.translatable("config.spark_fix.litematica_only_modified");
-        int modifiedWidth = Math.min(90, Math.max(38, font.width(modifiedLabel) + 14));
-        int modifiedX = panelLeft + panelWidth - 18 - modifiedWidth;
-        boolean modified = favorites ? favoritesModifiedOnly : allModifiedOnly;
-        var modifiedButton = Button.builder(Component.literal(modified ? "✓ " : "")
-                .append(modifiedLabel), ignored -> {
-            if (favorites) favoritesModifiedOnly = !favoritesModifiedOnly;
-            else allModifiedOnly = !allModifiedOnly;
-            filteredColumns.keySet().removeIf(key -> key.startsWith(favorites ? "favorites." : "settings."));
-            layoutDirty = true;
-        }).bounds(modifiedX, y + 2, modifiedWidth, 20).build();
-        modifiedButton.setTooltip(Tooltip.create(Component.translatable("config.spark_fix.litematica_only_modified_hint")));
-        if (favorites) favoritesModifiedButton = modifiedButton;
-        else allModifiedButton = modifiedButton;
-        contentWidgets.add(modifiedButton);
-        addWidget(modifiedButton);
-        int remainingWidth = Math.max(1, modifiedX - 6 - searchX);
-        int searchWidth = hasCategories ? Math.min(150, Math.max(32, remainingWidth / 3)) : remainingWidth;
-        EditBox search = new EditBox(font, searchX, y + 2, searchWidth, 20,
-                Component.translatable("config.spark_fix.litematica_search")) {
+
+        int searchX = stacked ? left : left + headingWidth + TOOLBAR_GAP;
+        int rowEnd = stacked ? right : modifiedX - TOOLBAR_GAP;
+        int inputY = y + 2 + (stacked ? TOOLBAR_ROW : 0);
+        List<LitematicaCategoryBar.Choice> choices = categories.isEmpty() ? List.of() : categoryChoices(favorites, compactCategories);
+        int categoryWidth = choices.isEmpty() ? 0 : compactCategories ? compactCategoryWidth
+                : LitematicaCategoryBar.requiredWidth(font, choices);
+        int searchWidth = Math.max(1, rowEnd - searchX - (categoryWidth == 0 ? 0 : categoryWidth + TOOLBAR_GAP));
+        if (!compactCategories && categoryWidth > 0) searchWidth = Math.min(150, searchWidth);
+        Component searchLabel = Component.translatable("config.spark_fix.litematica_search");
+        EditBox search = new SettingsSearchBox(font, searchX, inputY, searchWidth, 19, searchLabel) {
             @Override public boolean isMouseOver(double mouseX, double mouseY) {
                 return mouseY >= contentTop && mouseY < contentBottom && super.isMouseOver(mouseX, mouseY);
             }
         };
         search.setMaxLength(128);
-        search.setHint(Component.translatable("config.spark_fix.litematica_search"));
         search.setValue(favorites ? favoritesQuery : allSettingsQuery);
         search.setResponder(value -> {
             if (favorites) favoritesQuery = value;
@@ -564,9 +611,9 @@ class VanillaLitematicaSettingsScreen extends Screen {
         else allSettingsSearchBox = search;
         contentWidgets.add(search);
         addWidget(search);
-        if (hasCategories) {
-            var bar = new LitematicaCategoryBar(searchX + searchWidth + 6, y + 2, Math.max(24, remainingWidth - searchWidth - 6),
-                    categoryChoices(favorites), favorites ? favoritesCategory : allCategory, font,
+        if (!choices.isEmpty()) {
+            var bar = new LitematicaCategoryBar(searchX + searchWidth + TOOLBAR_GAP, inputY, categoryWidth, choices,
+                    favorites ? favoritesCategory : allCategory, compactCategories, font,
                     () -> new ScreenRectangle(panelLeft + 12, contentTop, panelWidth - 24, contentBottom - contentTop),
                     id -> selectCategory(favorites, id));
             if (favorites) favoritesCategories = bar;
@@ -574,7 +621,20 @@ class VanillaLitematicaSettingsScreen extends Screen {
             contentWidgets.add(bar);
             addWidget(bar);
         }
-        return y + SECTION_HEIGHT;
+
+        boolean modified = favorites ? favoritesModifiedOnly : allModifiedOnly;
+        var modifiedButton = Button.builder(Component.literal(modified ? "\u2713 " : "").append(MODIFIED_LABEL), ignored -> {
+            if (favorites) favoritesModifiedOnly = !favoritesModifiedOnly;
+            else allModifiedOnly = !allModifiedOnly;
+            filteredColumns.keySet().removeIf(key -> key.startsWith(favorites ? "favorites." : "settings."));
+            layoutDirty = true;
+        }).bounds(modifiedX, y + 2, modifiedButtonWidth, 20).build();
+        modifiedButton.setTooltip(Tooltip.create(Component.translatable("config.spark_fix.litematica_only_modified_hint")));
+        if (favorites) favoritesModifiedButton = modifiedButton;
+        else allModifiedButton = modifiedButton;
+        contentWidgets.add(modifiedButton);
+        addWidget(modifiedButton);
+        return y + sectionHeight;
     }
 
     private int layoutRegion(List<Option> options, boolean favorite, int y) {
@@ -595,7 +655,9 @@ class VanillaLitematicaSettingsScreen extends Screen {
         int gap = Math.max(4, CARD_GAP - compactness / 2);
         // Each level explicitly selects one through five columns. This keeps
         // level five deterministic instead of depending on panel width.
-        int columns = Math.min(MAX_COLUMNS, Math.min(Math.max(1, compactness), options.size()));
+        int widthColumns = Math.max(1, availableWidth / MIN_CARD_WIDTH);
+        int columns = Math.min(MAX_COLUMNS,
+                Math.min(Math.max(1, compactness), Math.min(options.size(), widthColumns)));
         // Fill the complete row. The final column receives the remainder so
         // wide screens do not leave a large unused strip on the right.
         int cardWidth = Math.max(1, (availableWidth - gap * (columns - 1)) / columns);
@@ -762,12 +824,14 @@ class VanillaLitematicaSettingsScreen extends Screen {
             if (input == null) {
                 input = new EditBox(font, 0, 0, editorWidth, 20,
                         Component.literal(card.option.name()));
+                input.setBordered(false);
                 input.setMaxLength(2048);
                 input.setValue(LitematicaConfigDiscovery.value(option));
                 input.setResponder(value -> LitematicaConfigDiscovery.setValue(option, value));
                 valueInputs.put(card.option.key(), input);
             } else {
                 input.setWidth(editorWidth);
+                input.setBordered(false);
                 input.setMessage(Component.literal(card.option.name()));
                 input.setCursorPosition(input.getCursorPosition());
             }
@@ -978,12 +1042,12 @@ class VanillaLitematicaSettingsScreen extends Screen {
     }
 
     private int favoritesDisplayY() {
-        return Math.min(Math.max(contentTop, favoritesHeaderY), othersHeaderY - SECTION_HEIGHT);
+        return Math.min(Math.max(contentTop, favoritesHeaderY), othersHeaderY - sectionHeight);
     }
 
     private int cardsViewportTop() {
-        if (othersPinned()) return contentTop + SECTION_HEIGHT;
-        return favoritesPinned() ? Math.max(contentTop, favoritesDisplayY() + SECTION_HEIGHT) : contentTop;
+        if (othersPinned()) return contentTop + sectionHeight;
+        return favoritesPinned() ? Math.max(contentTop, favoritesDisplayY() + sectionHeight) : contentTop;
     }
 
     @Override
@@ -1014,13 +1078,14 @@ class VanillaLitematicaSettingsScreen extends Screen {
                 width / 2, 17, 0xFFFFFFFF);
         graphics.enableScissor(panelLeft + 12, cardsViewportTop(), panelLeft + panelWidth - 12, contentBottom);
         graphics.fill(panelLeft + 18, othersHeaderY - 7,
-                panelLeft + panelWidth - 18, othersHeaderY - 6, 0x88B7D2FB);
+                panelLeft + panelWidth - 18, othersHeaderY - 6, 0x889BD5B5);
         for (Card card : cards) {
             if (!isCardVisible(card)) continue;
             if (card.option.key().equals(draggingKey)) {
                 IntegrationSettingsStyle.roundedRect(graphics, card.x, card.y, card.width, card.height, 8, 0x16000000);
-                IntegrationSettingsStyle.roundedRect(graphics, card.x + 6, card.y + 2,
-                        card.width - 12, 5, 6, 0x80FFFFFF);
+                int handle = Math.min(38, card.width / 3);
+                IntegrationSettingsStyle.roundedRect(graphics, card.x + (card.width - handle) / 2,
+                        card.y + 3, handle, 3, 2, 0x80A8D7B6);
                 continue;
             }
             if (card.motion != null) continue;
@@ -1036,12 +1101,13 @@ class VanillaLitematicaSettingsScreen extends Screen {
             if (divider.y + divider.height < cardsViewportTop() || divider.y >= contentBottom) continue;
             int x = panelLeft + 16;
             IntegrationSettingsStyle.roundedRect(graphics, x, divider.y + 1, panelWidth - 32,
-                    divider.height - 4, 6, 0x50203550);
+                    divider.height - 4, 6, IntegrationSettingsStyle.SETTINGS_PANEL);
             for (int line = 0; line < divider.lines.size(); line++) {
-                graphics.text(font, divider.lines.get(line), x + 8, divider.y + 4 + line * font.lineHeight, 0xFFBBD6FF);
+                graphics.text(font, divider.lines.get(line), x + 8, divider.y + 4 + line * font.lineHeight,
+                        IntegrationSettingsStyle.MUTED);
             }
             graphics.fill(x + 6, divider.y + divider.height - 3,
-                    x + panelWidth - 38, divider.y + divider.height - 2, 0x7087B1F9);
+                    x + panelWidth - 38, divider.y + divider.height - 2, 0x709BD5B5);
         }
         drawDropIndicator(graphics);
         graphics.disableScissor();
@@ -1052,11 +1118,13 @@ class VanillaLitematicaSettingsScreen extends Screen {
         if (layoutDirty) rebuildLayout();
         updateScrollAnimation(System.nanoTime());
         updateCardMotions();
-        updateAddonMenu(mouseX, mouseY);
+        LitematicaCategoryBar categoryMenu = minecraft.gui.screen() == this ? openCategoryMenu() : null;
+        if (categoryMenu == null) updateAddonMenu(mouseX, mouseY);
+        else clearAddonMenu();
         int menuMouseX = mouseX;
         int menuMouseY = mouseY;
-        if (addonMenuBounds != null && mouseX >= addonMenuBounds.left() && mouseX < addonMenuBounds.right()
-                && mouseY >= addonMenuBounds.top() && mouseY < addonMenuBounds.bottom()) mouseX = mouseY = -10000;
+        if (categoryMenu != null || (addonMenuBounds != null && mouseX >= addonMenuBounds.left() && mouseX < addonMenuBounds.right()
+                && mouseY >= addonMenuBounds.top() && mouseY < addonMenuBounds.bottom())) mouseX = mouseY = -10000;
         boolean backdrop = minecraft.gui.screen() != this;
         if (backdrop) {
             // MaLiLib's dialog only asks its parent for the foreground pass.
@@ -1115,6 +1183,10 @@ class VanillaLitematicaSettingsScreen extends Screen {
                     addonMenuBounds.width(), addonMenuBounds.height(), 6, 0xE8253D5E);
             for (Button entry : addonCategoryButtons) entry.extractRenderState(graphics, menuMouseX, menuMouseY, partialTick);
         }
+        if (categoryMenu != null) {
+            graphics.nextStratum();
+            categoryMenu.extractMenu(graphics, menuMouseX, menuMouseY);
+        }
     }
 
     private void drawCardControls(GuiGraphicsExtractor graphics, Card card, int mouseX, int mouseY, float partialTick) {
@@ -1131,11 +1203,12 @@ class VanillaLitematicaSettingsScreen extends Screen {
 
     private void drawSection(GuiGraphicsExtractor graphics, StringWidget heading, EditBox search, int y,
                              boolean pinned, int mouseX, int mouseY, float partialTick) {
-        if (heading == null || y + SECTION_HEIGHT <= contentTop || y >= contentBottom) return;
+        if (heading == null || y + sectionHeight <= contentTop || y >= contentBottom) return;
         IntegrationSettingsStyle.roundedRect(graphics, panelLeft + 12, y - 2,
-                panelWidth - 24, SECTION_HEIGHT, 6, pinned ? 0x7023344D : 0x360F314D);
-        if (pinned) graphics.fill(panelLeft + 18, y + SECTION_HEIGHT - 2,
-                panelLeft + panelWidth - 18, y + SECTION_HEIGHT - 1, 0x8887B1F9);
+                panelWidth - 24, sectionHeight, 6,
+                pinned ? IntegrationSettingsStyle.SETTINGS_PANEL : IntegrationSettingsStyle.MODULE_CARD);
+        if (pinned) graphics.fill(panelLeft + 18, y + sectionHeight - 2,
+                panelLeft + panelWidth - 18, y + sectionHeight - 1, 0x889BD5B5);
         heading.extractRenderState(graphics, mouseX, mouseY, partialTick);
         search.extractRenderState(graphics, mouseX, mouseY, partialTick);
         var bar = heading == favoritesHeading ? favoritesCategories : allCategories;
@@ -1159,7 +1232,9 @@ class VanillaLitematicaSettingsScreen extends Screen {
         if (dragged) {
             IntegrationSettingsStyle.moduleToggleOutline(graphics, 0, 0, card.logicalWidth, card.logicalHeight, dragLift);
         }
-        IntegrationSettingsStyle.roundedRect(graphics, 8, 3, card.logicalWidth - 16, 6, 6, 0xFFFFFFFF);
+        int grip = Math.min(48, card.logicalWidth / 3);
+        IntegrationSettingsStyle.roundedRect(graphics, (card.logicalWidth - grip) / 2, 4, grip, 4, 2,
+                dragged || hovered ? IntegrationSettingsStyle.ACCENT : 0xA0A3BDD8);
         if (card.favorite) graphics.text(font, "*", card.logicalWidth - 14,
                 card.aliasY + 4, 0xFFFFD782, false);
         for (int line = 0; line < card.titleLines.size(); line++) {
@@ -1227,6 +1302,13 @@ class VanillaLitematicaSettingsScreen extends Screen {
         scrollTo(scroll);
         updateCardMotions();
         if (draggingKey != null) return true;
+        var categoryMenu = openCategoryMenu();
+        if (categoryMenu != null) {
+            if (categoryMenu.clickMenu(click)) return true;
+            categoryMenu.closeMenu();
+            // A click outside dismisses the menu without acting on the settings behind it.
+            return true;
+        }
         if (addonMenuBounds != null && click.x() >= addonMenuBounds.left() && click.x() < addonMenuBounds.right()
                 && click.y() >= addonMenuBounds.top() && click.y() < addonMenuBounds.bottom()) {
             for (Button entry : List.copyOf(addonCategoryButtons)) if (entry.mouseClicked(click, doubled)) return true;
@@ -1327,7 +1409,7 @@ class VanillaLitematicaSettingsScreen extends Screen {
         dropTarget = null;
         Card dragged = findCard(draggingKey);
         if (dragged == null) return;
-        int groupTop = (draggingFavorite ? favoritesHeaderY : othersHeaderY) + SECTION_HEIGHT;
+        int groupTop = (draggingFavorite ? favoritesHeaderY : othersHeaderY) + sectionHeight;
         int top = Math.max(cardsViewportTop(), groupTop);
         int bottom = draggingFavorite ? Math.min(contentBottom, othersHeaderY - 12) : contentBottom;
         if (!draggingFavorite) {
@@ -1441,6 +1523,11 @@ class VanillaLitematicaSettingsScreen extends Screen {
 
     @Override
     public boolean keyPressed(KeyEvent event) {
+        var categoryMenu = openCategoryMenu();
+        if (categoryMenu != null && event.isEscape()) {
+            categoryMenu.closeMenu();
+            return true;
+        }
         if (draggingKey != null && event.isEscape()) {
             dropTarget = null;
             finishDrag();
@@ -1455,8 +1542,11 @@ class VanillaLitematicaSettingsScreen extends Screen {
 
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double horizontalAmount, double verticalAmount) {
-        if (favoritesCategories != null && favoritesCategories.mouseScrolled(mouseX, mouseY, horizontalAmount, verticalAmount)) return true;
-        if (allCategories != null && allCategories.mouseScrolled(mouseX, mouseY, horizontalAmount, verticalAmount)) return true;
+        var categoryMenu = openCategoryMenu();
+        if (categoryMenu != null) {
+            categoryMenu.scrollMenu(horizontalAmount, verticalAmount);
+            return true;
+        }
         if (mouseY < contentTop || mouseY > contentBottom || mouseX < panelLeft || mouseX > panelLeft + panelWidth) return false;
         if (layoutDirty) rebuildLayout();
         for (Card card : cards) {
@@ -1544,20 +1634,10 @@ class VanillaLitematicaSettingsScreen extends Screen {
             favoritesHeaderY += delta;
             othersHeaderY += delta;
         }
-        if (favoritesHeading != null) {
-            int headerY = favoritesDisplayY();
-            favoritesHeading.setY(headerY + 2);
-            favoritesSearchBox.setY(headerY + 2);
-            if (favoritesModifiedButton != null) favoritesModifiedButton.setY(headerY + 2);
-            if (favoritesCategories != null) favoritesCategories.setY(headerY + 2);
-        }
-        if (othersHeading != null) {
-            int headerY = Math.max(contentTop, othersHeaderY);
-            othersHeading.setY(headerY + 2);
-            allSettingsSearchBox.setY(headerY + 2);
-            if (allModifiedButton != null) allModifiedButton.setY(headerY + 2);
-            if (allCategories != null) allCategories.setY(headerY + 2);
-        }
+        if (favoritesHeading != null) positionSectionToolbar(favoritesDisplayY(), favoritesHeading,
+                favoritesSearchBox, favoritesCategories, favoritesModifiedButton);
+        if (othersHeading != null) positionSectionToolbar(Math.max(contentTop, othersHeaderY), othersHeading,
+                allSettingsSearchBox, allCategories, allModifiedButton);
         // Newly visible controls are created once; scrolling keeps existing native inputs alive.
         for (Card card : cards) {
             if (card.controls.isEmpty() && card.y + card.height > contentTop && card.y < contentBottom) addEditor(card);
@@ -1565,8 +1645,19 @@ class VanillaLitematicaSettingsScreen extends Screen {
         for (AbstractWidget widget : contentWidgets) {
             widget.visible = widget.getBottom() > contentTop && widget.getY() < contentBottom;
         }
+        if (favoritesCategories != null && !favoritesCategories.visible) favoritesCategories.closeMenu();
+        if (allCategories != null && !allCategories.visible) allCategories.closeMenu();
         if (scrollBar != null) scrollBar.sync();
         hideDraggedControls();
+    }
+
+    private void positionSectionToolbar(int headerY, StringWidget heading, EditBox search, LitematicaCategoryBar categories, Button modified) {
+        int top = headerY + 2;
+        int inputs = top + (sectionHeight > TOOLBAR_HEIGHT ? TOOLBAR_ROW : 0);
+        heading.setY(top);
+        modified.setY(top);
+        search.setY(inputs);
+        if (categories != null) categories.setY(inputs);
     }
 
     private Card cardAt(double x, double y) {
@@ -1667,6 +1758,8 @@ class VanillaLitematicaSettingsScreen extends Screen {
     @Override public void onClose() { closeScreen(); }
 
     @Override public void removed() {
+        var categoryMenu = openCategoryMenu();
+        if (categoryMenu != null) categoryMenu.closeMenu();
         if (!openingChildScreen && !saveOnClose() && minecraft.gui.toastManager() != null) {
             SystemToast.addOrUpdate(minecraft.gui.toastManager(), SAVE_FAILURE_TOAST,
                     Component.translatable("config.spark_fix.litematica_save_failed"),
@@ -1788,8 +1881,13 @@ class VanillaLitematicaSettingsScreen extends Screen {
             graphics.pose().pushMatrix();
             graphics.pose().translate(x, y);
             graphics.pose().scale(drawScale, drawScale);
-            editor.extractRenderState(graphics, (int) ((mouseX - x) / drawScale),
-                    (int) ((mouseY - y) / drawScale), partialTick);
+            int localMouseX = (int) ((mouseX - x) / drawScale);
+            int localMouseY = (int) ((mouseY - y) / drawScale);
+            editor.extractRenderState(graphics, localMouseX, localMouseY, partialTick);
+            if (editor instanceof EditBox input) {
+                IntegrationSettingsStyle.underline(graphics, input,
+                        input.isMouseOver(localMouseX, localMouseY), false);
+            }
             graphics.pose().popMatrix();
         }
 

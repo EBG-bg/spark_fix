@@ -1,0 +1,1110 @@
+package dev.codex.spark_fix;
+
+import com.mojang.authlib.GameProfile;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
+import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
+import net.fabricmc.fabric.api.client.screen.v1.ScreenMouseEvents;
+import net.fabricmc.fabric.api.client.screen.v1.Screens;
+import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.Tooltip;
+import net.minecraft.client.gui.screens.PauseScreen;
+import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
+import net.minecraft.client.multiplayer.ClientPacketListener;
+import net.minecraft.client.multiplayer.PlayerInfo;
+import net.minecraft.client.multiplayer.ServerData;
+import net.minecraft.client.multiplayer.resolver.ServerAddress;
+import net.minecraft.client.renderer.texture.DynamicTexture;
+import net.minecraft.core.ClientAsset;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.protocol.status.ServerStatus;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.item.component.ResolvableProfile;
+import net.minecraft.world.entity.player.PlayerModelType;
+
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
+
+/** Client-thread observation and bounded background I/O for the selected server. */
+final class CollectPlayers {
+    static final String NAME = "Collect Players";
+    static final Identifier MODULE_ICON = Identifier.withDefaultNamespace("textures/entity/player/wide/steve.png");
+    private static final int SKIN_WORKERS = 2;
+    private static final int MAX_SKULL_REQUESTS = 256;
+    private static final int MAX_STATUS_SAMPLE = 1000;
+    private static final int UPDATE_TICKS = 20;
+    private static final long LOOKUP_RETRY = TimeUnit.MINUTES.toNanos(2);
+    private static final Pattern CONTROL = Pattern.compile("\\p{Cntrl}");
+    private static CollectPlayers instance;
+
+    private final CollectedPlayerStore store;
+    private final ExecutorService disk = Executors.newSingleThreadExecutor(Thread.ofPlatform().daemon().name("spark-fix-player-files").factory());
+    private final ExecutorService skins = Executors.newFixedThreadPool(SKIN_WORKERS, Thread.ofPlatform().daemon().name("spark-fix-player-skin-", 1).factory());
+    private final Map<String, Candidate> seen = new HashMap<>();
+    private Set<UUID> online = Set.of();
+    private final Set<StampWrite> stampWrites = new HashSet<>();
+    private final Set<CollectPlayersHeadOwners.Owner> observedHeads = new HashSet<>();
+    private final Map<SkullKey, SkullJob> skullJobs = new LinkedHashMap<>(16, 0.75f, true);
+    private final Set<String> seenInContainer = new HashSet<>();
+    private final Set<String> containerHeads = new LinkedHashSet<>();
+    private final Set<String> promptedContainerHeads = new HashSet<>();
+    private final Set<String> pendingContainers = new HashSet<>();
+    private net.minecraft.world.inventory.AbstractContainerMenu lastMenu;
+    private int lastMenuState;
+    private ContainerStampPrompt containerPrompt;
+    private boolean triedPortableSelection;
+    private Set<String> recycled = Set.of();
+    private CollectedPlayerStore.Server target;
+    private CollectedPlayerStore.ServerView appearance;
+    private long targetVersion;
+    private ClientPacketListener live;
+    private List<CollectedPlayerStore.View> views = List.of();
+    private long revision;
+    private long stampVersion;
+    private String failedStamp;
+    private boolean recycleFailed;
+    private int ticks;
+    private int inFlight;
+    private boolean skullInFlight;
+    private boolean dirty;
+    private boolean viewsDirty;
+    private boolean viewsPending;
+    private boolean archiveRefreshPending;
+    private boolean archiveRefreshAgain;
+    private long archiveRefreshRequest;
+    private long archiveRevision;
+    private boolean storageFailed;
+    private boolean enabled;
+    private volatile boolean stopping;
+    private CollectPlayersStatusRequest probe;
+    private int statusOnline = -1;
+    private int statusSample;
+    private PingState ping = PingState.IDLE;
+
+    enum PingState { IDLE, WAITING, RECEIVED, UNAVAILABLE }
+
+    private CollectPlayers(Path root) {
+        store = new CollectedPlayerStore(root);
+    }
+
+    static CollectPlayers get() {
+        if (instance == null) instance = new CollectPlayers(FabricLoader.getInstance().getConfigDir().resolve("spark_fix/collected"));
+        return instance;
+    }
+
+    private List<CollectedPlayerStore.Preview> portraits = List.of();
+    private long portraitCycle;
+    private int portraitIndex;
+
+    static CollectedPlayerStore.Preview modulePortrait(long cycle) {
+        if (instance == null || instance.portraits.isEmpty()) return null;
+        int size = instance.portraits.size();
+        if (size > 1 && cycle != instance.portraitCycle) {
+            instance.portraitIndex = (instance.portraitIndex
+                    + java.util.concurrent.ThreadLocalRandom.current().nextInt(1, size)) % size;
+        }
+        instance.portraitCycle = cycle;
+        return instance.portraits.get(instance.portraitIndex);
+    }
+
+    static void register() {
+        CollectedPlayerTextures.registerReloadListener();
+        ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            if (instance == null && SparkFixConfig.collectPlayersEnabled()) get();
+            if (instance != null) instance.tick(client);
+        });
+        ClientPlayConnectionEvents.DISCONNECT.register((listener, client) -> client.execute(() -> {
+            if (instance != null && listener == instance.live) instance.setLive(null);
+        }));
+        ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
+            if (instance != null) instance.stop(client);
+        });
+        ScreenEvents.AFTER_INIT.register((client, screen, width, height) -> {
+            if (screen instanceof PauseScreen pause) PauseMenuTools.add(client, pause);
+            if (screen instanceof AbstractContainerScreen<?> container && client.player != null
+                    && container.getMenu() != client.player.inventoryMenu && SparkFixConfig.collectPlayersEnabled()) {
+                var collector = get();
+                collector.removeContainerPrompt();
+                collector.containerPrompt = collector.new ContainerStampPrompt(container);
+            }
+        });
+    }
+
+    static CollectedPlayerStore.Server server(ServerData data) {
+        ServerAddress address = ServerAddress.parseString(data.ip);
+        String host = address.getHost().toLowerCase(Locale.ROOT);
+        String key = host.indexOf(':') < 0 ? host + ":" + address.getPort() : "[" + host + "]:" + address.getPort();
+        return new CollectedPlayerStore.Server(key, data.ip, cleanName(data.name, CollectedDisplayText.LIMIT, data.ip));
+    }
+
+    CollectedPlayerStore.Server target() { return target; }
+    Path directory() { return target == null ? null : store.directory(target); }
+    List<CollectedPlayerStore.View> views() { return views; }
+    CollectedPlayerStore.ServerView appearance() { return appearance; }
+    CompletableFuture<List<CollectedPlayerStore.ServerView>> listServers() { return submit(store::servers); }
+    CompletableFuture<List<CollectedSkinHistory.Entry>> history(String serverKey, CollectedPlayerStore.Player player) {
+        var server = target;
+        if (server == null || !store.sameServer(server,
+                new CollectedPlayerStore.Server(serverKey, server.address(), server.name()))) return CompletableFuture.completedFuture(List.of());
+        return submit(() -> store.history(server, player));
+    }
+    CompletableFuture<CollectedPlayerStore.StoredSkin> readPreviewSkin(String serverKey,
+                                                                        CollectedPlayerStore.Player player,
+                                                                        boolean skull) {
+        var server = target;
+        if (server == null || !server.key().equals(serverKey)) return CompletableFuture.completedFuture(null);
+        return submit(() -> store.readPreviewSkin(server, player, skull));
+    }
+    boolean sameServer(CollectedPlayerStore.Server a, CollectedPlayerStore.Server b) { return store.sameServer(a, b); }
+    CompletableFuture<Void> linkServer(CollectedPlayerStore.Server collection, CollectedPlayerStore.Server alias) {
+        return submit(() -> { store.linkServer(collection, alias); return null; });
+    }
+    long revision() { return revision; }
+    long archiveRevision() { return archiveRevision; }
+    int statusOnline() { return statusOnline; }
+    int statusSample() { return statusSample; }
+    int liveCount() { return online.size(); }
+    Set<UUID> onlinePlayers() { return online; }
+    boolean isLive() { return live != null; }
+    boolean isOnline(UUID id) { return id != null && online.contains(id); }
+    boolean storageFailed() { return storageFailed; }
+    boolean stampFailed() { return failedStamp != null; }
+    boolean stampFailed(String key) { return Objects.equals(failedStamp, key); }
+
+    CollectedPlayerStore.Player headLinkTarget(CollectedPlayerStore.Player head) {
+        if (head.uuid() != null || head.source() != CollectedPlayerStore.Source.HEAD || recycled.contains(head.key())) return null;
+        CollectedPlayerStore.Player match = null;
+        for (var row : views) {
+            var player = row.player();
+            if (player.uuid() == null || !head.name().equalsIgnoreCase(player.name())) continue;
+            if (match != null) return null;
+            match = player;
+        }
+        if (match == null || match.source() != CollectedPlayerStore.Source.TAB || recycled.contains(match.key())) return null;
+        var row = findView(match.key());
+        return row.headOwner() == null || row.headOwner().key().equals(head.key()) ? match : null;
+    }
+
+    CollectedPlayerStore.View headLinkedView(CollectedPlayerStore.Player head) {
+        return head.headLink() == null ? null : findView(head.headLink());
+    }
+
+    private CollectedPlayerStore.View findView(String key) {
+        return views.stream().filter(row -> row.player().key().equals(key)).findFirst().orElse(null);
+    }
+    boolean recycleFailed() { return recycleFailed; }
+    boolean stampPending(String serverKey, String key) { return stampWrites.contains(new StampWrite(serverKey, key)); }
+    int pendingSkins() {
+        return (int) (seen.values().stream().filter(candidate -> (candidate.queued || candidate.working)
+                && !recycled.contains(candidate.player.key())).count()
+                + skullJobs.values().stream().filter(job -> (job.queued || job.working) && !recycled.contains(job.player.key())).count());
+    }
+    PingState ping() { return ping; }
+
+    void open(Minecraft client) {
+        selectSavedIfNeeded(client);
+        if (target == null) {
+            viewsDirty = true;
+            return;
+        }
+        refreshArchive(client);
+    }
+
+    void refreshArchive(Minecraft client) {
+        if (target == null || stopping) return;
+        if (archiveRefreshPending) {
+            archiveRefreshAgain = true;
+            return;
+        }
+        CollectedPlayerStore.Server server = target;
+        long selection = targetVersion;
+        long request = ++archiveRefreshRequest;
+        archiveRefreshPending = true;
+        viewsDirty = false;
+        submit(() -> {
+            store.refreshArchive();
+            return null;
+        }).whenComplete((ignored, failure) -> client.execute(() -> {
+            if (selection != targetVersion || request != archiveRefreshRequest) return;
+            archiveRefreshPending = false;
+            if (archiveRefreshAgain) {
+                archiveRefreshAgain = false;
+                refreshArchive(client);
+                return;
+            }
+            if (failure != null) {
+                storageFailure(server, "Could not refresh collected player archive", failure);
+                return;
+            }
+            storageFailed = false;
+            archiveRevision++;
+            revision++;
+            if (dirty) flush(client);
+            viewsDirty = true;
+            refreshViews(client);
+        }));
+    }
+
+    private void selectSavedIfNeeded(Minecraft client) {
+        if (target != null) return;
+        String saved = SparkFixConfig.collectPlayersServer();
+        if (saved.isBlank() || !ServerAddress.isValidAddress(saved)) {
+            if (!triedPortableSelection) {
+                triedPortableSelection = true;
+                submit(store::preferredServer).whenComplete((preferred, failure) -> client.execute(() -> {
+                    if (failure != null) { SparkFixClient.LOGGER.warn("Could not read portable collection table", failure); storageFailed = true; revision++; }
+                    else if (target == null && preferred != null && SparkFixConfig.collectPlayersEnabled()) select(client, preferred);
+                }));
+            }
+            return;
+        }
+        select(client, new ServerData(SparkFixConfig.collectPlayersServerName(), saved, ServerData.Type.OTHER));
+    }
+
+    void select(Minecraft client, ServerData data) {
+        select(client, server(data));
+    }
+
+    void select(Minecraft client, CollectedPlayerStore.Server server) {
+        if (target != null && store.sameServer(target, server)) {
+            if (!target.equals(server)) {
+                target = server;
+                targetVersion++;
+                archiveRefreshRequest++;
+                archiveRefreshPending = false;
+                archiveRefreshAgain = false;
+                submit(() -> { store.selectServer(server); return null; }).whenComplete((ignored, failure) -> {
+                    if (failure != null) client.execute(() -> storageFailure(server, "Could not update portable collection table", failure));
+                });
+            }
+            refreshArchive(client);
+            observeLive(client);
+            revision++;
+            return;
+        }
+        if (target != null && target.key().equals(server.key())) {
+            if (!target.equals(server)) {
+                target = server;
+                dirty = true;
+                revision++;
+                flush(client);
+            }
+            observeLive(client);
+            return;
+        }
+        // Commit the old server's observed names before dropping its in-memory roster.
+        flush(client);
+        cancelProbe();
+        archiveRefreshRequest++;
+        archiveRefreshPending = false;
+        archiveRefreshAgain = false;
+        target = server;
+        targetVersion++;
+        long selection = targetVersion;
+        submit(() -> { store.selectServer(server); return null; }).whenComplete((ignored, failure) -> client.execute(() -> {
+            if (selection != targetVersion) return;
+            if (failure != null) storageFailure(server, "Could not update portable collection table", failure);
+            else {
+                archiveRevision++;
+                revision++;
+                viewsDirty = true;
+                refreshViews(client);
+            }
+        }));
+        appearance = null;
+        seen.clear();
+        observedHeads.clear();
+        seenInContainer.clear();
+        containerHeads.clear();
+        promptedContainerHeads.clear();
+        pendingContainers.clear();
+        skullJobs.clear();
+        recycled = Set.of();
+        setLive(null);
+        showViews(List.of());
+        statusOnline = -1;
+        statusSample = 0;
+        ping = PingState.IDLE;
+        storageFailed = false;
+        failedStamp = null;
+        recycleFailed = false;
+        dirty = true;
+        viewsDirty = true;
+        revision++;
+        observeLive(client);
+        flush(client);
+    }
+
+    void showSavedAppearance(CollectedPlayerStore.ServerView saved) {
+        if (isTarget(saved.server())) showAppearance(saved);
+    }
+
+    void rememberIcon(Minecraft client, ServerData data) {
+        rememberAppearance(client, null, CollectPlayersStatusRequest.Result.from(data).icon());
+    }
+
+    private void rememberAppearance(Minecraft client, CollectedDisplayText motd, byte[] icon) {
+        if (target == null || (motd == null && icon == null)) return;
+        var server = target;
+        submit(() -> {
+            store.updateAppearance(server, motd, icon);
+            return null;
+        }).whenComplete((ignored, failure) -> client.execute(() -> {
+            if (failure != null) storageFailure(server, "Could not save collected server details", failure);
+            else if (isTarget(server)) viewsDirty = true;
+        }));
+    }
+
+    void pingServer(Minecraft client, ServerData data) {
+        cancelProbe();
+        ping = PingState.WAITING;
+        statusOnline = -1;
+        statusSample = 0;
+        revision++;
+        for (Candidate candidate : seen.values()) {
+            if (candidate.player.source() != CollectedPlayerStore.Source.HEAD && !candidate.hasSkin && !candidate.working) candidate.queued = true;
+        }
+        // A just-selected vanilla list entry may already have completed the
+        // exact same status request. LAN/direct entries need their own probe.
+        if (data.state() == ServerData.State.SUCCESSFUL
+                || (data.state() == ServerData.State.INCOMPATIBLE && data.players != null)) {
+            receiveStatus(client, CollectPlayersStatusRequest.Result.from(data));
+        } else {
+            probe = new CollectPlayersStatusRequest(client, data, (request, response) -> {
+                if (probe != request) return;
+                cancelProbe();
+                receiveStatus(client, response);
+            });
+        }
+    }
+
+    private void cancelProbe() {
+        if (probe != null) probe.close();
+        probe = null;
+    }
+
+    private void receiveStatus(Minecraft client, CollectPlayersStatusRequest.Result status) {
+        if (target == null) return;
+        rememberAppearance(client, CollectedDisplayText.read(status.motd()), status.icon());
+        ServerStatus.Players players = status.players();
+        ping = PingState.RECEIVED;
+        statusOnline = players == null ? -1 : Math.max(0, players.online());
+        var sample = new HashSet<String>();
+        if (players != null) {
+            int remaining = MAX_STATUS_SAMPLE;
+            for (var profile : players.sample()) {
+                if (remaining-- == 0) break;
+                if (net.minecraft.server.MinecraftServer.ANONYMOUS_PLAYER_PROFILE.equals(profile)) continue;
+                var candidate = observe(profile.id(), profile.name(), CollectedPlayerStore.Source.STATUS, null, null);
+                if (candidate != null) sample.add(candidate.player.key());
+            }
+        }
+        statusSample = sample.size();
+        revision++;
+        flush(client);
+    }
+
+    private void tick(Minecraft client) {
+        if (containerPrompt != null && client.gui.screen() != containerPrompt.screen) removeContainerPrompt();
+        if (!SparkFixConfig.collectPlayersEnabled()) {
+            if (enabled) {
+                removeContainerPrompt();
+                setLive(null);
+                cancelProbe();
+                ping = PingState.IDLE;
+                for (Candidate candidate : seen.values()) candidate.queued = false;
+                skullJobs.clear();
+                revision++;
+            }
+            enabled = false;
+            return;
+        }
+        if (!enabled) selectSavedIfNeeded(client);
+        enabled = true;
+        if (probe != null && !probe.tick()) {
+            cancelProbe();
+            ping = PingState.UNAVAILABLE;
+            revision++;
+        }
+        if (target == null) return;
+        var menu = client.player == null ? null : client.player.containerMenu;
+        if (menu != lastMenu) {
+            seenInContainer.clear();
+            containerHeads.clear();
+            promptedContainerHeads.clear();
+        }
+        boolean containerChanged = menu != null && menu != client.player.inventoryMenu && (menu != lastMenu || menu.getStateId() != lastMenuState);
+        lastMenu = menu;
+        lastMenuState = menu == null ? 0 : menu.getStateId();
+        if (++ticks < UPDATE_TICKS && !containerChanged) return;
+        ticks = 0;
+        observeLive(client);
+        containerHeads.clear();
+        if (live != null) CollectPlayersHeadOwners.scan(client, (owner, profile, inContainer) -> observeHead(client, owner, profile, inContainer));
+        flush(client);
+        refreshViews(client);
+        maybePromptContainerStamps(client);
+        if (storageFailed) return;
+        while (inFlight < SKIN_WORKERS) {
+            // Share the bounded pool, leaving a worker free for live skins when a head is queued.
+            if (!skullInFlight) {
+                var skull = skullJobs.values().stream().filter(job -> job.queued && !recycled.contains(job.player.key())).findFirst().orElse(null);
+                if (skull != null) {
+                    lookupSkull(client, skull);
+                    continue;
+                }
+            }
+            var next = seen.values().stream().filter(candidate -> !candidate.working && candidate.queued
+                            && !recycled.contains(candidate.player.key()))
+                    .min(Comparator.comparingInt(candidate -> candidate.rendered != null ? 0 : candidate.profile != null ? 1 : 2))
+                    .orElse(null);
+            if (next == null) break;
+            lookup(client, next);
+        }
+    }
+
+    private void observeLive(Minecraft client) {
+        ClientPacketListener connection = client.getConnection();
+        if (connection == null || connection.getServerData() == null || target == null
+                || !store.sameServer(target, server(connection.getServerData()))) {
+            setLive(null);
+            return;
+        }
+        setLive(connection);
+        var now = new HashSet<UUID>();
+        for (PlayerInfo info : connection.getListedOnlinePlayers()) {
+            GameProfile profile = info.getProfile();
+            var tabName = CollectedDisplayText.read(client.gui.hud.getTabList().getNameForDisplay(info));
+            Candidate candidate = observe(profile.id(), profile.name(), CollectedPlayerStore.Source.TAB, profile, tabName);
+            if (candidate == null) continue;
+            PlayerModelType suppliedModel = CollectedPlayerSkin.suppliedModel(profile);
+            candidate.skinModel = suppliedModel == null ? info.getSkin().model() : suppliedModel;
+            now.add(profile.id());
+            if (storageFailed || recycled.contains(candidate.player.key())) continue;
+            var texture = CollectedPlayerSkin.actualTexture(info);
+            var rendered = CollectedPlayerSkin.observe(client, profile.id(), texture);
+            if (rendered != null && !rendered.equals(candidate.rendered)) {
+                candidate.rendered = rendered;
+                candidate.queued = true;
+                candidate.notBefore = 0;
+            } else if (rendered == null) candidate.rendered = null;
+            if (rendered != null && rendered.readyImage() == 0 && !candidate.hasSkin && !candidate.hasTab && !candidate.tabPending) {
+                captureTab(client, candidate, info, texture);
+            }
+        }
+        if (!now.equals(online)) {
+            online = Set.copyOf(now);
+            revision++;
+        }
+    }
+
+    private void setLive(ClientPacketListener listener) {
+        if (live == listener) return;
+        // Queued resource paths belong to this connection's resource pack, which can change on leave.
+        if (live != null) skullJobs.clear();
+        live = listener;
+        online = Set.of();
+        // Recheck reconnects; a player can have changed their skin between sessions.
+        if (listener != null) for (Candidate candidate : seen.values()) candidate.profile = null;
+        revision++;
+    }
+
+    private void observeHead(Minecraft client, CollectPlayersHeadOwners.Owner owner, ResolvableProfile profile, boolean inContainer) {
+        if (observedHeads.add(owner)) {
+            observe(owner.uuid(), owner.name(), CollectedPlayerStore.Source.HEAD, null, null);
+        }
+        var player = CollectedPlayerStore.Player.of(owner.uuid(), owner.name(), CollectedPlayerStore.Source.HEAD, null);
+        if (inContainer) {
+            containerHeads.add(player.key());
+            if (seenInContainer.add(player.key())) {
+                pendingContainers.add(player.key());
+                dirty = true;
+            }
+        }
+        if (storageFailed) return;
+        if (recycled.contains(player.key())) return;
+        var source = CollectedSkullSkin.observe(client, profile);
+        if (source == null) return;
+        var key = new SkullKey(player.key(), source);
+        var previous = skullJobs.get(key);
+        if (previous != null) {
+            if (previous.notBefore != 0 && System.nanoTime() - previous.notBefore >= 0 && !previous.working) {
+                previous.notBefore = 0;
+                previous.queued = true;
+                revision++;
+            }
+            return;
+        }
+        if (skullJobs.size() >= MAX_SKULL_REQUESTS) {
+            var old = skullJobs.entrySet().stream().filter(entry -> !entry.getValue().queued && !entry.getValue().working)
+                    .map(Map.Entry::getKey).findFirst().orElse(null);
+            if (old == null) return;
+            skullJobs.remove(old);
+        }
+        skullJobs.put(key, new SkullJob(player, source));
+        revision++;
+    }
+
+    private void lookupSkull(Minecraft client, SkullJob job) {
+        var server = target;
+        var player = job.player;
+        var request = CollectedSkullSkin.capture(client, job.source);
+        var proxy = client.getProxy();
+        job.queued = false;
+        revision++;
+        if (request == null) {
+            job.notBefore = System.nanoTime() + LOOKUP_RETRY;
+            return;
+        }
+        job.working = true;
+        skullInFlight = true;
+        inFlight++;
+        submit(() -> store.skullPreview(server, player)).thenCompose(existing -> {
+            if (existing == null || stopping || !SparkFixConfig.collectPlayersEnabled()) {
+                return CompletableFuture.completedFuture(false);
+            }
+            return CompletableFuture.supplyAsync(() -> {
+                try { return CollectedSkullSkin.fetch(request, proxy); }
+                catch (IOException | RuntimeException e) {
+                    SparkFixClient.LOGGER.debug("Could not obtain head preview for collected player {}", player.name(), e);
+                    return null;
+                }
+            }, skins).thenCompose(result -> {
+                if (stopping || !SparkFixConfig.collectPlayersEnabled()) return CompletableFuture.completedFuture(false);
+                if (result == null) return CompletableFuture.completedFuture(true);
+                return submit(() -> {
+                    store.saveSkull(server, player, result.skin(), result.head(), result.face(), result.model());
+                    return false;
+                });
+            });
+        }).whenComplete((retry, failure) -> client.execute(() -> {
+            inFlight--;
+            skullInFlight = false;
+            job.working = false;
+            if (failure != null && !stopping) {
+                job.queued = true;
+                storageFailure(server, "Could not save collected head preview for " + player.name(), failure);
+            } else if (Boolean.TRUE.equals(retry)) job.notBefore = System.nanoTime() + LOOKUP_RETRY;
+            if (isTarget(server)) { viewsDirty = true; revision++; }
+        }));
+    }
+
+    private record SkullKey(String playerKey, CollectedSkullSkin.Source source) { }
+
+    private static final class SkullJob {
+        final CollectedPlayerStore.Player player;
+        final CollectedSkullSkin.Source source;
+        boolean queued = true;
+        boolean working;
+        long notBefore;
+
+        SkullJob(CollectedPlayerStore.Player player, CollectedSkullSkin.Source source) {
+            this.player = player;
+            this.source = source;
+        }
+    }
+
+    private Candidate observe(UUID id, String rawName, CollectedPlayerStore.Source source, GameProfile profile, CollectedDisplayText tabName) {
+        String name = cleanName(rawName, 128, "");
+        if (id != null && id.getMostSignificantBits() == 0 && id.getLeastSignificantBits() == 0) id = null;
+        if (source == CollectedPlayerStore.Source.HEAD ? id == null && name.isEmpty() : id == null || name.isEmpty()) return null;
+        var player = CollectedPlayerStore.Player.of(id, name, source, tabName);
+        var previous = seen.get(player.key());
+        if (previous == null) {
+            var candidate = new Candidate(player, profile);
+            candidate.queued = source != CollectedPlayerStore.Source.HEAD;
+            seen.put(player.key(), candidate);
+            dirty = true;
+            return candidate;
+        }
+        var updated = previous.player.observe(player);
+        if (!previous.player.equals(updated)) {
+            previous.player = updated;
+            dirty = true;
+        }
+        if (profile != null && !profile.equals(previous.profile)) {
+            previous.profile = profile;
+            previous.queued = true;
+            previous.notBefore = 0;
+        } else if (source != CollectedPlayerStore.Source.HEAD && previous.notBefore != 0 && System.nanoTime() - previous.notBefore >= 0) {
+            previous.queued = true;
+        }
+        return previous;
+    }
+
+    private void lookup(Minecraft client, Candidate candidate) {
+        var server = target;
+        var player = candidate.player;
+        var profile = candidate.profile;
+        var rendered = CollectedPlayerSkin.capture(client, candidate.rendered);
+        var model = candidate.skinModel;
+        var session = client.services().sessionService();
+        var proxy = client.getProxy();
+        candidate.working = true;
+        candidate.queued = false;
+        inFlight++;
+        revision++;
+        CompletableFuture.supplyAsync(() -> {
+            boolean saved = false;
+            try {
+                saved = store.hasSkin(server, player);
+                byte[] bytes = CollectedPlayerSkin.fetch(session, proxy, profile, rendered, player, saved);
+                if (bytes == null && !saved) bytes = store.readStoredSkin(server, player);
+                byte[] portraitSkin = rendered != null && rendered.featureSkin() != null ? rendered.featureSkin() : bytes;
+                return bytes == null ? new SkinResult(null, null, saved, false, model)
+                        : new SkinResult(bytes, CollectedPlayerImages.head(portraitSkin), saved, false, model);
+            }
+            catch (IOException | RuntimeException e) {
+                SparkFixClient.LOGGER.debug("Could not obtain skin for collected player {}", player.name(), e);
+                return new SkinResult(null, null, saved, true, model);
+            }
+        }, skins).thenCompose(result -> {
+            if (stopping || !SparkFixConfig.collectPlayersEnabled() || result.skin() == null) {
+                return CompletableFuture.completedFuture(result);
+            }
+            return submit(() -> {
+                store.saveSkin(server, player, result.skin(), result.head(), result.model());
+                return new SkinResult(null, null, true, false, result.model());
+            });
+        }).whenComplete((saved, failure) -> client.execute(() -> {
+            inFlight--;
+            candidate.working = false;
+            if (saved != null) {
+                candidate.hasSkin = saved.saved();
+                candidate.notBefore = saved.retry() ? System.nanoTime() + LOOKUP_RETRY : 0;
+            }
+            if (failure != null && !stopping) storageFailure(server, "Could not save collected skin for " + player.name(), failure);
+            if (isTarget(server)) { viewsDirty = true; revision++; }
+        }));
+    }
+
+    private record SkinResult(byte[] skin, byte[] head, boolean saved, boolean retry, PlayerModelType model) { }
+
+    private void captureTab(Minecraft client, Candidate candidate, PlayerInfo info, ClientAsset.Texture texture) {
+        var face = captureFace(client, texture.texturePath(), info.showHat());
+        if (face == null) return;
+        candidate.tabPending = true;
+        var server = target;
+        var player = candidate.player;
+        submit(() -> {
+            if (!store.hasTab(server, player)) store.saveTab(server, player, face.encode());
+            return store.hasTab(server, player);
+        }).whenComplete((saved, failure) -> client.execute(() -> {
+            candidate.tabPending = false;
+            if (failure != null) {
+                storageFailure(server, "Could not save TAB avatar for " + player.name(), failure);
+            } else candidate.hasTab = Boolean.TRUE.equals(saved);
+            if (candidate.hasTab && isTarget(server)) viewsDirty = true;
+        }));
+    }
+
+    private record TabFace(int[] pixels, boolean hat) {
+        byte[] encode() throws IOException { return CollectedPlayerImages.tabFace(pixels, 48, hat); }
+    }
+
+    private static TabFace captureFace(Minecraft client, Identifier id, boolean hat) {
+        // The renderer owns the image; copy just the two 8x8 face regions before returning.
+        if (!(client.getTextureManager().getTexture(id) instanceof DynamicTexture dynamic)) return null;
+        var image = dynamic.getPixels();
+        if (image == null || image.getWidth() < 48 || image.getHeight() < 16) return null;
+        var pixels = new int[48 * 16];
+        for (int y = 8; y < 16; y++) {
+            for (int x = 8; x < 16; x++) pixels[y * 48 + x] = image.getPixel(x, y);
+            if (hat) for (int x = 40; x < 48; x++) pixels[y * 48 + x] = image.getPixel(x, y);
+        }
+        return new TabFace(pixels, hat);
+    }
+
+    private record StampWrite(String serverKey, String playerKey) { }
+
+    void setStamped(Minecraft client, String serverKey, CollectedPlayerStore.Player player, boolean stamped) {
+        var texture = stamped && target != null && target.key().equals(serverKey) ? liveTexture(player.uuid()) : null;
+        var rendered = texture == null ? null : CollectedPlayerSkin.capture(client,
+                CollectedPlayerSkin.observe(client, player.uuid(), texture));
+        var face = texture != null && (rendered == null || rendered.pixels() == null)
+                ? captureFace(client, texture.texturePath(), liveHat(player.uuid())) : null;
+        updatePlayer(client, serverKey, player.key(), server -> {
+            byte[] portrait = CollectedPlayerSkin.stampPortrait(rendered);
+            if (portrait == null && face != null) portrait = CollectedPlayerImages.stampPortrait(face.encode(), CollectedPlayerImages.FACE_SIZE);
+            store.setStamped(server, player, stamped, portrait);
+        });
+    }
+
+    void setIgnored(Minecraft client, String serverKey, CollectedPlayerStore.Player player, boolean ignored) {
+        updatePlayer(client, serverKey, player.key(), server -> store.setIgnored(server, player, ignored));
+    }
+
+    void setHeadLink(Minecraft client, String serverKey, CollectedPlayerStore.Player nameOnly, String tabKeyOrNull) {
+        updatePlayer(client, serverKey, nameOnly.key(), server -> store.setHeadLink(server, nameOnly, tabKeyOrNull));
+    }
+
+    void setStampDetails(Minecraft client, String serverKey, CollectedPlayerStore.Player player, String note, String photo) {
+        updatePlayer(client, serverKey, player.key(), server -> store.setStampDetails(server, player, note, photo));
+    }
+
+    @FunctionalInterface
+    private interface PlayerUpdate { void write(CollectedPlayerStore.Server server) throws IOException; }
+
+    private void updatePlayer(Minecraft client, String serverKey, String key, PlayerUpdate update) {
+        var server = target;
+        if (stopping || server == null || !server.key().equals(serverKey)) return;
+        var write = new StampWrite(serverKey, key);
+        if (!stampWrites.add(write)) return;
+        revision++;
+        submit(() -> {
+            update.write(server);
+            return null;
+        }).whenComplete((ignored, failure) -> client.execute(() -> {
+            stampWrites.remove(write);
+            if (failure != null) SparkFixClient.LOGGER.warn("Could not update collected player ({}, {})", server.address(), key, failure);
+            if (!isTarget(server)) return;
+            revision++;
+            if (failure != null) {
+                failedStamp = key;
+                return;
+            }
+            if (key.equals(failedStamp)) failedStamp = null;
+            // Refresh committed data and ignore any snapshot taken before the write.
+            stampVersion++;
+            viewsDirty = true;
+            refreshViews(client);
+        }));
+    }
+
+    void setDeleted(Minecraft client, String serverKey, CollectedPlayerStore.Player player, boolean deleted) {
+        var server = target;
+        if (stopping || server == null || !server.key().equals(serverKey)) return;
+        var write = new StampWrite(serverKey, player.key());
+        if (!stampWrites.add(write)) return;
+        submit(() -> {
+            store.setDeleted(server, player, deleted);
+            return null;
+        }).whenComplete((ignored, failure) -> client.execute(() -> {
+            stampWrites.remove(write);
+            if (failure != null) SparkFixClient.LOGGER.warn("Could not update player recycle bin ({}, {})", server.address(), player.key(), failure);
+            if (!isTarget(server)) return;
+            recycleFailed = failure != null;
+            revision++;
+            if (failure != null) return;
+            stampVersion++;
+            viewsDirty = true;
+            if (!deleted) {
+                skullJobs.values().removeIf(job -> !job.working && job.player.key().equals(player.key()));
+                Candidate candidate = seen.get(player.key());
+                if (candidate != null && candidate.player.source() != CollectedPlayerStore.Source.HEAD && !candidate.hasSkin) {
+                    candidate.queued = true;
+                    candidate.notBefore = 0;
+                }
+            }
+            refreshViews(client);
+        }));
+    }
+
+    void retryStorage(Minecraft client) {
+        if (target == null) return;
+        storageFailed = false;
+        dirty = true;
+        revision++;
+        for (Candidate candidate : seen.values()) {
+            if (candidate.player.source() != CollectedPlayerStore.Source.HEAD && !candidate.hasSkin && !candidate.working) candidate.queued = true;
+        }
+        flush(client);
+    }
+
+    private void flush(Minecraft client) {
+        if (target == null || !dirty || storageFailed) return;
+        var server = target;
+        List<CollectedPlayerStore.Player> names = new ArrayList<>(seen.size());
+        for (Candidate candidate : seen.values()) names.add(candidate.player);
+        var containers = Set.copyOf(pendingContainers);
+        pendingContainers.clear();
+        dirty = false;
+        submit(() -> {
+            store.record(server, names, containers);
+            return null;
+        }).whenComplete((rows, failure) -> client.execute(() -> {
+            if (failure != null) {
+                if (isTarget(server)) pendingContainers.addAll(containers);
+                storageFailure(server, "Could not save collected player names", failure);
+            }
+            else if (isTarget(server)) viewsDirty = true;
+        }));
+    }
+
+    void refreshViews(Minecraft client) {
+        if (target == null || !viewsDirty || viewsPending || storageFailed) return;
+        var server = target;
+        viewsDirty = false;
+        viewsPending = true;
+        long stampAtRead = stampVersion;
+        long selection = targetVersion;
+        submit(() -> store.snapshot(server)).whenComplete((snapshot, failure) -> client.execute(() -> {
+            viewsPending = false;
+            if (selection != targetVersion) return;
+            if (failure != null) storageFailure(server, "Could not read collected player list", failure);
+            else if (stampAtRead == stampVersion) {
+                var nextRecycled = new HashSet<String>();
+                for (var row : snapshot.players()) if (row.deleted()) {
+                    nextRecycled.add(row.player().key());
+                    if (row.headOwner() != null) nextRecycled.add(row.headOwner().key());
+                }
+                recycled = nextRecycled;
+                showAppearance(snapshot.server());
+                showViews(snapshot.players());
+                maybePromptContainerStamps(client);
+            } else viewsDirty = true;
+        }));
+    }
+
+    private void maybePromptContainerStamps(Minecraft client) {
+        if (containerPrompt == null) return;
+        boolean current = target != null && live != null && live == client.getConnection()
+                && client.gui.screen() == containerPrompt.screen && client.player != null
+                && containerPrompt.screen.getMenu() == client.player.containerMenu && client.player.containerMenu == lastMenu;
+        containerPrompt.show(current ? containerCandidates(containerHeads) : Map.of());
+    }
+
+    /** A count is per archive row, even when both its named head and UUID appear in the chest. */
+    private Map<String, String> containerCandidates(Set<String> owners) {
+        if (owners.isEmpty() || storageFailed) return Map.of();
+        var candidates = new LinkedHashMap<String, String>();
+        for (var view : views) {
+            var player = view.player();
+            if (view.deleted() || player.stamped() || player.ignored() || promptedContainerHeads.contains(player.key())
+                    || stampWrites.contains(new StampWrite(target.key(), player.key()))) continue;
+            if (owners.contains(player.key())) candidates.put(player.key(), player.key());
+            var head = view.headOwner();
+            if (head != null && owners.contains(head.key()) && !promptedContainerHeads.contains(head.key())) {
+                candidates.put(head.key(), player.key());
+            }
+        }
+        return candidates;
+    }
+
+    private void removeContainerPrompt() {
+        if (containerPrompt != null) {
+            containerPrompt.show(Map.of());
+            var widgets = Screens.getWidgets(containerPrompt.screen);
+            widgets.remove(containerPrompt.accept);
+            widgets.remove(containerPrompt.dismiss);
+            containerPrompt = null;
+        }
+    }
+
+    private void stampContainerPlayers(Minecraft client, Map<String, String> confirmed) {
+        var server = target;
+        var menu = lastMenu;
+        var writes = confirmed.values().stream().distinct().map(key -> new StampWrite(server.key(), key)).toList();
+        stampWrites.addAll(writes);
+        submit(() -> {
+            store.stampContainerPlayers(server, confirmed);
+            return null;
+        }).whenComplete((ignored, failure) -> client.execute(() -> {
+            stampWrites.removeAll(writes);
+            if (!isTarget(server)) return;
+            if (failure != null) {
+                SparkFixClient.LOGGER.warn("Could not mark heads found in a container as collected ({})", server.address(), failure);
+                failedStamp = writes.getFirst().playerKey();
+                if (menu == lastMenu) {
+                    promptedContainerHeads.removeAll(confirmed.keySet());
+                    promptedContainerHeads.removeAll(confirmed.values());
+                }
+            }
+            revision++;
+            stampVersion++;
+            viewsDirty = true;
+            refreshViews(client);
+        }));
+    }
+
+    private void storageFailure(CollectedPlayerStore.Server server, String message, Throwable failure) {
+        SparkFixClient.LOGGER.warn("{} ({})", message, server.address(), failure);
+        if (isTarget(server)) {
+            storageFailed = true;
+            revision++;
+        }
+    }
+
+    private void showViews(List<CollectedPlayerStore.View> rows) {
+        if (views.equals(rows)) return;
+        views = rows;
+        var available = new ArrayList<CollectedPlayerStore.Preview>();
+        for (var view : rows) {
+            if (view.deleted()) continue;
+            var portrait = view.head() != null ? view.head() : view.skullHead() != null ? view.skullHead()
+                    : view.tab() != null ? view.tab() : view.skullFace();
+            if (portrait != null) available.add(portrait);
+        }
+        portraits = available;
+        portraitIndex = available.isEmpty() ? 0 : Math.floorMod(portraitIndex, available.size());
+        revision++;
+    }
+
+    private void showAppearance(CollectedPlayerStore.ServerView server) {
+        if (!Objects.equals(appearance, server)) { appearance = server; revision++; }
+    }
+
+    private boolean isTarget(CollectedPlayerStore.Server server) {
+        return store.sameServer(target, server);
+    }
+
+    private <T> CompletableFuture<T> submit(Callable<T> operation) {
+        return CompletableFuture.supplyAsync(() -> {
+            try { return operation.call(); }
+            catch (Exception e) { throw new java.util.concurrent.CompletionException(e); }
+        }, disk);
+    }
+
+    private void stop(Minecraft client) {
+        removeContainerPrompt();
+        cancelProbe();
+        flush(client);
+        stopping = true;
+        skins.shutdownNow();
+        disk.shutdown();
+        boolean interrupted = false;
+        while (!disk.isTerminated()) {
+            try {
+                if (!disk.awaitTermination(1, TimeUnit.MINUTES)) {
+                    SparkFixClient.LOGGER.warn("Waiting for collected player files to finish saving during shutdown");
+                }
+            } catch (InterruptedException exception) {
+                interrupted = true;
+            }
+        }
+        if (interrupted) Thread.currentThread().interrupt();
+    }
+
+    Identifier liveAvatar(UUID id) {
+        var texture = liveTexture(id);
+        return texture == null ? null : texture.texturePath();
+    }
+
+    private ClientAsset.Texture liveTexture(UUID id) {
+        if (live == null || !isOnline(id)) return null;
+        PlayerInfo info = live.getPlayerInfo(id);
+        return info == null ? null : CollectedPlayerSkin.actualTexture(info);
+    }
+
+    boolean liveHat(UUID id) {
+        PlayerInfo info = live == null || id == null ? null : live.getPlayerInfo(id);
+        return info != null && info.showHat();
+    }
+
+    private static String cleanName(String text, int limit, String fallback) {
+        if (text == null) return fallback;
+        String value = CONTROL.matcher(text).replaceAll("").strip();
+        if (value.isEmpty()) return fallback;
+        int end = Math.min(limit, value.length());
+        if (Character.isHighSurrogate(value.charAt(end - 1))) end--;
+        return end == 0 ? fallback : value.substring(0, end);
+    }
+
+    private final class ContainerStampPrompt {
+        private final AbstractContainerScreen<?> screen;
+        private final Button accept;
+        private final Button dismiss;
+        private final Set<Integer> capturedButtons = new HashSet<>();
+        private Map<String, String> displayed = Map.of();
+
+        ContainerStampPrompt(AbstractContainerScreen<?> screen) {
+            this.screen = screen;
+            accept = Button.builder(Component.empty(), ignored -> answer(true)).build();
+            dismiss = Button.builder(Component.translatable("gui.spark_fix.collect_players.container_skip"),
+                    ignored -> answer(false)).build();
+            accept.visible = dismiss.visible = false;
+            Screens.getWidgets(screen).add(accept);
+            Screens.getWidgets(screen).add(dismiss);
+            // Menu release handlers process slots even after a widget consumed the press.
+            ScreenMouseEvents.allowMouseClick(screen).register((unused, event) -> {
+                Button button = accept.isMouseOver(event.x(), event.y()) ? accept
+                        : dismiss.isMouseOver(event.x(), event.y()) ? dismiss : null;
+                if (button == null) return true;
+                capturedButtons.add(event.button());
+                screen.setFocused(button);
+                button.mouseClicked(event, false);
+                return false;
+            });
+            ScreenMouseEvents.allowMouseDrag(screen).register((unused, event, dx, dy) -> !capturedButtons.contains(event.button()));
+            ScreenMouseEvents.allowMouseRelease(screen).register((unused, event) -> !capturedButtons.remove(event.button()));
+        }
+
+        void show(Map<String, String> candidates) {
+            if (displayed.equals(candidates)) return;
+            displayed = Map.copyOf(candidates);
+            accept.visible = dismiss.visible = !candidates.isEmpty();
+            if (candidates.isEmpty()) {
+                if (screen.getFocused() == accept || screen.getFocused() == dismiss) screen.setFocused(null);
+                return;
+            }
+            int count = new HashSet<>(candidates.values()).size();
+            accept.setMessage(Component.translatable("gui.spark_fix.collect_players.container_collect", count));
+            accept.setTooltip(Tooltip.create(Component.translatable("gui.spark_fix.collect_players.container_stamp_message", count)));
+            var font = Minecraft.getInstance().font;
+            int width = Math.max(2, screen.width - 8);
+            int gap = Math.min(4, width - 2);
+            int skipWidth = Math.min(font.width(dismiss.getMessage()) + 16, (width - gap) / 2);
+            int acceptWidth = Math.min(font.width(accept.getMessage()) + 16, width - gap - skipWidth);
+            int x = (screen.width - acceptWidth - gap - skipWidth) / 2;
+            accept.setRectangle(acceptWidth, 20, x, 2);
+            dismiss.setRectangle(skipWidth, 20, x + acceptWidth + gap, 2);
+        }
+
+        private void answer(boolean collect) {
+            var client = Minecraft.getInstance();
+            if (containerPrompt != this || client.gui.screen() != screen || client.player == null || live == null
+                    || live != client.getConnection() || target == null || !SparkFixConfig.collectPlayersEnabled()
+                    || screen.getMenu() != lastMenu || client.player.containerMenu != lastMenu) return;
+            containerHeads.clear();
+            CollectPlayersHeadOwners.scan(client, (owner, profile, stored) -> {
+                if (stored) containerHeads.add(CollectedPlayerStore.Player.keyFor(owner.uuid(), owner.name()));
+            });
+            var current = containerCandidates(containerHeads);
+            var confirmed = new LinkedHashMap<>(current);
+            confirmed.entrySet().retainAll(displayed.entrySet());
+            promptedContainerHeads.addAll(confirmed.keySet());
+            promptedContainerHeads.addAll(confirmed.values());
+            if (collect && !confirmed.isEmpty()) stampContainerPlayers(client, confirmed);
+            show(containerCandidates(containerHeads));
+        }
+    }
+
+    private static final class Candidate {
+        CollectedPlayerStore.Player player;
+        GameProfile profile;
+        CollectedPlayerSkin.Observed rendered;
+        boolean queued;
+        boolean working;
+        boolean hasSkin;
+        boolean hasTab;
+        boolean tabPending;
+        long notBefore;
+        PlayerModelType skinModel = PlayerModelType.WIDE;
+
+        Candidate(CollectedPlayerStore.Player player, GameProfile profile) {
+            this.player = player;
+            this.profile = profile;
+        }
+    }
+}

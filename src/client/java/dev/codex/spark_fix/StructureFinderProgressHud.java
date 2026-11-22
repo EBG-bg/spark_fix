@@ -88,7 +88,7 @@ final class StructureFinderProgressHud {
         int color = progress.stage() == StructureFinder.ScanStage.COMPLETE ? 0xFF72D4A0
                 : progress.stage() == StructureFinder.ScanStage.PAUSED || progress.stage() == StructureFinder.ScanStage.RETRYING
                         || progress.stage() == StructureFinder.ScanStage.PARTIAL ? 0xFFFFD782
-                : progress.stage() == StructureFinder.ScanStage.FAILED ? 0xFFFF9292 : 0xFF87B1F9;
+                : progress.stage() == StructureFinder.ScanStage.FAILED ? 0xFFFF9292 : IntegrationSettingsStyle.ACCENT;
         if (progress.stage() == StructureFinder.ScanStage.LOADING
                 || progress.stage() == StructureFinder.ScanStage.PREPARING) {
             int segment = Math.min(width, Math.max(12, width / 5));

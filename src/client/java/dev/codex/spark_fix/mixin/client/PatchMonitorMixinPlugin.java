@@ -12,7 +12,24 @@ import java.util.Set;
 public final class PatchMonitorMixinPlugin implements IMixinConfigPlugin {
     @Override public void onLoad(String mixinPackage) { PatchHooks.installObserver(); }
     @Override public String getRefMapperConfig() { return null; }
-    @Override public boolean shouldApplyMixin(String targetClassName, String mixinClassName) { return true; }
+    @Override public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
+        if (mixinClassName.endsWith(".AliFontInitializationMixin"))
+            return net.fabricmc.loader.api.FabricLoader.getInstance().getModContainer("ali")
+                    .map(m -> m.getMetadata().getVersion().getFriendlyString().equals("2.5.0")).orElse(false);
+        if (mixinClassName.endsWith(".ClientRecipeFallbackMixin")
+                || mixinClassName.endsWith(".DisplayRegistryImplMixin"))
+            return hasVersion("roughlyenoughitems", "26.2.820");
+        if (mixinClassName.endsWith(".ImmediatelyFastAnimatedAtlasMixin"))
+            return hasVersion("iris", "1.11.2+mc26.2") && hasVersion("immediatelyfast", "1.16.5+26.2");
+        if (mixinClassName.endsWith(".IrisGuiItemAtlasMixin") || mixinClassName.endsWith(".IrisGuiDepthQueryMixin"))
+            return hasVersion("iris", "1.11.2+mc26.2");
+        return true;
+    }
+
+    private static boolean hasVersion(String id, String version) {
+        return net.fabricmc.loader.api.FabricLoader.getInstance().getModContainer(id)
+                .map(m -> m.getMetadata().getVersion().getFriendlyString().equals(version)).orElse(false);
+    }
     @Override public void acceptTargets(Set<String> myTargets, Set<String> otherTargets) { }
     @Override public List<String> getMixins() { return null; }
     @Override public void preApply(String targetClassName, ClassNode targetClass, String mixinClassName, IMixinInfo mixinInfo) { }

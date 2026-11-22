@@ -29,7 +29,7 @@ public final class ProjectionButton extends AbstractWidget {
     @Override
     protected void extractWidgetRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
         float hover = hoverFade.sample(active && isHoveredOrFocused());
-        int fill = IntegrationSettingsStyle.blend(0x18223A60, 0x303A64A0, hover);
+        int fill = IntegrationSettingsStyle.blend(0x18282421, 0x3A4E6656, hover);
         IntegrationSettingsStyle.roundedRect(graphics, getX(), getY(), getWidth(), getHeight(), 8, fill);
         IntegrationSettingsStyle.moduleToggleOutline(graphics, getX(), getY(), getWidth(), getHeight(), hover);
         int iconSize = Math.min(48, Math.max(32, getWidth() - 20));
@@ -40,7 +40,7 @@ public final class ProjectionButton extends AbstractWidget {
         int textHeight = font.wordWrapHeight(getMessage(), textWidth);
         graphics.textWithWordWrap(font, getMessage(), getX() + 5,
                 getY() + getHeight() - textHeight - 7, textWidth,
-                active ? 0xFFFFFFFF : 0xFFA0A0A0);
+                active ? IntegrationSettingsStyle.TITLE : IntegrationSettingsStyle.DISABLED);
     }
 
     @Override

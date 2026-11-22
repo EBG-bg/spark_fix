@@ -17,7 +17,7 @@ final class LitematicaColorButton extends Button {
 
     @Override protected void extractContents(GuiGraphicsExtractor graphics, int x, int y, float tick) {
         IntegrationSettingsStyle.roundedRect(graphics, getX(), getY(), getWidth(), getHeight(), 6,
-                isHoveredOrFocused() ? 0xDC355775 : 0xC01B3048);
+                isHoveredOrFocused() ? IntegrationSettingsStyle.CONTROL_HOVER : IntegrationSettingsStyle.CONTROL_NORMAL);
         int color = (int) LitematicaConfigDiscovery.number(option, "getIntegerValue");
         swatch(graphics, getX() + 4, getY() + 4, 12, 12, color);
         String value = new LitematicaColorState(color).hex();
@@ -25,10 +25,10 @@ final class LitematicaColorButton extends Button {
     }
 
     static void swatch(GuiGraphicsExtractor graphics, int x, int y, int width, int height, int color) {
-        graphics.fill(x - 1, y - 1, x + width + 1, y + height + 1, 0xCCBBD6FF);
+        graphics.fill(x - 1, y - 1, x + width + 1, y + height + 1, 0xCCC7D1C9);
         for (int row = 0; row < height; row += 4) for (int col = 0; col < width; col += 4) {
             graphics.fill(x + col, y + row, x + Math.min(width, col + 4), y + Math.min(height, row + 4),
-                    ((row / 4 + col / 4) & 1) == 0 ? 0xFF9AABBD : 0xFF55677B);
+                    ((row / 4 + col / 4) & 1) == 0 ? 0xFFAAB2AA : 0xFF626A63);
         }
         graphics.fill(x, y, x + width, y + height, color);
     }

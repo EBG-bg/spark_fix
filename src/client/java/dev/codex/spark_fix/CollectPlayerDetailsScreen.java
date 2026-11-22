@@ -1,0 +1,568 @@
+package dev.codex.spark_fix;
+
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.EditBox;
+import net.minecraft.client.gui.components.ObjectSelectionList;
+import net.minecraft.client.gui.components.Tooltip;
+import net.minecraft.client.gui.screens.ConfirmScreen;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.input.KeyEvent;
+import net.minecraft.client.input.MouseButtonEvent;
+import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.network.chat.CommonComponents;
+import net.minecraft.network.chat.Component;
+import net.minecraft.util.Util;
+import org.lwjgl.glfw.GLFW;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+
+import static dev.codex.spark_fix.CollectPlayersScreen.text;
+
+/** A player's saved portraits, identity and optional local collection details. */
+final class CollectPlayerDetailsScreen extends Screen {
+    private static final DateTimeFormatter STAMP_TIME = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm");
+    private final Screen parent;
+    private final String serverKey;
+    private final String playerKey;
+    private final CollectPlayers collector = CollectPlayers.get();
+    private CollectedPlayerStore.View view;
+    private CollectedPlayerTextures textures;
+    private CollectedPlayerModelPreview modelPreview;
+    private String modelPreviewKey;
+    private int modelPreviewRequest;
+    private long lastRevision = Long.MIN_VALUE;
+    private List<Portrait> portraits = List.of();
+    private PortraitKind selectedPortrait;
+    private CollectedPlayerStore.Player linkRecord;
+    private CollectedPlayerStore.Player linkTarget;
+    private boolean present;
+    private int left, panelWidth, footer, portraitColumn, portraitSize;
+    private Button portraitButton, copyUuidButton, linkButton, photosButton, openPhotoButton, removePhotoButton, saveButton;
+    private EditBox noteField;
+    private String note;
+    private String photo;
+    private DetailsDraft submission;
+    private boolean photoMissing;
+    private boolean rotatingPortrait;
+
+    CollectPlayerDetailsScreen(Screen parent, String serverKey, CollectedPlayerStore.View view) {
+        super(text("detail_title"));
+        this.parent = parent;
+        this.serverKey = serverKey;
+        this.playerKey = view.player().key();
+        this.view = view;
+        this.note = savedNote();
+        this.photo = savedPhoto();
+    }
+
+    @Override protected void init() {
+        if (textures == null) textures = new CollectedPlayerTextures(minecraft);
+        panelWidth = Math.max(1, Math.min(460, width - 32));
+        left = (width - panelWidth) / 2;
+        footer = height - 27;
+        portraitColumn = Math.max(1, Math.min(118, panelWidth / 3));
+        portraitSize = Math.min(portraitColumn, Math.max(15, footer - 121));
+        int identityX = left + portraitColumn + 10;
+        int identityWidth = Math.max(1, panelWidth - portraitColumn - 10);
+        int identityButtonWidth = Math.max(1, (identityWidth - 4) / 2);
+        portraitButton = addRenderableWidget(new SettingsButton(left, 28, portraitColumn, 18,
+                Component.empty(), this::cyclePortrait));
+        copyUuidButton = addRenderableWidget(new SettingsButton(identityX, 76, identityButtonWidth, 18,
+                text("detail_uuid_short"), () -> {
+            var id = view.player().uuid();
+            if (id != null) minecraft.keyboardHandler.setClipboard(id.toString());
+        }));
+        copyUuidButton.setTooltip(Tooltip.create(text("detail_copy_uuid")));
+        linkButton = addRenderableWidget(new SettingsButton(identityX + identityButtonWidth + 4, 76,
+                Math.max(1, identityWidth - identityButtonWidth - 4), 18, Component.empty(), this::toggleHeadLink));
+
+        noteField = addRenderableWidget(new SettingsSearchBox(font, left, footer - 55, panelWidth, 14,
+                text("detail_note"), text("detail_note_hint")));
+        noteField.setMaxLength(CollectedPlayerStore.MAX_STAMP_NOTE);
+        noteField.setValue(note);
+        noteField.setResponder(value -> { note = value; updateControls(); });
+        int photoColumn = Math.max(1, (panelWidth - 8) / 3);
+        int removePhotoWidth = Math.max(1, panelWidth - 2 * (photoColumn + 4));
+        photosButton = addRenderableWidget(new SettingsButton(left, footer - 26, photoColumn, 18,
+                text("detail_photo_choose"), () -> minecraft.setScreenAndShow(new PhotoPicker())));
+        photosButton.setTooltip(Tooltip.create(text("detail_photo_choose")));
+        openPhotoButton = addRenderableWidget(new SettingsButton(left + photoColumn + 4, footer - 26,
+                photoColumn, 18, text("detail_photo_open"), this::openPhoto));
+        removePhotoButton = addRenderableWidget(new SettingsButton(left + 2 * (photoColumn + 4), footer - 26,
+                removePhotoWidth, 18, CommonComponents.GUI_REMOVE, () -> choosePhoto("")));
+        removePhotoButton.setTooltip(Tooltip.create(text("detail_photo_remove")));
+        int closeWidth = Math.max(1, (panelWidth - 4) / 2);
+        int backWidth = Math.max(1, panelWidth - closeWidth - 4);
+        saveButton = addRenderableWidget(new SettingsButton(left, footer, closeWidth, 20,
+                text("detail_save"), this::saveDetails));
+        addRenderableWidget(new SettingsButton(left + closeWidth + 4, footer, backWidth, 20,
+                CommonComponents.GUI_BACK, this::onClose));
+        reload();
+    }
+
+    @Override public void tick() {
+        collector.refreshViews(minecraft);
+        if (lastRevision != collector.revision()) reload();
+        if (modelPreview != null) modelPreview.tick();
+    }
+
+    private void reload() {
+        lastRevision = collector.revision();
+        boolean editedNote = !note.equals(savedNote());
+        boolean editedPhoto = !photo.equals(savedPhoto());
+        var server = collector.target();
+        var latest = server != null && serverKey.equals(server.key()) ? collector.views().stream()
+                .filter(row -> playerKey.equals(row.player().key())).findFirst().orElse(null) : null;
+        present = latest != null;
+        if (present) view = latest;
+        if (submission != null && (!present || collector.stampFailed(playerKey) || submission.equals(savedDetails()))) submission = null;
+        if (!editedNote && !note.equals(savedNote())) noteField.setValue(savedNote());
+        if (!editedPhoto) photo = savedPhoto();
+
+        var linked = present ? collector.headLinkedView(view.player()) : null;
+        var skin = linked == null || linked.deleted() ? view : linked;
+        var available = new ArrayList<Portrait>(6);
+        if (skin.skin() != null) available.add(new Portrait(PortraitKind.RAW_SKIN, skin.skin(), 0));
+        if (skin.head() != null) available.add(new Portrait(PortraitKind.LATEST, skin.head(), CollectedPlayerImages.HEAD_SIZE));
+        else if (skin.tab() != null) available.add(new Portrait(PortraitKind.LATEST, skin.tab(), CollectedPlayerImages.FACE_SIZE));
+        if (view.skullSkin() != null) available.add(new Portrait(PortraitKind.RAW_SKULL, view.skullSkin(), 0));
+        if (view.skullHead() != null) available.add(new Portrait(PortraitKind.SKULL, view.skullHead(), CollectedPlayerImages.HEAD_SIZE));
+        else if (view.skullFace() != null) available.add(new Portrait(PortraitKind.SKULL, view.skullFace(), CollectedPlayerImages.FACE_SIZE));
+        if (view.stampPortrait() != null) available.add(new Portrait(PortraitKind.STAMP, view.stampPortrait(), CollectedPlayerImages.HEAD_SIZE));
+        portraits = List.copyOf(available);
+        if (portraits.stream().noneMatch(portrait -> portrait.kind() == selectedPortrait)) {
+            selectedPortrait = portraits.stream().anyMatch(portrait -> portrait.kind() == PortraitKind.RAW_SKIN)
+                    ? PortraitKind.RAW_SKIN : portraits.isEmpty() ? null : portraits.getFirst().kind();
+        }
+        requestModelPreview();
+        linkRecord = view.player().uuid() == null && view.player().source() == CollectedPlayerStore.Source.HEAD
+                ? view.player() : view.headOwner();
+        linkTarget = present && linkRecord != null && linkRecord.headLink() == null && !view.deleted()
+                ? collector.headLinkTarget(linkRecord) : null;
+        updateControls();
+    }
+
+    private void updateControls() {
+        if (saveButton == null) return;
+        boolean pending = pending();
+        boolean hasDetails = view.player().stamped() || !savedNote().isEmpty() || !savedPhoto().isEmpty();
+        boolean editable = present && !view.deleted() && hasDetails;
+        boolean canUnlink = linkRecord != null && linkRecord.headLink() != null;
+        portraitButton.setMessage(fitButton(portraitButton, text(selectedPortrait == null ? "detail_no_image" : selectedPortrait.key)));
+        portraitButton.setTooltip(portraits.size() > 1 ? Tooltip.create(text("detail_switch_portrait")) : null);
+        portraitButton.active = portraits.size() > 1;
+        copyUuidButton.visible = view.player().uuid() != null;
+        linkButton.visible = canUnlink || linkTarget != null;
+        linkButton.setMessage(fitButton(linkButton, text(canUnlink ? "detail_unlink" : "detail_link")));
+        linkButton.setTooltip(canUnlink ? Tooltip.create(text("detail_unlink_hint")) : linkTarget == null ? null
+                : Tooltip.create(text("detail_link_hint", linkTarget.name(), linkTarget.uuid().toString())));
+        linkButton.active = present && !pending && (canUnlink || linkTarget != null);
+        noteField.visible = hasDetails;
+        noteField.setEditable(editable && !pending);
+        photosButton.visible = openPhotoButton.visible = removePhotoButton.visible = hasDetails;
+        fitAction(photosButton, text("detail_photo_choose"));
+        fitAction(openPhotoButton, text("detail_photo_open"));
+        fitAction(removePhotoButton, CommonComponents.GUI_REMOVE);
+        photosButton.active = editable && !pending;
+        openPhotoButton.active = CollectedPlayerStore.screenshotName(photo);
+        openPhotoButton.setTooltip(photo.isEmpty() ? Tooltip.create(text("detail_photo_open"))
+                : Tooltip.create(Component.literal(photo)));
+        removePhotoButton.active = editable && !pending && !photo.isEmpty();
+        saveButton.active = editable && !pending && dirty();
+    }
+
+    private Component fitButton(Button button, Component label) {
+        return font.width(label) > button.getWidth() - 8
+                ? Component.literal(IntegrationSettingsStyle.fit(font, label.getString(), button.getWidth() - 8)) : label;
+    }
+
+    private void fitAction(Button button, Component label) { button.setMessage(fitButton(button, label)); }
+
+    private boolean pending() {
+        return collector.stampPending(serverKey, playerKey) || (linkRecord != null
+                && !playerKey.equals(linkRecord.key()) && collector.stampPending(serverKey, linkRecord.key()));
+    }
+
+    private void cyclePortrait() {
+        for (int i = 0; i < portraits.size(); i++) {
+            if (portraits.get(i).kind() == selectedPortrait) {
+                selectedPortrait = portraits.get((i + 1) % portraits.size()).kind();
+                break;
+            }
+        }
+        updateControls();
+        requestModelPreview();
+    }
+
+    private String savedNote() {
+        return view.player().stamp() == null ? "" : Objects.toString(view.player().stamp().note(), "");
+    }
+
+    private String savedPhoto() {
+        return view.player().stamp() == null ? "" : Objects.toString(view.player().stamp().photo(), "");
+    }
+
+    private DetailsDraft savedDetails() { return new DetailsDraft(savedNote(), savedPhoto()); }
+
+    private boolean dirty() {
+        // The completed write can be acknowledged before its refreshed view arrives.
+        boolean acknowledged = submission != null && present && !collector.stampPending(serverKey, playerKey)
+                && !collector.stampFailed(playerKey);
+        return !new DetailsDraft(note.strip(), photo).equals(acknowledged ? submission : savedDetails());
+    }
+
+    private void choosePhoto(String filename) {
+        photo = filename;
+        photoMissing = false;
+        updateControls();
+    }
+
+    private void openPhoto() {
+        if (!CollectedPlayerStore.screenshotName(photo)) return;
+        var requested = photo;
+        Path directory = screenshots();
+        Path path;
+        try { path = directory.resolve(requested); }
+        catch (java.nio.file.InvalidPathException e) { photoMissing = true; return; }
+        CompletableFuture.supplyAsync(() -> Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)
+                        && Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS), Util.nonCriticalIoPool())
+                .thenAccept(exists -> minecraft.execute(() -> {
+                    if (minecraft.gui.screen() != this || !requested.equals(photo)) return;
+                    photoMissing = !exists;
+                    if (exists) Util.getPlatform().openPath(path);
+                }));
+    }
+
+    private void saveDetails() {
+        if (!saveButton.active || !dirty()) return;
+        noteField.setValue(note.strip());
+        submission = new DetailsDraft(note, photo);
+        collector.setStampDetails(minecraft, serverKey, view.player(), note, photo);
+        updateControls();
+    }
+
+    private void toggleHeadLink() {
+        if (!linkButton.active) return;
+        collector.setHeadLink(minecraft, serverKey, linkRecord, linkTarget == null ? null : linkTarget.key());
+        updateControls();
+    }
+
+    @Override public void extractBackground(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
+        super.extractBackground(graphics, mouseX, mouseY, delta);
+        IntegrationSettingsStyle.sheet(graphics, left - 8, 4, panelWidth + 16, height - 8);
+        IntegrationSettingsStyle.title(graphics, font, title, left, 12, panelWidth);
+        IntegrationSettingsStyle.roundedRect(graphics, left, 49, portraitColumn, portraitSize + 4, 7,
+                IntegrationSettingsStyle.MODULE_CARD);
+        graphics.fill(left, footer - 5, left + panelWidth, footer - 4, IntegrationSettingsStyle.DIVIDER);
+    }
+
+    @Override public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
+        super.extractRenderState(graphics, mouseX, mouseY, delta);
+        int identityX = left + portraitColumn + 10;
+        int identityWidth = panelWidth - portraitColumn - 10;
+        var player = view.player();
+        var name = player.name().isEmpty() ? text("unknown_head_owner") : Component.literal(player.name());
+        line(graphics, name, identityX, 29, identityWidth, mouseX, mouseY, IntegrationSettingsStyle.TITLE);
+        if (player.tabName() != null) {
+            Component tabName = player.tabStyle() != null ? player.tabStyle().component() : Component.literal(player.tabName());
+            line(graphics, text("tab_name", tabName), identityX, 41, identityWidth, mouseX, mouseY, IntegrationSettingsStyle.SECONDARY);
+        }
+        int uuidY = player.tabName() == null ? 41 : 53;
+        if (player.uuid() != null) {
+            line(graphics, Component.literal("UUID: " + player.uuid()), identityX, uuidY, identityWidth, mouseX, mouseY, IntegrationSettingsStyle.SECONDARY);
+        } else {
+            line(graphics, text("awaiting_tab"), identityX, uuidY, identityWidth, mouseX, mouseY, IntegrationSettingsStyle.SECONDARY);
+        }
+        Component date = !player.stamped() ? text("filter_todo") : player.stamp() == null || player.stamp().atMillis() <= 0
+                ? text("detail_stamp_date_unknown") : text("detail_stamp_date", STAMP_TIME.format(
+                        Instant.ofEpochMilli(player.stamp().atMillis()).atZone(ZoneId.systemDefault())));
+        line(graphics, date, identityX, 65, identityWidth, mouseX, mouseY, IntegrationSettingsStyle.SECONDARY);
+        drawPortrait(graphics, mouseX, delta);
+        Component detailLine;
+        int detailColor = IntegrationSettingsStyle.SECONDARY;
+        if (pending()) detailLine = text("stamp_saving");
+        else if (collector.stampFailed(playerKey) || (linkRecord != null && collector.stampFailed(linkRecord.key()))) {
+            detailLine = text("detail_save_failed");
+            detailColor = IntegrationSettingsStyle.CONTROL_ERROR;
+        } else if (photoMissing) {
+            detailLine = text("detail_photo_missing");
+            detailColor = IntegrationSettingsStyle.CONTROL_ERROR;
+        } else if (!noteField.visible) detailLine = text("detail_unstamped_hint");
+        else detailLine = text("detail_note");
+        if (!photo.isEmpty() && !photoMissing) {
+            line(graphics, text("detail_photo_attached", photo), left, footer - 37, panelWidth, mouseX, mouseY,
+                    IntegrationSettingsStyle.SECONDARY);
+        }
+        line(graphics, detailLine, left, footer - 67, panelWidth, mouseX, mouseY, detailColor);
+    }
+
+    private void drawPortrait(GuiGraphicsExtractor graphics, int mouseX, float delta) {
+        int x = left + (portraitColumn - portraitSize) / 2;
+        int y = 51;
+        for (var portrait : portraits) {
+            if (portrait.kind() != selectedPortrait) continue;
+            if (portrait.kind() == PortraitKind.RAW_SKIN || portrait.kind() == PortraitKind.RAW_SKULL) {
+                if (!textures.drawSkin(graphics, portrait.preview(), x, y, portraitSize, portraitSize)) {
+                    String status = textures.skinFailed(portrait.preview())
+                            ? "detail_skin_missing" : "detail_skin_loading";
+                    graphics.centeredText(font, text(status), x + portraitSize / 2,
+                            y + Math.max(0, (portraitSize - font.lineHeight) / 2), IntegrationSettingsStyle.SECONDARY);
+                }
+                return;
+            }
+            var picture = textures.get(portrait.preview(), portrait.size());
+            if ((portrait.kind() == PortraitKind.LATEST || portrait.kind() == PortraitKind.SKULL) && modelPreview != null) {
+                modelPreview.draw(graphics, x, y, portraitSize, mouseX, delta);
+                return;
+            }
+            if (picture != null && picture.id != null) {
+                int size = portrait.size();
+                graphics.blit(RenderPipelines.GUI_TEXTURED, picture.id, x, y, 0, 0, portraitSize, portraitSize,
+                        size, size, size, size);
+                return;
+            }
+        }
+        String name = view.player().name();
+        String initial = name.isEmpty() ? "?" : name.substring(0, name.offsetByCodePoints(0, 1));
+        graphics.centeredText(font, initial, x + portraitSize / 2, y + Math.max(0, (portraitSize - font.lineHeight) / 2),
+                IntegrationSettingsStyle.SECONDARY);
+    }
+
+    private void requestModelPreview() {
+        boolean skull = selectedPortrait == PortraitKind.SKULL || selectedPortrait == PortraitKind.RAW_SKULL;
+        boolean hasSkin = selectedPortrait == PortraitKind.LATEST || selectedPortrait == PortraitKind.SKULL;
+        if (!hasSkin || minecraft.level == null) {
+            clearModelPreview();
+            return;
+        }
+        var previewPortrait = portraits.stream().filter(portrait -> portrait.kind() == selectedPortrait).findFirst().orElse(null);
+        var previewPlayer = view.player();
+        if (!skull) {
+            var linked = collector.headLinkedView(view.player());
+            if (linked != null && !linked.deleted()) previewPlayer = linked.player();
+        } else if (view.skullHead() != null && view.headOwner() != null) {
+            previewPlayer = view.headOwner();
+        }
+        String key = previewPlayer.key() + (skull ? ":skull:" : ":skin:")
+                + (previewPortrait == null ? 0 : previewPortrait.preview().modifiedMillis());
+        if (key.equals(modelPreviewKey)) return;
+        modelPreviewKey = key;
+        int request = ++modelPreviewRequest;
+        var player = previewPlayer;
+        collector.readPreviewSkin(serverKey, player, skull).whenComplete((stored, failure) -> minecraft.execute(() -> {
+            if (request != modelPreviewRequest || minecraft.gui.screen() != this) return;
+            if (failure != null) {
+                SparkFixClient.LOGGER.debug("Could not read archived player skin for model preview", failure);
+                return;
+            }
+            if (stored == null) return;
+            closeModelPreview();
+            modelPreview = CollectedPlayerModelPreview.create(minecraft, player, stored.png(), stored.model());
+        }));
+    }
+
+    private void clearModelPreview() {
+        modelPreviewKey = null;
+        modelPreviewRequest++;
+        closeModelPreview();
+    }
+
+    private void closeModelPreview() {
+        if (modelPreview != null) {
+            modelPreview.close();
+            modelPreview = null;
+        }
+    }
+
+    @Override public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
+        if (modelPreview != null && event.button() == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
+            int x = left + (portraitColumn - portraitSize) / 2;
+            if (event.x() >= x && event.x() < x + portraitSize && event.y() >= 51 && event.y() < 51 + portraitSize) {
+                rotatingPortrait = true;
+                return true;
+            }
+        }
+        return super.mouseClicked(event, doubleClick);
+    }
+
+    @Override public boolean mouseDragged(MouseButtonEvent event, double deltaX, double deltaY) {
+        if (rotatingPortrait && modelPreview != null) {
+            modelPreview.rotate((int) Math.round(deltaX * 2));
+            return true;
+        }
+        return super.mouseDragged(event, deltaX, deltaY);
+    }
+
+    @Override public boolean mouseReleased(MouseButtonEvent event) {
+        if (rotatingPortrait) {
+            rotatingPortrait = false;
+            return true;
+        }
+        return super.mouseReleased(event);
+    }
+
+    private void line(GuiGraphicsExtractor graphics, Component label, int x, int y, int space, int mouseX, int mouseY, int color) {
+        graphics.text(font, CollectedDisplayText.fit(font, label, space), x, y, color);
+        if (font.width(label) > space && mouseX >= x && mouseX < x + space && mouseY >= y && mouseY < y + font.lineHeight) {
+            graphics.setTooltipForNextFrame(font, font.split(label, Math.min(panelWidth, 260)), mouseX, mouseY);
+        }
+    }
+
+    @Override public void onClose() {
+        if (pending()) return;
+        if (dirty()) {
+            minecraft.setScreenAndShow(new ConfirmScreen(discard -> minecraft.setScreenAndShow(discard ? parent : this),
+                    text("detail_discard_title"), text("detail_discard_message"), text("detail_discard"), CommonComponents.GUI_CANCEL));
+        } else minecraft.setScreenAndShow(parent);
+    }
+
+    @Override public boolean isPauseScreen() { return false; }
+    @Override protected void repositionElements() { rebuildWidgets(); }
+    @Override public void removed() {
+        if (textures != null) textures.clear();
+        clearModelPreview();
+    }
+
+    private Path screenshots() { return minecraft.gameDirectory.toPath().resolve("screenshots"); }
+
+    private enum PortraitKind {
+        RAW_SKIN("detail_original_skin"), LATEST("detail_latest"), RAW_SKULL("detail_original_skull"),
+        SKULL("detail_skull"), STAMP("detail_stamp_portrait");
+        final String key;
+        PortraitKind(String key) { this.key = key; }
+    }
+
+    private record Portrait(PortraitKind kind, CollectedPlayerStore.Preview preview, int size) { }
+    private record DetailsDraft(String note, String photo) { }
+
+    /** File names are the only saved reference; the picker never opens the selected file. */
+    private final class PhotoPicker extends Screen {
+        private static final int LIST_TOP = 44;
+        private int pickerLeft, pickerWidth;
+        private PhotoList list;
+        private List<String> files = List.of();
+        private boolean loading;
+        private boolean failed;
+        private long request;
+
+        PhotoPicker() { super(text("detail_photo_title")); }
+
+        @Override protected void init() {
+            pickerWidth = Math.max(1, Math.min(420, width - 32));
+            pickerLeft = (width - pickerWidth) / 2;
+            int footer = height - 27;
+            double oldScroll = list == null ? 0 : list.scrollAmount();
+            list = addRenderableWidget(new PhotoList(Math.max(1, footer - 5 - LIST_TOP)));
+            list.setX(pickerLeft);
+            int backWidth = Math.min(120, Math.max(1, pickerWidth - 24));
+            addRenderableWidget(new SettingsButton(pickerLeft + (pickerWidth - backWidth) / 2,
+                    footer, backWidth, 20, CommonComponents.GUI_BACK, this::onClose));
+            updateList();
+            list.setScrollAmount(oldScroll);
+            if (files.isEmpty() && !loading && !failed) scan();
+        }
+
+        private void scan() {
+            loading = true;
+            long scan = ++request;
+            Path directory = screenshots();
+            CompletableFuture.supplyAsync(() -> {
+                if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) return List.<String>of();
+                try (var entries = Files.list(directory)) {
+                    return entries.filter(path -> CollectedPlayerStore.screenshotName(path.getFileName().toString()))
+                            .filter(path -> Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS))
+                            .map(path -> path.getFileName().toString()).sorted(Comparator.reverseOrder()).toList();
+                } catch (NoSuchFileException e) { return List.<String>of(); }
+                catch (IOException e) { throw new CompletionException(e); }
+            }, Util.nonCriticalIoPool()).whenComplete((names, error) -> minecraft.execute(() -> {
+                if (request != scan) return;
+                loading = false;
+                if (error != null) {
+                    failed = true;
+                    SparkFixClient.LOGGER.warn("Could not list screenshots for collection details", error);
+                } else {
+                    files = names;
+                    updateList();
+                }
+            }));
+        }
+
+        private void updateList() {
+            list.replaceEntries(files.stream().map(PhotoRow::new).toList());
+        }
+
+        @Override public void extractBackground(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
+            super.extractBackground(graphics, mouseX, mouseY, delta);
+            IntegrationSettingsStyle.sheet(graphics, pickerLeft - 8, 4, pickerWidth + 16, height - 8);
+            IntegrationSettingsStyle.title(graphics, font, title, pickerLeft, 12, pickerWidth);
+        }
+
+        @Override public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
+            super.extractRenderState(graphics, mouseX, mouseY, delta);
+            String status = loading ? "detail_photo_loading" : failed ? "detail_photo_failed" : files.isEmpty()
+                    ? "detail_photo_empty" : "detail_photo_hint";
+            line(graphics, text(status), pickerLeft, 29, pickerWidth, mouseX, mouseY, IntegrationSettingsStyle.SECONDARY);
+        }
+
+        @Override public void onClose() { minecraft.setScreenAndShow(CollectPlayerDetailsScreen.this); }
+        @Override public boolean isPauseScreen() { return false; }
+        @Override protected void repositionElements() { rebuildWidgets(); }
+        @Override public void removed() { request++; loading = false; }
+
+        private final class PhotoList extends CollectionList<PhotoRow> {
+            PhotoList(int height) { super(PhotoPicker.this.minecraft, pickerWidth, height, LIST_TOP, 23); }
+            @Override public int getRowWidth() { return Math.max(1, pickerWidth - 12); }
+        }
+
+        private final class PhotoRow extends ObjectSelectionList.Entry<PhotoRow> {
+            private final String filename;
+            private final Component label;
+
+            PhotoRow(String filename) { this.filename = filename; this.label = Component.literal(filename); }
+            @Override public Component getNarration() { return label; }
+
+            private void choose() { choosePhoto(filename); PhotoPicker.this.onClose(); }
+
+            @Override public boolean mouseClicked(MouseButtonEvent click, boolean doubleClick) {
+                if (click.button() != GLFW.GLFW_MOUSE_BUTTON_LEFT) return false;
+                choose();
+                return true;
+            }
+
+            @Override public boolean keyPressed(KeyEvent event) {
+                if (!event.isSelection()) return super.keyPressed(event);
+                choose();
+                return true;
+            }
+
+            @Override public void extractContent(GuiGraphicsExtractor graphics, int mouseX, int mouseY, boolean hovered, float delta) {
+                int x = getContentX(), y = getContentY();
+                boolean current = filename.equals(photo);
+                IntegrationSettingsStyle.roundedRect(graphics, x, y, getContentWidth(), getContentHeight(), 6,
+                        current ? IntegrationSettingsStyle.LIST_ROW_SELECTED
+                                : hovered ? IntegrationSettingsStyle.LIST_ROW_HOVER : IntegrationSettingsStyle.MODULE_CARD);
+                if (current) graphics.fill(x + 2, y + 4, x + 4, getContentBottom() - 4, IntegrationSettingsStyle.ACCENT);
+                if (hovered && graphics.containsPointInScissor(mouseX, mouseY)) {
+                    line(graphics, label, x + 8, y + 5, getContentWidth() - 16, mouseX, mouseY, IntegrationSettingsStyle.TITLE);
+                } else {
+                    graphics.text(font, CollectedDisplayText.fit(font, label, getContentWidth() - 16), x + 8, y + 5,
+                            IntegrationSettingsStyle.TITLE);
+                }
+            }
+        }
+    }
+}

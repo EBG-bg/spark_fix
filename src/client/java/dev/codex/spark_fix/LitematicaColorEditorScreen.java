@@ -35,7 +35,6 @@ final class LitematicaColorEditorScreen extends Screen {
     private int previewY;
     private int leftWidth;
     private boolean updating;
-    private long openedAt;
 
     LitematicaColorEditorScreen(Screen parent, Object option, String name) {
         super(Component.translatable("config.spark_fix.litematica_color_title", name));
@@ -46,7 +45,6 @@ final class LitematicaColorEditorScreen extends Screen {
     }
 
     @Override protected void init() {
-        if (openedAt == 0) openedAt = System.nanoTime();
         clearWidgets();
         inputs.clear();
         sliders.clear();
@@ -54,15 +52,19 @@ final class LitematicaColorEditorScreen extends Screen {
         panelWidth = Math.min(620, width - 24);
         panelLeft = (width - panelWidth) / 2;
         int bodyWidth = panelWidth - 24;
-        int bodyHeight = Math.max(112, height - 104);
+        boolean compact = height < 220;
+        int bodyHeight = Math.max(80, height - (compact ? 100 : 104));
         leftWidth = Math.clamp(bodyWidth * 2 / 5, 104, 220);
-        int squareSize = Math.max(40, Math.min(leftWidth - 22, bodyHeight - 70));
+        int squareSize = Math.max(compact ? 36 : 40,
+                Math.min(leftWidth - 22, bodyHeight - (compact ? 42 : 70)));
         int left = panelLeft + 12;
-        int top = 52;
+        int top = compact ? 42 : 52;
+        int buttonY = height - (compact ? 32 : 38);
         plane = addRenderableWidget(new ColorPlane(left, top, squareSize, false));
         addRenderableWidget(new ColorPlane(left + squareSize + 8, top, squareSize, true));
-        previewY = top + squareSize + 17;
-        hex = addRenderableWidget(new EditBox(font, left + 5, previewY + 30, leftWidth - 10, 16,
+        previewY = top + squareSize + (compact ? 14 : 17);
+        hex = addRenderableWidget(new EditBox(font, left + 5, previewY + (compact ? 25 : 30), leftWidth - 10,
+                compact ? 14 : 16,
                 Component.literal("HEX (#AARRGGBB)")));
         hex.setBordered(false);
         hex.setMaxLength(9);
@@ -72,15 +74,21 @@ final class LitematicaColorEditorScreen extends Screen {
             if (color.parseHex(value)) { invalid.remove(hex); sync(hex); }
             else { invalid.add(hex); hex.setTextColor(0xFFFF8F9A); done.active = false; }
         });
-        int rowHeight = Math.min(26, bodyHeight / 7);
+        int channelTop = compact ? 36 : 52;
+        int rowHeight = Math.min(26, Math.max(10, (buttonY - 8 - channelTop - 18) / 6));
         int column = left + leftWidth + 16;
         int rightWidth = panelLeft + panelWidth - 12 - column;
+        int inputWidth = Math.min(32, Math.max(20, rightWidth / 3));
+        int sliderWidth = Math.max(12, rightWidth - inputWidth - 28);
         for (var channel : LitematicaColorState.Channel.values()) {
-            int y = top + channel.ordinal() * rowHeight;
+            int y = channelTop + channel.ordinal() * rowHeight;
             ChannelSlider slider = addRenderableWidget(new ChannelSlider(channel, column + 14, y,
-                    Math.max(20, rightWidth - 62), Math.min(20, rowHeight - 2)));
+                    sliderWidth, Math.max(8, Math.min(20, rowHeight - 2))));
             sliders.put(channel, slider);
-            EditBox input = addRenderableWidget(new EditBox(font, panelLeft + panelWidth - 48, y + 4, 32, 14,
+            int inputHeight = Math.min(14, rowHeight);
+            int inputX = panelLeft + panelWidth - 12 - inputWidth;
+            EditBox input = addRenderableWidget(new EditBox(font, inputX,
+                    y + (rowHeight - inputHeight) / 2, inputWidth, inputHeight,
                     Component.literal(channel.name())));
             input.setBordered(false);
             input.setMaxLength(8);
@@ -99,14 +107,14 @@ final class LitematicaColorEditorScreen extends Screen {
             inputs.put(channel, input);
         }
         int buttonWidth = Math.min(100, (panelWidth - 40) / 3);
-        addRenderableWidget(new PaletteButton(left, height - 38, buttonWidth,
+        addRenderableWidget(new PaletteButton(left, buttonY, buttonWidth,
                 Component.translatable("config.spark_fix.litematica_color_reset"), () -> {
                     color.setArgb((int) LitematicaConfigDiscovery.number(option, "getDefaultIntegerValue"));
                     sync(null);
                 }));
-        addRenderableWidget(new PaletteButton(panelLeft + panelWidth - 18 - 2 * buttonWidth, height - 38, buttonWidth,
+        addRenderableWidget(new PaletteButton(panelLeft + panelWidth - 18 - 2 * buttonWidth, buttonY, buttonWidth,
                 Component.translatable("config.spark_fix.cancel"), this::onClose));
-        done = addRenderableWidget(new PaletteButton(panelLeft + panelWidth - 12 - buttonWidth, height - 38, buttonWidth,
+        done = addRenderableWidget(new PaletteButton(panelLeft + panelWidth - 12 - buttonWidth, buttonY, buttonWidth,
                 Component.translatable("config.spark_fix.done"), () -> {
                     if (!invalid.isEmpty()) return;
                     LitematicaConfigDiscovery.setNumber(option, color.argb(), true);
@@ -135,40 +143,36 @@ final class LitematicaColorEditorScreen extends Screen {
 
     @Override public void extractBackground(GuiGraphicsExtractor graphics, int x, int y, float tick) {
         super.extractBackground(graphics, x, y, tick);
-        float progress = Math.clamp((System.nanoTime() - openedAt) / 180_000_000f, 0, 1);
-        IntegrationSettingsStyle.roundedRect(graphics, panelLeft, 12, panelWidth, height - 24, 12,
-                (Math.round(100 * progress) << 24) | 0x87B1F9);
-        graphics.enableScissor(panelLeft + 8, 14, panelLeft + panelWidth - 8, 44);
-        graphics.centeredText(font, title, width / 2, 23, 0xFFFFFFFF);
-        graphics.disableScissor();
+        IntegrationSettingsStyle.sheet(graphics, panelLeft, 10, panelWidth, height - 20);
+        IntegrationSettingsStyle.title(graphics, font, title, panelLeft + 12, 22, panelWidth - 24);
         int left = panelLeft + 12;
         int swatchWidth = (leftWidth - 8) / 2;
         graphics.text(font, Component.translatable("config.spark_fix.litematica_color_before"), left, previewY - 12, 0xFFE4EEFF, false);
         graphics.text(font, Component.translatable("config.spark_fix.litematica_color_after"), left + swatchWidth + 8, previewY - 12, 0xFFE4EEFF, false);
         LitematicaColorButton.swatch(graphics, left, previewY, swatchWidth, 18, original);
         LitematicaColorButton.swatch(graphics, left + swatchWidth + 8, previewY, swatchWidth, 18, color.argb());
-        inputBackground(graphics, hex);
+        IntegrationSettingsStyle.underline(graphics, hex, hex.isMouseOver(x, y), invalid.contains(hex));
         for (var entry : inputs.entrySet()) {
             EditBox input = entry.getValue();
-            inputBackground(graphics, input);
+            IntegrationSettingsStyle.underline(graphics, input, input.isMouseOver(x, y), invalid.contains(input));
             graphics.text(font, Component.literal(entry.getKey().name()), sliders.get(entry.getKey()).getX() - 14,
                     input.getY(), 0xFFE4EEFF, false);
         }
     }
 
-    private void inputBackground(GuiGraphicsExtractor graphics, EditBox input) {
-        IntegrationSettingsStyle.roundedRect(graphics, input.getX() - 4, input.getY() - 4,
-                input.getWidth() + 8, input.getHeight() + 6, 6, input.isFocused() ? 0xCD345D84 : 0xB01C354F);
-    }
-
     private final class PaletteButton extends Button {
+        private final IntegrationSettingsStyle.HoverFade hoverFade = new IntegrationSettingsStyle.HoverFade();
+
         PaletteButton(int x, int y, int width, Component label, Runnable action) {
             super(x, y, width, 22, label, ignored -> action.run(), DEFAULT_NARRATION);
         }
         @Override protected void extractContents(GuiGraphicsExtractor graphics, int x, int y, float tick) {
+            float hover = hoverFade.sample(isHoveredOrFocused() && active);
             IntegrationSettingsStyle.roundedRect(graphics, getX(), getY(), getWidth(), getHeight(), 6,
-                    isHoveredOrFocused() && active ? 0xE03D6895 : 0xBC203D5D);
-            graphics.centeredText(font, getMessage(), getX() + getWidth() / 2, getY() + 7, active ? 0xFFFFFFFF : 0xFF91A0B5);
+                    IntegrationSettingsStyle.blend(IntegrationSettingsStyle.CONTROL_NORMAL,
+                            IntegrationSettingsStyle.CONTROL_HOVER, hover));
+            graphics.centeredText(font, getMessage(), getX() + getWidth() / 2, getY() + 7,
+                    active ? IntegrationSettingsStyle.TITLE : IntegrationSettingsStyle.DISABLED);
         }
     }
 
