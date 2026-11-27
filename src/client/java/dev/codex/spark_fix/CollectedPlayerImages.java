@@ -14,40 +14,120 @@ final class CollectedPlayerImages {
     static final int MAX_SKIN_PNG_BYTES = 2 * 1024 * 1024;
     private static final double CUBE_CENTER_X = HEAD_SIZE / 2.0;
     private static final double CUBE_CENTER_Y = HEAD_SIZE / 2.0;
-    private static final double INNER_SCALE = 0.90;
+    private static final double INNER_SCALE = 1.0;
     // Matches Minecraft's PlayerModel 2nd-layer hat expansion (9/8 = 1.125x the inner 8x8x8 head cube).
     private static final double HAT_SCALE = INNER_SCALE * 1.125;
+    // Exact 1:1:1 orthographic cube basis (yaw = 30 deg, pitch = 20 deg, edge = 50px):
+    // u = (L*cos30, L*sin30*sin20), w = (-L*sin30, L*cos30*sin20), v = (0, L*cos20).
+    private static final double BASE_UX = 43.30127;
+    private static final double BASE_UY = 8.55050;
+    private static final double BASE_WX = -25.00000;
+    private static final double BASE_WY = 14.80991;
+    private static final double BASE_VX = 0.0;
+    private static final double BASE_VY = 46.98463;
 
     private CollectedPlayerImages() { }
 
     static byte[] head(byte[] skinPng) throws IOException {
-        BufferedImage skin = readSkin(skinPng);
+        BufferedImage skin = prepareEtfSkin(readSkin(skinPng));
         BufferedImage head = new BufferedImage(HEAD_SIZE, HEAD_SIZE, BufferedImage.TYPE_INT_ARGB);
-        // Basis vectors for our orthographic cube (looking from front-right-above toward back-left-below):
-        // u: left->right across front face, w: back->front toward viewer, v: top->bottom downward.
+        boolean baseTransparent = hasBaseHeadTransparency(skin);
         // Pass 1: Back faces of the extruded 2nd-layer hat shell behind the head (hair/hood/ears silhouette).
         paintCubeFace(head, skin, 48, 0, 0.58, HAT_SCALE, false, false, false, false, true);  // hat bottom
         paintCubeFace(head, skin, 56, 8, 0.62, HAT_SCALE, false, true, false, false, false);  // hat back
         paintCubeFace(head, skin, 32, 8, 0.66, HAT_SCALE, false, false, true, false, false);  // hat viewer-left
 
-        // Pass 2: Inner 8x8x8 base head cube (opaque, top & side before front so shared edges stay seam-free).
-        paintCubeFace(head, skin, 8, 0, 1.09, INNER_SCALE, true, false, false, true, false);  // base top
-        paintCubeFace(head, skin, 16, 8, 0.72, INNER_SCALE, true, false, false, false, false);// base viewer-right
-        paintCubeFace(head, skin, 8, 8, 0.94, INNER_SCALE, true, true, false, false, false);  // base front
+        // Pass 2: When an ETF/transparent skin leaves cutouts on the base head, render inner back faces first
+        // so transparent eye/cheek/hair pixels show clean interior skin instead of solid black voids.
+        if (baseTransparent) {
+            paintCubeFace(head, skin, 16, 0, 0.58, INNER_SCALE, false, false, false, false, true);  // base bottom
+            paintCubeFace(head, skin, 24, 8, 0.62, INNER_SCALE, false, true, false, false, false);  // base back
+            paintCubeFace(head, skin, 0, 8, 0.66, INNER_SCALE, false, false, true, false, false);   // base viewer-left
+        }
 
-        // Pass 3: Front visible faces of the extruded 2nd-layer hat shell (alpha-blended over inner head).
+        // Pass 3: Front visible faces of the inner 8x8x8 base head cube.
+        // Preserve pixel alpha rather than turning transparent pixels (0x00000000) into solid black (0xFF000000).
+        paintCubeFace(head, skin, 8, 0, 1.09, INNER_SCALE, false, false, false, true, false);  // base top
+        paintCubeFace(head, skin, 16, 8, 0.72, INNER_SCALE, false, false, false, false, false);// base viewer-right
+        paintCubeFace(head, skin, 8, 8, 0.94, INNER_SCALE, false, true, false, false, false);  // base front
+
+        // Pass 4: Front visible faces of the extruded 2nd-layer hat shell (alpha-blended over inner head).
         paintCubeFace(head, skin, 40, 0, 1.09, HAT_SCALE, false, false, false, true, false);  // hat top
         paintCubeFace(head, skin, 48, 8, 0.72, HAT_SCALE, false, false, false, false, false); // hat viewer-right
         paintCubeFace(head, skin, 40, 8, 0.94, HAT_SCALE, false, true, false, false, false);  // hat front
         return png(head);
     }
 
+    /** Detects standard ETF player skin feature marker at (0..3, 16..19). */
+    static boolean hasEtfMarker(BufferedImage skin) {
+        if (skin == null || skin.getWidth() < 64 || skin.getHeight() < 64) return false;
+        int scale = skin.getWidth() / 64;
+        if (scale < 1 || skin.getHeight() < 64 * scale) return false;
+        int p10 = skin.getRGB(scale, 16 * scale);
+        int p01 = skin.getRGB(0, 17 * scale);
+        int p20 = skin.getRGB(2 * scale, 16 * scale);
+        int p31 = skin.getRGB(3 * scale, 17 * scale);
+        int p02 = skin.getRGB(0, 18 * scale);
+        int p13 = skin.getRGB(scale, 19 * scale);
+        int p32 = skin.getRGB(3 * scale, 18 * scale);
+        int p23 = skin.getRGB(2 * scale, 19 * scale);
+        boolean greenOk = p20 == 0xFF00FF00 && p31 == 0xFF00FF00;
+        boolean whiteOk = p32 == 0xFFFFFFFF && p23 == 0xFFFFFFFF;
+        boolean redBlueRgb = p10 == 0xFFFF0000 && p01 == 0xFFFF0000 && p02 == 0xFF0000FF && p13 == 0xFF0000FF;
+        boolean redBlueBgr = p10 == 0xFF0000FF && p01 == 0xFF0000FF && p02 == 0xFFFF0000 && p13 == 0xFFFF0000;
+        return greenOk && whiteOk && (redBlueRgb || redBlueBgr);
+    }
+
+    private static BufferedImage prepareEtfSkin(BufferedImage skin) {
+        if (!hasEtfMarker(skin)) return skin;
+        int scale = skin.getWidth() / 64;
+        // Check ETF villager nose choice at (53, 17); if a nose choice deletes overlay nose pixels, clear (43..44, 13..15).
+        int noseChoice = etfChoiceNumber(skin.getRGB(53 * scale, 17 * scale));
+        boolean removeNoseOverlay = noseChoice >= 1 && noseChoice <= 5;
+        if (!removeNoseOverlay) return skin;
+        BufferedImage copy = new BufferedImage(skin.getWidth(), skin.getHeight(), BufferedImage.TYPE_INT_ARGB);
+        copy.setRGB(0, 0, skin.getWidth(), skin.getHeight(),
+                skin.getRGB(0, 0, skin.getWidth(), skin.getHeight(), null, 0, skin.getWidth()), 0, skin.getWidth());
+        for (int y = 13 * scale; y < 16 * scale; y++) {
+            for (int x = 43 * scale; x < 45 * scale; x++) {
+                copy.setRGB(x, y, 0);
+            }
+        }
+        return copy;
+    }
+
+    private static int etfChoiceNumber(int argb) {
+        return switch (argb) {
+            case 0xFFFF00FF -> 1; // pink/magenta
+            case 0xFF00FFFF -> 2; // cyan
+            case 0xFFFF0000, 0xFF0000FF -> 3; // red / blue
+            case 0xFF00FF00 -> 4; // green
+            case 0xFF906030, 0xFF306090 -> 5; // brown
+            default -> 0;
+        };
+    }
+
+    private static boolean hasBaseHeadTransparency(BufferedImage skin) {
+        int scale = Math.max(1, skin.getWidth() / 64);
+        for (int y = 0; y < 8 * scale; y++) {
+            for (int x = 8 * scale; x < 16 * scale; x++) {
+                if ((skin.getRGB(x, y) >>> 24) < 255) return true;
+            }
+        }
+        for (int y = 8 * scale; y < 16 * scale; y++) {
+            for (int x = 8 * scale; x < 24 * scale; x++) {
+                if ((skin.getRGB(x, y) >>> 24) < 255) return true;
+            }
+        }
+        return false;
+    }
+
     private static void paintCubeFace(BufferedImage target, BufferedImage skin, int texX, int texY, double light,
                                       double cubeScale, boolean opaque, boolean frontOrBack, boolean viewerLeft,
                                       boolean top, boolean bottom) {
-        double ux = 54.0 * cubeScale, uy = 10.0 * cubeScale;
-        double wx = -18.0 * cubeScale, wy = 20.0 * cubeScale;
-        double vx = 0.0, vy = 52.0 * cubeScale;
+        double ux = BASE_UX * cubeScale, uy = BASE_UY * cubeScale;
+        double wx = BASE_WX * cubeScale, wy = BASE_WY * cubeScale;
+        double vx = BASE_VX * cubeScale, vy = BASE_VY * cubeScale;
         // Back-top-left corner of the centered cube.
         double originX = CUBE_CENTER_X - 0.5 * (ux + wx + vx);
         double originY = CUBE_CENTER_Y - 0.5 * (uy + wy + vy);
@@ -62,7 +142,7 @@ final class CollectedPlayerImages {
             ax = ux; ay = uy;
             bx = wx; by = wy;
         } else if (frontOrBack) {
-            if (texX == 56) {
+            if (texX == 56 || texX == 24) {
                 // Back face (u runs right->left when viewed from behind, matching Minecraft skin UV layout).
                 x0 = originX + ux; y0 = originY + uy;
                 ax = -ux; ay = -uy;

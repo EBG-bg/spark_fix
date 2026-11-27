@@ -14,6 +14,8 @@ import net.minecraft.util.Util;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Set;
@@ -32,6 +34,7 @@ final class CollectedPlayerTextures {
     private final LinkedHashMap<CollectedPlayerStore.Preview, Picture> pictures = new LinkedHashMap<>(16, 0.75f, true);
     private final LinkedHashMap<CollectedPlayerStore.Preview, Picture> layeredHeads = new LinkedHashMap<>(16, 0.75f, true);
     private final LinkedHashMap<CollectedPlayerStore.Preview, SkinPicture> skins = new LinkedHashMap<>(8, 0.75f, true);
+    private final LinkedHashMap<Path, SkinPicture> photos = new LinkedHashMap<>(4, 0.75f, true);
     private int loading;
 
     CollectedPlayerTextures(Minecraft client) {
@@ -81,7 +84,6 @@ final class CollectedPlayerTextures {
                         headSize, headSize, headSize, headSize);
                 return true;
             }
-            if (picture != null && !picture.failed) return false;
         }
         return drawPortrait(graphics, portrait.fallback(), x, y, size);
     }
@@ -134,11 +136,68 @@ final class CollectedPlayerTextures {
                 : CollectedPlayerImages.HEAD_SIZE;
     }
 
+    boolean drawPhoto(GuiGraphicsExtractor graphics, Path photoPath, int x, int y, int maxWidth, int maxHeight) {
+        if (photoPath == null || maxWidth <= 0 || maxHeight <= 0) return false;
+        SkinPicture picture = getPhoto(photoPath);
+        if (picture == null || picture.id == null || picture.width <= 0 || picture.height <= 0) return false;
+        float scale = Math.min(maxWidth / (float) picture.width, maxHeight / (float) picture.height);
+        int width = Math.max(1, Math.round(picture.width * scale));
+        int height = Math.max(1, Math.round(picture.height * scale));
+        int left = x + (maxWidth - width) / 2;
+        int top = y + (maxHeight - height) / 2;
+        graphics.blit(RenderPipelines.GUI_TEXTURED, picture.id, left, top, 0, 0, width, height,
+                picture.width, picture.height, picture.width, picture.height);
+        return true;
+    }
+
+    boolean photoFailed(Path photoPath) {
+        SkinPicture picture = photos.get(photoPath);
+        return picture != null && picture.failed;
+    }
+
+    private SkinPicture getPhoto(Path photoPath) {
+        if (photoPath == null) return null;
+        SkinPicture previous = photos.get(photoPath);
+        if (previous != null || loading >= 4) return previous;
+        if (photos.size() == 4) release(photos.pollFirstEntry().getValue());
+        var picture = new SkinPicture();
+        photos.put(photoPath, picture);
+        loading++;
+        CompletableFuture.supplyAsync(() -> {
+            try {
+                if (!Files.isRegularFile(photoPath, LinkOption.NOFOLLOW_LINKS)) throw new IOException("Screenshot missing");
+                long size = Files.size(photoPath);
+                if (size <= 0 || size > 16L * 1024L * 1024L) throw new IOException("Screenshot too large");
+                try (var input = Files.newInputStream(photoPath)) {
+                    return NativeImage.read(input);
+                }
+            } catch (IOException e) { throw new CompletionException(e); }
+        }, Util.nonCriticalIoPool().forName("spark_fix/collection_photo")).whenComplete((pixels, error) -> client.execute(() -> {
+            loading--;
+            if (photos.get(photoPath) != picture) {
+                if (pixels != null) pixels.close();
+                return;
+            }
+            if (error != null || pixels == null) {
+                if (pixels != null) pixels.close();
+                picture.failed = true;
+                SparkFixClient.LOGGER.debug("Could not load commemorative screenshot {}", photoPath, error);
+                return;
+            }
+            picture.width = pixels.getWidth();
+            picture.height = pixels.getHeight();
+            var id = Identifier.fromNamespaceAndPath("spark_fix", "collected/photo_" + nextTexture++);
+            client.getTextureManager().register(id, new DynamicTexture(id::toString, pixels));
+            picture.id = id;
+        }));
+        return picture;
+    }
+
     private Picture getLayeredHead(CollectedPlayerStore.Preview skin) {
         if (skin == null) return null;
         Picture previous = layeredHeads.get(skin);
         if (previous != null || loading >= 4) return previous;
-        if (layeredHeads.size() == 32) release(layeredHeads.pollFirstEntry().getValue());
+        if (layeredHeads.size() == 64) release(layeredHeads.pollFirstEntry().getValue());
         var picture = new Picture();
         layeredHeads.put(skin, picture);
         loading++;
@@ -241,9 +300,11 @@ final class CollectedPlayerTextures {
         for (Picture picture : pictures.values()) release(picture);
         for (Picture picture : layeredHeads.values()) release(picture);
         for (SkinPicture picture : skins.values()) release(picture);
+        for (SkinPicture picture : photos.values()) release(picture);
         pictures.clear();
         layeredHeads.clear();
         skins.clear();
+        photos.clear();
     }
 
     private void release(Picture picture) {

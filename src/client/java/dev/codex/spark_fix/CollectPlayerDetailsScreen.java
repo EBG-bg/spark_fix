@@ -47,6 +47,7 @@ final class CollectPlayerDetailsScreen extends Screen {
     private long lastRevision = Long.MIN_VALUE;
     private List<Portrait> portraits = List.of();
     private PortraitKind selectedPortrait;
+    private CollectedPlayerStore.View skinView;
     private CollectedPlayerStore.Player linkRecord;
     private CollectedPlayerStore.Player linkTarget;
     private boolean present;
@@ -135,6 +136,7 @@ final class CollectPlayerDetailsScreen extends Screen {
 
         var linked = present ? collector.headLinkedView(view.player()) : null;
         var skin = linked == null || linked.deleted() ? view : linked;
+        skinView = skin;
         var available = new ArrayList<Portrait>(6);
         if (skin.skin() != null) available.add(new Portrait(PortraitKind.RAW_SKIN, skin.skin(), 0));
         if (skin.head() != null) available.add(new Portrait(PortraitKind.LATEST, skin.head(), CollectedPlayerImages.HEAD_SIZE));
@@ -292,6 +294,8 @@ final class CollectPlayerDetailsScreen extends Screen {
                         Instant.ofEpochMilli(player.stamp().atMillis()).atZone(ZoneId.systemDefault())));
         line(graphics, date, identityX, 65, identityWidth, mouseX, mouseY, IntegrationSettingsStyle.SECONDARY);
         drawPortrait(graphics, mouseX, mouseY, delta);
+        drawPortraitGallery(graphics, identityX, identityWidth, mouseX, mouseY);
+        boolean showedShowcase = drawPhotoShowcase(graphics, mouseX, mouseY);
         Component detailLine = null;
         int detailColor = IntegrationSettingsStyle.SECONDARY;
         if (pending()) detailLine = text("stamp_saving");
@@ -301,7 +305,7 @@ final class CollectPlayerDetailsScreen extends Screen {
         } else if (photoMissing) {
             detailLine = text("detail_photo_missing");
             detailColor = IntegrationSettingsStyle.CONTROL_ERROR;
-        } else if (!noteField.visible) detailLine = text("detail_unstamped_hint");
+        } else if (!noteField.visible && !showedShowcase) detailLine = text("detail_unstamped_hint");
         if (!photo.isEmpty() && !photoMissing) {
             line(graphics, text("detail_photo_attached", photo), left, footer - 37, panelWidth, mouseX, mouseY,
                     IntegrationSettingsStyle.SECONDARY);
@@ -311,13 +315,134 @@ final class CollectPlayerDetailsScreen extends Screen {
         }
     }
 
+    private CollectedPlayerStore.Preview skinForKind(PortraitKind kind) {
+        if (kind == PortraitKind.LATEST) return skinView != null ? skinView.skin() : view.skin();
+        if (kind == PortraitKind.SKULL) return view.skullSkin();
+        return null;
+    }
+
+    private int galleryTileSize() {
+        int portraitBottom = 53 + portraitSize;
+        int stripY = 113;
+        return Math.min(34, Math.max(22, portraitBottom - stripY - 14));
+    }
+
+    private int galleryVisibleCount(int identityWidth, int tileSize) {
+        return Math.min(portraits.size(), Math.max(1, (identityWidth + 4) / (tileSize + 4)));
+    }
+
+    private boolean hasPortraitGallery() {
+        return !portraits.isEmpty() && (53 + portraitSize) - 100 >= 38;
+    }
+
+    private int showcaseTop() { return 53 + portraitSize + 8; }
+
+    private int showcaseBottom() {
+        return noteField != null && noteField.visible ? footer - 76 : footer - 18;
+    }
+
+    private boolean hasPhotoShowcase() { return showcaseBottom() - showcaseTop() >= 48; }
+
+    private Path safePhotoPath(String filename) {
+        if (!CollectedPlayerStore.screenshotName(filename)) return null;
+        try { return screenshots().resolve(filename); }
+        catch (java.nio.file.InvalidPathException e) { return null; }
+    }
+
+    private void drawPortraitGallery(GuiGraphicsExtractor graphics, int identityX, int identityWidth, int mouseX, int mouseY) {
+        if (!hasPortraitGallery()) return;
+        int portraitBottom = 53 + portraitSize;
+        int labelY = 100;
+        int stripY = 113;
+        int tileSize = galleryTileSize();
+        int count = galleryVisibleCount(identityWidth, tileSize);
+        line(graphics, text("detail_saved_gallery", portraits.size()), identityX, labelY, identityWidth,
+                mouseX, mouseY, IntegrationSettingsStyle.SECONDARY);
+        for (int i = 0; i < count; i++) {
+            var portrait = portraits.get(i);
+            int tx = identityX + i * (tileSize + 4);
+            boolean active = portrait.kind() == selectedPortrait;
+            boolean hovered = mouseX >= tx && mouseX < tx + tileSize && mouseY >= stripY && mouseY < stripY + tileSize;
+            if (active) {
+                IntegrationSettingsStyle.roundedRect(graphics, tx - 1, stripY - 1, tileSize + 2, tileSize + 2, 6,
+                        IntegrationSettingsStyle.ACCENT);
+            }
+            int fill = active ? IntegrationSettingsStyle.LIST_ROW_SELECTED
+                    : hovered ? IntegrationSettingsStyle.LIST_ROW_HOVER : IntegrationSettingsStyle.MODULE_CARD;
+            IntegrationSettingsStyle.roundedRect(graphics, tx, stripY, tileSize, tileSize, 5, fill);
+            int inner = Math.max(1, tileSize - 4);
+            if (portrait.kind() == PortraitKind.RAW_SKIN || portrait.kind() == PortraitKind.RAW_SKULL) {
+                textures.drawSkin(graphics, portrait.preview(), tx + 3, stripY + 3, Math.max(1, tileSize - 6), Math.max(1, tileSize - 6));
+            } else if (portrait.kind() == PortraitKind.LATEST || portrait.kind() == PortraitKind.SKULL) {
+                textures.drawLayeredHead(graphics, new CollectPlayers.ModulePortrait(skinForKind(portrait.kind()), portrait.preview()),
+                        tx + 2, stripY + 2, inner);
+            } else {
+                textures.drawPortrait(graphics, portrait.preview(), tx + 2, stripY + 2, inner);
+            }
+            if (hovered) {
+                graphics.setTooltipForNextFrame(font, text(portrait.kind().key), mouseX, mouseY);
+            }
+        }
+        int hintY = stripY + tileSize + 5;
+        if (modelPreview != null && hintY + font.lineHeight <= portraitBottom) {
+            line(graphics, text("detail_drag_rotate"), identityX, hintY, identityWidth,
+                    mouseX, mouseY, IntegrationSettingsStyle.MUTED);
+        }
+    }
+
+    private boolean drawPhotoShowcase(GuiGraphicsExtractor graphics, int mouseX, int mouseY) {
+        if (!hasPhotoShowcase()) return false;
+        int top = showcaseTop();
+        int height = showcaseBottom() - top;
+        boolean hasPhoto = CollectedPlayerStore.screenshotName(photo);
+        boolean canPick = photosButton != null && photosButton.visible && photosButton.active;
+        boolean clickable = hasPhoto || canPick;
+        boolean hovered = clickable && mouseX >= left && mouseX < left + panelWidth
+                && mouseY >= top && mouseY < top + height;
+        IntegrationSettingsStyle.roundedRect(graphics, left, top, panelWidth, height, 7,
+                hovered ? IntegrationSettingsStyle.LIST_ROW_HOVER : IntegrationSettingsStyle.MODULE_CARD);
+        Component heading = text("detail_photo_preview_title");
+        Component action = hasPhoto ? text("detail_photo_preview_open") : canPick ? text("detail_photo_choose") : null;
+        int actionWidth = action == null ? 0 : font.width(action);
+        graphics.text(font, CollectedDisplayText.fit(font, heading, Math.max(1, panelWidth - actionWidth - 20)),
+                left + 8, top + 5, IntegrationSettingsStyle.TITLE);
+        if (action != null && actionWidth <= panelWidth - 24) {
+            graphics.text(font, action, left + panelWidth - actionWidth - 8, top + 5, IntegrationSettingsStyle.ACCENT);
+        }
+        graphics.fill(left + 6, top + 17, left + panelWidth - 6, top + 18, IntegrationSettingsStyle.DIVIDER);
+        int cx = left + 6;
+        int cy = top + 21;
+        int cw = Math.max(1, panelWidth - 12);
+        int ch = Math.max(1, height - 26);
+        int textY = cy + Math.max(0, (ch - font.lineHeight) / 2);
+        if (hasPhoto) {
+            Path photoPath = safePhotoPath(photo);
+            if (photoPath == null || photoMissing || textures.photoFailed(photoPath)) {
+                graphics.centeredText(font, IntegrationSettingsStyle.fit(font, text("detail_photo_missing").getString(), cw),
+                        cx + cw / 2, textY, IntegrationSettingsStyle.CONTROL_ERROR);
+            } else if (!textures.drawPhoto(graphics, photoPath, cx, cy, cw, ch)) {
+                graphics.centeredText(font, IntegrationSettingsStyle.fit(font, text("detail_photo_preview_loading").getString(), cw),
+                        cx + cw / 2, textY, IntegrationSettingsStyle.SECONDARY);
+            }
+        } else if (noteField.visible) {
+            graphics.centeredText(font, IntegrationSettingsStyle.fit(font, text("detail_photo_preview_empty").getString(), cw),
+                    cx + cw / 2, textY, IntegrationSettingsStyle.MUTED);
+        } else {
+            graphics.centeredText(font, IntegrationSettingsStyle.fit(font, text("detail_unstamped_hint").getString(), cw),
+                    cx + cw / 2, textY, IntegrationSettingsStyle.MUTED);
+        }
+        return true;
+    }
+
     private void drawPortrait(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
         int x = left + (portraitColumn - portraitSize) / 2;
         int y = 51;
         for (var portrait : portraits) {
             if (portrait.kind() != selectedPortrait) continue;
             if (portrait.kind() == PortraitKind.RAW_SKIN || portrait.kind() == PortraitKind.RAW_SKULL) {
-                if (!textures.drawSkin(graphics, portrait.preview(), x, y, portraitSize, portraitSize)) {
+                int inset = portraitSize > 12 ? 3 : 0;
+                if (!textures.drawSkin(graphics, portrait.preview(), x + inset, y + inset,
+                        portraitSize - inset * 2, portraitSize - inset * 2)) {
                     String status = textures.skinFailed(portrait.preview())
                             ? "detail_skin_missing" : "detail_skin_loading";
                     graphics.centeredText(font, text(status), x + portraitSize / 2,
@@ -325,12 +450,17 @@ final class CollectPlayerDetailsScreen extends Screen {
                 }
                 return;
             }
-            var picture = textures.get(portrait.preview(), portrait.size());
             if ((portrait.kind() == PortraitKind.LATEST || portrait.kind() == PortraitKind.SKULL)
                     && modelPreview != null
                     && modelPreview.draw(graphics, x, y, portraitSize, mouseX, mouseY, delta)) {
                 return;
             }
+            if ((portrait.kind() == PortraitKind.LATEST || portrait.kind() == PortraitKind.SKULL)
+                    && textures.drawLayeredHead(graphics, new CollectPlayers.ModulePortrait(skinForKind(portrait.kind()), portrait.preview()),
+                            x + 2, y + 2, Math.max(1, portraitSize - 4))) {
+                return;
+            }
+            var picture = textures.get(portrait.preview(), portrait.size());
             if (picture != null && picture.id != null) {
                 int size = portrait.size();
                 graphics.blit(RenderPipelines.GUI_TEXTURED, picture.id, x, y, 0, 0, portraitSize, portraitSize,
@@ -396,11 +526,45 @@ final class CollectPlayerDetailsScreen extends Screen {
     }
 
     @Override public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
-        if (modelPreview != null && event.button() == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
-            int x = left + (portraitColumn - portraitSize) / 2;
-            if (event.x() >= x && event.x() < x + portraitSize && event.y() >= 51 && event.y() < 51 + portraitSize) {
-                rotatingPortrait = true;
-                return true;
+        if (event.button() == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
+            if (modelPreview != null) {
+                int x = left + (portraitColumn - portraitSize) / 2;
+                if (event.x() >= x && event.x() < x + portraitSize && event.y() >= 51 && event.y() < 51 + portraitSize) {
+                    rotatingPortrait = true;
+                    return true;
+                }
+            }
+            if (hasPortraitGallery()) {
+                int identityX = left + portraitColumn + 10;
+                int identityWidth = Math.max(1, panelWidth - portraitColumn - 10);
+                int stripY = 113;
+                int tileSize = galleryTileSize();
+                int count = galleryVisibleCount(identityWidth, tileSize);
+                if (event.y() >= stripY && event.y() < stripY + tileSize) {
+                    for (int i = 0; i < count; i++) {
+                        int tx = identityX + i * (tileSize + 4);
+                        if (event.x() >= tx && event.x() < tx + tileSize) {
+                            selectedPortrait = portraits.get(i).kind();
+                            updateControls();
+                            requestModelPreview();
+                            return true;
+                        }
+                    }
+                }
+            }
+            if (hasPhotoShowcase()) {
+                int top = showcaseTop();
+                int bottom = showcaseBottom();
+                if (event.x() >= left && event.x() < left + panelWidth && event.y() >= top && event.y() < bottom) {
+                    if (CollectedPlayerStore.screenshotName(photo)) {
+                        openPhoto();
+                        return true;
+                    }
+                    if (photosButton != null && photosButton.visible && photosButton.active) {
+                        minecraft.setScreenAndShow(new PhotoPicker());
+                        return true;
+                    }
+                }
             }
         }
         return super.mouseClicked(event, doubleClick);

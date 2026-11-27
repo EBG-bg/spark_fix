@@ -89,10 +89,13 @@ final class CollectedPlayerSkin {
             Identifier textureId = (Identifier) playerTexture.getClass()
                     .getMethod("getBaseHeadTextureIdentifierOrNullForVanilla").invoke(playerTexture);
             if (textureId == null) return null;
+            Identifier emissiveId = etfEmissiveIdentifier(playerTexture);
             if (client.getTextureManager().getTexture(textureId) instanceof DynamicTexture dynamic) {
                 var image = dynamic.getPixels();
                 if (image != null && CollectedPlayerImages.skinSize(image.getWidth(), image.getHeight())) {
-                    return CollectedPlayerImages.skinPng(image.getPixels(), image.getWidth(), image.getHeight());
+                    int[] merged = image.getPixels();
+                    compositeEtfEmissive(client, emissiveId, merged, image.getWidth(), image.getHeight());
+                    return CollectedPlayerImages.skinPng(merged, image.getWidth(), image.getHeight());
                 }
             }
             var resource = client.getResourceManager().getResource(textureId).orElse(null);
@@ -101,6 +104,51 @@ final class CollectedPlayerSkin {
         } catch (ReflectiveOperationException | IOException failure) {
             SparkFixClient.LOGGER.debug("Could not read the active ETF player skin texture for {}", playerId, failure);
             return null;
+        }
+    }
+
+    private static Identifier etfEmissiveIdentifier(Object playerTexture) {
+        try {
+            Object baseSkin = playerTexture.getClass().getField("etfTextureOfFinalBaseSkin").get(playerTexture);
+            if (baseSkin == null) return null;
+            for (String fieldName : new String[]{"eSuffixIdentifier", "emissiveIdentifier"}) {
+                try {
+                    var field = baseSkin.getClass().getDeclaredField(fieldName);
+                    field.setAccessible(true);
+                    if (field.get(baseSkin) instanceof Identifier id) return id;
+                } catch (NoSuchFieldException ignored) { }
+            }
+            for (String methodName : new String[]{"getEmissiveIdentifierOfCurrentState"}) {
+                try {
+                    if (baseSkin.getClass().getMethod(methodName).invoke(baseSkin) instanceof Identifier id) return id;
+                } catch (NoSuchMethodException ignored) { }
+            }
+        } catch (ReflectiveOperationException | RuntimeException ignored) { }
+        return null;
+    }
+
+    private static void compositeEtfEmissive(Minecraft client, Identifier emissiveId, int[] basePixels,
+                                             int width, int height) {
+        if (emissiveId == null) return;
+        if (!(client.getTextureManager().getTexture(emissiveId) instanceof DynamicTexture dynamic)) return;
+        var emissive = dynamic.getPixels();
+        if (emissive == null || emissive.getWidth() != width || emissive.getHeight() != height) return;
+        int[] ePixels = emissive.getPixels();
+        int len = Math.min(basePixels.length, ePixels.length);
+        for (int i = 0; i < len; i++) {
+            int ep = ePixels[i];
+            int ea = ep >>> 24;
+            if (ea == 0) continue;
+            if (ea == 255 || (basePixels[i] >>> 24) == 0) {
+                basePixels[i] = ep;
+            } else {
+                int bp = basePixels[i];
+                int r = ((bp >> 16 & 255) * (255 - ea) + (ep >> 16 & 255) * ea) / 255;
+                int g = ((bp >> 8 & 255) * (255 - ea) + (ep >> 8 & 255) * ea) / 255;
+                int b = ((bp & 255) * (255 - ea) + (ep & 255) * ea) / 255;
+                int a = Math.min(255, ea + (bp >>> 24) * (255 - ea) / 255);
+                basePixels[i] = a << 24 | r << 16 | g << 8 | b;
+            }
         }
     }
 
