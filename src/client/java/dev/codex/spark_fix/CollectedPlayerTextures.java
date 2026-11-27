@@ -30,6 +30,7 @@ final class CollectedPlayerTextures {
     private static boolean reloadListenerRegistered;
     private final Minecraft client;
     private final LinkedHashMap<CollectedPlayerStore.Preview, Picture> pictures = new LinkedHashMap<>(16, 0.75f, true);
+    private final LinkedHashMap<CollectedPlayerStore.Preview, Picture> layeredHeads = new LinkedHashMap<>(16, 0.75f, true);
     private final LinkedHashMap<CollectedPlayerStore.Preview, SkinPicture> skins = new LinkedHashMap<>(8, 0.75f, true);
     private int loading;
 
@@ -70,7 +71,33 @@ final class CollectedPlayerTextures {
         return true;
     }
 
+    boolean drawLayeredHead(GuiGraphicsExtractor graphics, CollectPlayers.ModulePortrait portrait, int x, int y, int size) {
+        if (portrait == null) return false;
+        if (portrait.skin() != null) {
+            var picture = getLayeredHead(portrait.skin());
+            if (picture != null && picture.id != null) {
+                int headSize = CollectedPlayerImages.HEAD_SIZE;
+                graphics.blit(RenderPipelines.GUI_TEXTURED, picture.id, x, y, 0, 0, size, size,
+                        headSize, headSize, headSize, headSize);
+                return true;
+            }
+            if (picture != null && !picture.failed) return false;
+        }
+        return drawPortrait(graphics, portrait.fallback(), x, y, size);
+    }
+
+    boolean layeredHeadReady(CollectPlayers.ModulePortrait portrait) {
+        if (portrait == null) return false;
+        if (portrait.skin() != null) {
+            var picture = getLayeredHead(portrait.skin());
+            if (picture != null && picture.id != null) return true;
+            if (picture == null || !picture.failed) return false;
+        }
+        return portraitReady(portrait.fallback());
+    }
+
     boolean portraitReady(CollectedPlayerStore.Preview portrait) {
+        if (portrait == null) return false;
         var picture = get(portrait, portraitSize(portrait));
         return picture != null && picture.id != null;
     }
@@ -86,7 +113,7 @@ final class CollectedPlayerTextures {
         int top = y + (maxHeight - height) / 2;
         for (int row = 0; row < height; row += 8) {
             for (int column = 0; column < width; column += 8) {
-                int color = ((row / 8 + column / 8) & 1) == 0 ? 0xFF303632 : 0xFF414944;
+                int color = ((row / 8 + column / 8) & 1) == 0 ? 0x554E6078 : 0x556A7F9B;
                 graphics.fill(left + column, top + row, Math.min(left + width, left + column + 8),
                         Math.min(top + height, top + row + 8), color);
             }
@@ -107,6 +134,41 @@ final class CollectedPlayerTextures {
                 : CollectedPlayerImages.HEAD_SIZE;
     }
 
+    private Picture getLayeredHead(CollectedPlayerStore.Preview skin) {
+        if (skin == null) return null;
+        Picture previous = layeredHeads.get(skin);
+        if (previous != null || loading >= 4) return previous;
+        if (layeredHeads.size() == 32) release(layeredHeads.pollFirstEntry().getValue());
+        var picture = new Picture();
+        layeredHeads.put(skin, picture);
+        loading++;
+        CompletableFuture.supplyAsync(() -> {
+            try (var input = Files.newInputStream(skin.path())) {
+                byte[] skinBytes = CollectedPlayerImages.checkedSkin(
+                        input.readNBytes(CollectedPlayerImages.MAX_SKIN_PNG_BYTES + 1));
+                return CollectedPlayerImages.head(skinBytes);
+            } catch (IOException e) { throw new CompletionException(e); }
+        }, Util.nonCriticalIoPool().forName("spark_fix/collection_layered_head")).whenComplete((bytes, error) -> client.execute(() -> {
+            loading--;
+            if (layeredHeads.get(skin) != picture) return;
+            if (error != null) {
+                picture.failed = true;
+                SparkFixClient.LOGGER.debug("Could not render 2-layer head icon from {}", skin.path(), error);
+                return;
+            }
+            try {
+                var pixels = NativeImage.read(bytes);
+                var id = Identifier.fromNamespaceAndPath("spark_fix", "collected/layered_head_" + nextTexture++);
+                client.getTextureManager().register(id, new DynamicTexture(id::toString, pixels));
+                picture.id = id;
+            } catch (IOException e) {
+                picture.failed = true;
+                SparkFixClient.LOGGER.debug("Could not decode 2-layer head icon {}", skin.path(), e);
+            }
+        }));
+        return picture;
+    }
+
     Picture get(CollectedPlayerStore.Preview image, int size) {
         if (image == null) return null;
         Picture previous = pictures.get(image);
@@ -123,6 +185,7 @@ final class CollectedPlayerTextures {
             loading--;
             if (pictures.get(image) != picture) return;
             if (error != null) {
+                picture.failed = true;
                 SparkFixClient.LOGGER.debug("Could not load collection preview {}", image.path(), error);
                 return;
             }
@@ -132,6 +195,7 @@ final class CollectedPlayerTextures {
                 client.getTextureManager().register(id, new DynamicTexture(id::toString, pixels));
                 picture.id = id;
             } catch (IOException e) {
+                picture.failed = true;
                 SparkFixClient.LOGGER.debug("Could not decode collection preview {}", image.path(), e);
             }
         }));
@@ -175,8 +239,10 @@ final class CollectedPlayerTextures {
 
     void clear() {
         for (Picture picture : pictures.values()) release(picture);
+        for (Picture picture : layeredHeads.values()) release(picture);
         for (SkinPicture picture : skins.values()) release(picture);
         pictures.clear();
+        layeredHeads.clear();
         skins.clear();
     }
 
@@ -190,6 +256,7 @@ final class CollectedPlayerTextures {
 
     static final class Picture {
         Identifier id;
+        boolean failed;
     }
 
     private static final class SkinPicture {

@@ -144,7 +144,7 @@ final class CollectPlayersServersScreen extends Screen {
 
     @Override public void extractBackground(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
         super.extractBackground(graphics, mouseX, mouseY, delta);
-        IntegrationSettingsStyle.sheet(graphics, left - 9, 4, panelWidth + 18, height - 8);
+        IntegrationSettingsStyle.collectionSheet(graphics, left - 9, 4, panelWidth + 18, height - 8);
         IntegrationSettingsStyle.title(graphics, font, title, left, 11, panelWidth);
         graphics.text(font, CollectedDisplayText.fit(font, text("server_switch_hint"), panelWidth),
                 left, 24, IntegrationSettingsStyle.SECONDARY);
