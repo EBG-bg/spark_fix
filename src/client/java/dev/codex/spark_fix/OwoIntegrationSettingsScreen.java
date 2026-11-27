@@ -453,8 +453,7 @@ final class OwoIntegrationSettingsScreen extends BaseOwoScreen<FlowLayout> {
         private CollectPlayersIcon() { sizing(Sizing.fixed(32), Sizing.fixed(32)); }
 
         @Override public void draw(OwoUIGraphics graphics, int mouseX, int mouseY, float partialTicks, float delta) {
-            PlayerFaceExtractor.extractRenderState(graphics, CollectPlayers.MODULE_ICON, x() + 2, y() + 2,
-                    28, true, false, 0xFFFFFFFF);
+            CollectPlayersIconButton.drawHead(graphics, x() + 2, y() + 2, 28);
         }
     }
 
@@ -551,7 +550,7 @@ final class OwoIntegrationSettingsScreen extends BaseOwoScreen<FlowLayout> {
             boolean hovered = focused || isInBoundingBox(mouseX, mouseY);
             var font = Minecraft.getInstance().font;
             if (expanded != null) {
-                IntegrationSettingsStyle.disclosure(graphics, x(), y(), width(), height(), expanded, hovered);
+                IntegrationSettingsStyle.disclosure(graphics, x(), y(), width(), height(), expanded, hoverFade.sample(hovered));
                 return;
             }
             if (selected == null) {

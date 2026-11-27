@@ -8,6 +8,7 @@ import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.network.chat.Component;
 
 final class CollectPlayersIconButton extends Button {
+    private static final float ROLL_DURATION_NANOS = 220_000_000f;
     private static CollectedPlayerTextures textures;
     private static CollectedPlayerStore.Preview shown;
     private static CollectedPlayerStore.Preview outgoing;
@@ -31,9 +32,10 @@ final class CollectPlayersIconButton extends Button {
             shown = preview;
             changedAt = now;
         }
-        float t = Math.clamp((now - changedAt) / 180_000_000f, 0f, 1f);
-        if (outgoing != null && t < 1) {
-            int offset = Math.round(size * t * t * (3 - 2 * t));
+        float raw = Math.clamp((now - changedAt) / ROLL_DURATION_NANOS, 0f, 1f);
+        float eased = IntegrationSettingsStyle.HoverFade.easeOutCubic(raw);
+        if (outgoing != null && raw < 1f) {
+            int offset = Math.round(size * eased);
             graphics.enableScissor(x, y, x + size, y + size);
             textures.drawPortrait(graphics, outgoing, x, y - offset, size);
             textures.drawPortrait(graphics, shown, x, y + size - offset, size);
@@ -46,7 +48,8 @@ final class CollectPlayersIconButton extends Button {
         }
     }
 
-    @Override protected void extractContents(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
+    @Override
+    protected void extractContents(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
         extractDefaultSprite(graphics);
         drawHead(graphics, getX() + 2, getY() + 2, 16);
     }

@@ -266,11 +266,16 @@ public final class RecipeCaptureStore {
 
     private static synchronized List<Display> dynamicDisplays(EntryStack<?> stack, boolean input, ViewSearchBuilder builder) {
         if (!BridgeConfig.get().captureUnlockedRecipes) return List.of();
+        if (stack == null && builder == null) return List.of();
         List<Display> result = new ArrayList<>();
         for (String key : historicalIndex.candidates(stack, input, builder)) {
-            RecipeDisplayEntry recipe = entries.get(key).contents();
+            ClientboundRecipeBookAddPacket.Entry cachedEntry = entries.get(key);
+            if (cachedEntry == null) continue;
+            RecipeDisplayEntry recipe = cachedEntry.contents();
             if (key.equals(currentIndexes.get(recipe.id().index()))) continue;
-            for (Display display : historicalDisplays.get(key)) {
+            List<Display> displays = historicalDisplays.get(key);
+            if (displays == null || displays.isEmpty()) continue;
+            for (Display display : displays) {
                 if (stack != null) {
                     var ingredients = input ? display.getInputEntries() : display.getOutputEntries();
                     if (ingredients.stream().flatMap(List::stream).anyMatch(candidate -> EntryStacks.equalsFuzzy(stack, candidate)))
@@ -364,10 +369,13 @@ public final class RecipeCaptureStore {
         List<String> candidates(EntryStack<?> stack, boolean input, ViewSearchBuilder builder) {
             Set<String> candidates = new HashSet<>();
             if (stack != null) (input ? inputs : outputs).collectCandidates(stack, candidates);
-            else for (CategoryIdentifier<?> category : builder.getCategories())
+            else if (builder != null) for (CategoryIdentifier<?> category : builder.getCategories())
                 candidates.addAll(categories.getOrDefault(category, Set.of()));
             // Preserve historical recipe/display ordering when multiple buckets contribute.
-            return candidates.stream().sorted(Comparator.comparingLong(key -> recipes.get(key).order())).toList();
+            return candidates.stream()
+                    .filter(recipes::containsKey)
+                    .sorted(Comparator.comparingLong(key -> recipes.get(key).order()))
+                    .toList();
         }
 
         void clear() {

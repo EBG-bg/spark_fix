@@ -687,7 +687,8 @@ final class CollectedPlayerStore {
             if (!Files.isRegularFile(file)) continue;
             Catalog catalog = read(file);
             if (!index.sameServer(server, catalog.server())) {
-                throw new IOException("Mismatched collected server identity: " + file);
+                SparkFixClient.LOGGER.info("Recognizing copied collected archive from {} inside linked folder {}",
+                        catalog.server().address(), folder);
             }
             files.add(new CatalogFile(catalog, Files.getLastModifiedTime(file).toMillis()));
         }

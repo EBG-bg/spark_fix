@@ -40,7 +40,13 @@ final class CollectedServerIndex {
         if (binding == null) return List.of(root.resolve(server.folderName()));
         var folders = new LinkedHashSet<String>();
         folders.add(binding.folder());
-        folders.addAll(binding.archiveFolders() == null ? List.of() : binding.archiveFolders());
+        if (binding.archiveFolders() != null) folders.addAll(binding.archiveFolders());
+        for (String alias : binding.aliases()) {
+            try {
+                String aliasFolder = serverForAddress(alias).folderName();
+                if (!aliasFolder.isBlank()) folders.add(aliasFolder);
+            } catch (IOException ignored) { }
+        }
         return folders.stream().map(root::resolve).toList();
     }
     Server identity(Server server) {
@@ -79,14 +85,19 @@ final class CollectedServerIndex {
         discovered.sort(Comparator.comparingInt((Discovered d) -> Path.of(d.folder()).getNameCount())
                 .thenComparing(Comparator.comparingLong(Discovered::modified).reversed()).thenComparing(Discovered::folder));
         for (Discovered copy : discovered) {
-            Binding source = bindingFor(entries.values(), copy.server().key());
-            Binding group = source;
+            // If a user copied another server's players.json into a folder that already
+            // belongs to a bound server (or one of its linked aliases / subfolders),
+            // attach that archive folder to the owning binding instead of conflicting.
+            Binding owner = bindingOwningFolder(entries.values(), copy.folder());
+            Binding group = owner != null ? owner : bindingFor(entries.values(), copy.server().key());
             if (group == null) {
                 group = new Binding(copy.server(), copy.folder(), List.of(), List.of());
             } else {
                 var aliases = new LinkedHashSet<>(group.aliases());
-                if (!group.server().key().equals(copy.server().key()) && !isAlias(group, copy.server().key()))
+                if (owner == null && !group.server().key().equals(copy.server().key())
+                        && !isAlias(group, copy.server().key())) {
                     aliases.add(copy.server().address());
+                }
                 var folders = new LinkedHashSet<>(group.archiveFolders());
                 String primary = group.folder();
                 if (!primary.equals(copy.folder())) {
@@ -123,14 +134,17 @@ final class CollectedServerIndex {
         for (Path players : files.values()) {
             try (var reader = Files.newBufferedReader(players)) {
                 Header header = JSON.fromJson(reader, Header.class);
-                if (header == null || header.server() == null) throw new IOException("Missing collection identity: " + players);
+                if (header == null || header.server() == null) {
+                    SparkFixClient.LOGGER.warn("Skipping collected archive without server identity: {}", players);
+                    continue;
+                }
                 Path directory = players.toAbsolutePath().normalize().getParent();
                 String relative = root.toAbsolutePath().normalize().relativize(directory)
                         .toString().replace('\\', '/');
                 discovered.add(new Discovered(header.server(), relative.isEmpty() ? "." : relative,
                         Files.getLastModifiedTime(players).toMillis()));
-            } catch (JsonParseException invalid) {
-                throw new IOException("Invalid collection header: " + players, invalid);
+            } catch (JsonParseException | IOException invalid) {
+                SparkFixClient.LOGGER.warn("Skipping unreadable collected archive header: {}", players, invalid);
             }
         }
         return discovered;
@@ -184,7 +198,12 @@ final class CollectedServerIndex {
         if (occupied == null) {
             var aliases = new ArrayList<>(binding.aliases());
             aliases.add(alias.address());
-            updated = new Binding(binding.server(), binding.folder(), List.copyOf(aliases), binding.archiveFolders());
+            var folders = new LinkedHashSet<>(binding.archiveFolders());
+            String aliasFolder = alias.folderName();
+            if (!aliasFolder.equals(binding.folder()) && !folderClaimedByOther(servers, binding, aliasFolder)) {
+                folders.add(aliasFolder);
+            }
+            updated = new Binding(binding.server(), binding.folder(), List.copyOf(aliases), List.copyOf(folders));
         } else {
             updated = mergeBindings(binding, occupied);
             servers.remove(occupied);
@@ -222,9 +241,13 @@ final class CollectedServerIndex {
         }
     }
 
-    private static String key(String address) throws IOException {
+    private static Server serverForAddress(String address) throws IOException {
         if (address == null || address.isBlank() || !ServerAddress.isValidAddress(address)) throw new IOException("Invalid collection address");
-        return CollectPlayers.server(new ServerData(address, address, ServerData.Type.OTHER)).key();
+        return CollectPlayers.server(new ServerData(address, address, ServerData.Type.OTHER));
+    }
+
+    private static String key(String address) throws IOException {
+        return serverForAddress(address).key();
     }
     private void publish(Table next, boolean write) throws IOException {
         Map<String, Binding> addresses = new HashMap<>();
@@ -265,6 +288,44 @@ final class CollectedServerIndex {
         var folders = new LinkedHashSet<String>();
         folders.add(binding.folder());
         folders.addAll(binding.archiveFolders());
+        return List.copyOf(folders);
+    }
+
+    private Binding bindingOwningFolder(Collection<Binding> bindings, String folder) {
+        String needle = folder.toLowerCase(Locale.ROOT);
+        Binding prefixMatch = null;
+        int longestPrefix = -1;
+        for (Binding binding : bindings) {
+            for (String candidate : ownedFolders(binding)) {
+                String lower = candidate.toLowerCase(Locale.ROOT);
+                if (needle.equals(lower)) return binding;
+                if (!lower.equals(".") && needle.startsWith(lower + "/") && lower.length() > longestPrefix) {
+                    longestPrefix = lower.length();
+                    prefixMatch = binding;
+                }
+            }
+        }
+        return prefixMatch;
+    }
+
+    private static boolean folderClaimedByOther(Collection<Binding> bindings, Binding self, String folder) {
+        String needle = folder.toLowerCase(Locale.ROOT);
+        for (Binding binding : bindings) {
+            if (binding == self) continue;
+            for (String existing : allFolders(binding)) {
+                if (existing.toLowerCase(Locale.ROOT).equals(needle)) return true;
+            }
+        }
+        return false;
+    }
+
+    private static List<String> ownedFolders(Binding binding) {
+        var folders = new LinkedHashSet<>(allFolders(binding));
+        for (String alias : binding.aliases()) {
+            try {
+                folders.add(serverForAddress(alias).folderName());
+            } catch (IOException ignored) { }
+        }
         return List.copyOf(folders);
     }
 

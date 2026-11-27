@@ -18,7 +18,7 @@ public final class PatchMonitorMixinPlugin implements IMixinConfigPlugin {
                     .map(m -> m.getMetadata().getVersion().getFriendlyString().equals("2.5.0")).orElse(false);
         if (mixinClassName.endsWith(".ClientRecipeFallbackMixin")
                 || mixinClassName.endsWith(".DisplayRegistryImplMixin"))
-            return hasVersion("roughlyenoughitems", "26.2.820");
+            return net.fabricmc.loader.api.FabricLoader.getInstance().isModLoaded("roughlyenoughitems");
         if (mixinClassName.endsWith(".ImmediatelyFastAnimatedAtlasMixin"))
             return hasVersion("iris", "1.11.2+mc26.2") && hasVersion("immediatelyfast", "1.16.5+26.2");
         if (mixinClassName.endsWith(".IrisGuiItemAtlasMixin") || mixinClassName.endsWith(".IrisGuiDepthQueryMixin"))

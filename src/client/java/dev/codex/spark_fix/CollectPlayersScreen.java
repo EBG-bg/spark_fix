@@ -100,6 +100,13 @@ final class CollectPlayersScreen extends Screen {
     CollectPlayersScreen(Screen parent) {
         super(text("title"));
         this.parent = parent;
+        this.stampFilter = parseFilter(SparkFixConfig.collectPlayersFilter());
+    }
+
+    private static StampFilter parseFilter(String name) {
+        if (name == null || name.isBlank()) return StampFilter.ALL;
+        try { return StampFilter.valueOf(name); }
+        catch (IllegalArgumentException ignored) { return StampFilter.ALL; }
     }
 
     @Override protected void init() {
@@ -126,6 +133,8 @@ final class CollectPlayersScreen extends Screen {
                 .displayOnlyValue().withTooltip(value -> Tooltip.create(text("filter_help")))
                 .create(trashLeft - filterWidth - 4, 77, filterWidth, 20, text("filter"), (button, value) -> {
                     stampFilter = value;
+                    SparkFixConfig.setCollectPlayersFilter(value.name());
+                    SettingsSaveFeedback.saveNow();
                     list.setScrollAmount(0);
                     rebuildRows();
                 }));
@@ -290,6 +299,8 @@ final class CollectPlayersScreen extends Screen {
             search.setValue("");
             recycleBin = false;
             stampFilter = StampFilter.ALL;
+            SparkFixConfig.setCollectPlayersFilter(stampFilter.name());
+            SettingsSaveFeedback.saveNow();
             stampFilterButton.setValue(stampFilter);
         }
         if (minecraft.gui.screen() != this) minecraft.setScreenAndShow(this);
@@ -414,6 +425,7 @@ final class CollectPlayersScreen extends Screen {
         private Component name = text("choose");
         private Component subtitle = text("add_first_server");
         private final Component switchLabel = text("server_switch_short");
+        private final IntegrationSettingsStyle.HoverFade hoverFade = new IntegrationSettingsStyle.HoverFade();
 
         ServerButton() { super(left, 25, panelWidth, 34, text("choose")); }
 
@@ -441,10 +453,14 @@ final class CollectPlayersScreen extends Screen {
 
         @Override protected void extractContents(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
             int x = getX(), y = getY();
-            boolean highlight = isHoveredOrFocused();
+            float hover = hoverFade.sample(isHoveredOrFocused());
             IntegrationSettingsStyle.roundedRect(graphics, x, y, getWidth(), getHeight(), 8,
-                    highlight ? IntegrationSettingsStyle.LIST_ROW_SELECTED : IntegrationSettingsStyle.LIST_ROW);
-            if (highlight) graphics.fill(x + 2, y + 8, x + 3, y + 26, IntegrationSettingsStyle.ACCENT);
+                    IntegrationSettingsStyle.blend(IntegrationSettingsStyle.LIST_ROW,
+                            IntegrationSettingsStyle.LIST_ROW_SELECTED, hover));
+            if (hover > 0.02f) {
+                graphics.fill(x + 2, y + 8, x + 3, y + 26,
+                        IntegrationSettingsStyle.withAlpha(IntegrationSettingsStyle.ACCENT, hover));
+            }
             textures.drawIcon(graphics, icon, x + 6, y + 5, 24);
             int controlWidth = font.width(switchLabel);
             int available = getWidth() - 44 - controlWidth;
@@ -465,6 +481,7 @@ final class CollectPlayersScreen extends Screen {
         private final Component name;
         private final Component tabName;
         private final boolean awaitingHeadReview;
+        private final IntegrationSettingsStyle.HoverFade hoverFade = new IntegrationSettingsStyle.HoverFade();
 
         Row(CollectedPlayerStore.View data) {
             this.data = data;
@@ -541,11 +558,12 @@ final class CollectPlayersScreen extends Screen {
             boolean underMouse = hovered && graphics.containsPointInScissor(mouseX, mouseY);
             boolean focused = CollectPlayersScreen.this.getFocused() == list && list.getFocused() == this;
             int rowColor = focused ? IntegrationSettingsStyle.LIST_ROW_SELECTED
-                    : underMouse ? IntegrationSettingsStyle.LIST_ROW_HOVER : IntegrationSettingsStyle.LIST_ROW;
+                    : IntegrationSettingsStyle.blend(IntegrationSettingsStyle.LIST_ROW,
+                            IntegrationSettingsStyle.LIST_ROW_HOVER, hoverFade.sample(underMouse));
             IntegrationSettingsStyle.roundedRect(graphics, x, y, getContentWidth(), getContentHeight(), 6, rowColor);
             if (focused) graphics.fill(x + 1, y + 7, x + 3, getContentBottom() - 7, IntegrationSettingsStyle.ACCENT);
             boolean portraitHovered = underMouse && overPortrait(mouseX, mouseY);
-            if (portraitHovered) IntegrationSettingsStyle.roundedRect(graphics, x, y, 30, 30, 5, 0x389BD5B5);
+            if (portraitHovered) IntegrationSettingsStyle.roundedRect(graphics, x, y, 30, 30, 5, IntegrationSettingsStyle.ACCENT_SOFT);
             String portrait = extractPortrait(graphics, x, y);
             int textX = x + 36;
             int available = Math.max(0, textRight() - textX - 8);
@@ -578,7 +596,7 @@ final class CollectPlayersScreen extends Screen {
                 boolean highlighted = checkHovered || focused;
                 var sprite = player().stamped() ? (highlighted ? CHECKED_FOCUSED : CHECKED)
                         : (highlighted ? UNCHECKED_FOCUSED : UNCHECKED);
-                int tint = pending ? 0xFFA3A7AD : player().stamped() ? 0xFFBDF3D5 : 0xFFFFFFFF;
+                int tint = pending ? 0xFFA3A7AD : player().stamped() ? 0xFFB8E2FF : 0xFFFFFFFF;
                 graphics.blitSprite(RenderPipelines.GUI_TEXTURED, sprite, checkX(), checkY(), CHECK_SIZE, CHECK_SIZE, tint);
                 if (!player().stamped() && !highlighted) graphics.outline(checkX(), checkY(), CHECK_SIZE, CHECK_SIZE,
                         IntegrationSettingsStyle.SECONDARY);
@@ -628,7 +646,7 @@ final class CollectPlayersScreen extends Screen {
                         collector.liveHat(player().uuid()), false, 0xFFFFFFFF);
                 return "has_tab";
             }
-            IntegrationSettingsStyle.roundedRect(graphics, x + 3, y + 3, 24, 24, 5, 0xFF3B443E);
+            IntegrationSettingsStyle.roundedRect(graphics, x + 3, y + 3, 24, 24, 5, 0xFF223044);
             String initial = player().name().isEmpty() ? "?" : player().name().substring(0, player().name().offsetByCodePoints(0, 1));
             graphics.centeredText(font, initial, x + 15, y + 11, IntegrationSettingsStyle.MUTED);
             return null;
@@ -646,7 +664,7 @@ final class CollectPlayersScreen extends Screen {
         private void ignoreIcon(GuiGraphicsExtractor graphics, boolean highlighted, boolean pending) {
             int x = ignoreX(), y = checkY();
             int color = pending ? 0xFF7C8996 : player().ignored() ? IntegrationSettingsStyle.ACCENT : 0xFFD9BF9B;
-            if (highlighted) IntegrationSettingsStyle.roundedRect(graphics, x, y, CHECK_SIZE, CHECK_SIZE, 5, 0x389BD5B5);
+            if (highlighted) IntegrationSettingsStyle.roundedRect(graphics, x, y, CHECK_SIZE, CHECK_SIZE, 5, IntegrationSettingsStyle.ACCENT_SOFT);
             graphics.outline(x + 3, y + 3, 11, 11, color);
             graphics.fill(x + 5, y + 8, x + 12, y + 9, color);
             if (player().ignored()) graphics.fill(x + 8, y + 5, x + 9, y + 12, color);
@@ -657,7 +675,7 @@ final class CollectPlayersScreen extends Screen {
             int color = pending ? IntegrationSettingsStyle.DISABLED : data.deleted()
                     ? IntegrationSettingsStyle.SUCCESS : highlighted ? IntegrationSettingsStyle.CONTROL_ERROR
                     : IntegrationSettingsStyle.SECONDARY;
-            if (highlighted) IntegrationSettingsStyle.roundedRect(graphics, x, y, CHECK_SIZE, CHECK_SIZE, 5, 0x389BD5B5);
+            if (highlighted) IntegrationSettingsStyle.roundedRect(graphics, x, y, CHECK_SIZE, CHECK_SIZE, 5, IntegrationSettingsStyle.ACCENT_SOFT);
             if (data.deleted()) {
                 // Return arrow, aligned with the player's checkbox when in the main list.
                 graphics.fill(x + 5, y + 6, x + 12, y + 7, color);

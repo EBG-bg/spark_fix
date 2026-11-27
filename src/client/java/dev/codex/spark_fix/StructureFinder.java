@@ -179,8 +179,12 @@ public final class StructureFinder {
         ClientChunkEvents.CHUNK_UNLOAD.register((level, chunk) -> {
             if (level == world) forgetChunk(chunk.getPos().pack());
         });
-        ClientPlayConnectionEvents.DISCONNECT.register((connection, client) -> changeWorld(null));
+        ClientPlayConnectionEvents.DISCONNECT.register((connection, client) -> {
+            if (paused) savePauseState(true);
+            changeWorld(null);
+        });
         ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
+            if (paused) savePauseState(true);
             changeWorld(null);
             if (workers != null) workers.shutdownNow();
             StructureFinderScanCache.shutdown();
@@ -270,8 +274,14 @@ public final class StructureFinder {
     }
 
     private static void restorePauseProgress() {
-        if (!paused || pausedProgress != null || persistedPauseIdentity == null
-                || !persistedPauseIdentity.equals(pauseProgressIdentity())) return;
+        if (!paused) return;
+        String currentIdentity = pauseProgressIdentity();
+        if (currentIdentity == null) return;
+        if (persistedPauseIdentity == null) {
+            persistedPauseIdentity = currentIdentity;
+            savePauseState(true);
+        }
+        if (pausedProgress != null || !persistedPauseIdentity.equals(currentIdentity)) return;
         int total = Math.max(persistedPauseTotal, persistedPauseCompleted);
         int completed = Math.min(persistedPauseCompleted, total);
         pausedProgress = progress(ScanStage.PAUSED, completed, total,
@@ -324,6 +334,12 @@ public final class StructureFinder {
         indexDirty = true;
         pendingIndex = null;
         resetPass();
+        if (paused) {
+            persistedPauseIdentity = pauseProgressIdentity();
+            persistedPauseCompleted = 0;
+            persistedPauseTotal = 0;
+            savePauseState(true);
+        }
     }
 
     private static Set<String> validTypes(Set<String> types) {

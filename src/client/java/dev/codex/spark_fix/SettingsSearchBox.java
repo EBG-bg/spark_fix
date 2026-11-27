@@ -5,17 +5,16 @@ import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.network.chat.Component;
 
-/** A native text field with the same underline and focus feedback as the settings editors. */
+/** Floating-label underlined text field with tight text-to-underline alignment and smooth focus motion. */
 class SettingsSearchBox extends EditBox {
-    private static final long LABEL_TRANSITION_NANOS = 140_000_000L;
-    private static final float FLOAT_OFFSET = 8;
+    private static final float FLOAT_SCALE = 0.75f;
+    private static final int TEXT_UNDERLINE_GAP = 2;
     private final Font font;
     private final Component label;
     private final Component hint;
-    private long labelChangedAt;
-    private float labelFrom;
-    private boolean labelTarget;
-    private boolean labelInitialized;
+    private final IntegrationSettingsStyle.HoverFade floatFade = new IntegrationSettingsStyle.HoverFade(150_000_000f);
+    private final IntegrationSettingsStyle.HoverFade focusFade = new IntegrationSettingsStyle.HoverFade(150_000_000f);
+    private boolean invalid;
 
     SettingsSearchBox(Font font, int x, int y, int width, int height, Component label) {
         this(font, x, y, width, height, label, label);
@@ -26,66 +25,66 @@ class SettingsSearchBox extends EditBox {
         this.font = font;
         this.label = label.copy();
         this.hint = hint.copy();
-        labelChangedAt = System.nanoTime();
         setBordered(false);
         setTextShadow(false);
         setHint(Component.empty());
     }
 
-    @Override public void extractWidgetRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float tick) {
-        float progress = labelProgress();
-        float maxOffset = Math.max(0, getHeight() - font.lineHeight - 1);
-        float textOffset = Math.min(FLOAT_OFFSET, maxOffset) * progress;
-        graphics.pose().pushMatrix();
-        graphics.pose().translate(0, textOffset);
-        super.extractWidgetRenderState(graphics, mouseX, mouseY, tick);
-        graphics.pose().popMatrix();
-        if (hint.getString().equals(label.getString())) {
-            drawLabel(graphics, label, -progress * 2, 1 - progress * 0.45f,
-                    IntegrationSettingsStyle.blend(IntegrationSettingsStyle.SECONDARY, IntegrationSettingsStyle.ACCENT, progress));
-        } else {
-            drawLabel(graphics, hint, 0, 1, withAlpha(IntegrationSettingsStyle.SECONDARY, 1 - progress));
-            drawLabel(graphics, label, -progress * 2, 1 - progress * 0.45f,
-                    withAlpha(IntegrationSettingsStyle.blend(IntegrationSettingsStyle.SECONDARY,
-                            IntegrationSettingsStyle.ACCENT, progress), progress));
-        }
-        IntegrationSettingsStyle.underline(graphics, this, isMouseOver(mouseX, mouseY), false,
-                Math.round(textOffset));
+    void setInvalid(boolean invalid) {
+        this.invalid = invalid;
     }
 
-    private void drawLabel(GuiGraphicsExtractor graphics, Component text, float yOffset, float scale, int color) {
-        String visible = IntegrationSettingsStyle.fit(font, text.getString(), getInnerWidth());
+    @Override
+    public void extractWidgetRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float tick) {
+        boolean floating = isFocused() || !getValue().isEmpty();
+        float progress = floatFade.sample(floating);
+        float focus = focusFade.sample(isFocused());
+
+        // Anchor the underline at the bottom of the control and keep typed text strictly 2px above it,
+        // so the text baseline and underline always sit tightly together with zero awkward gap.
+        int underlineY = getY() + getHeight() - 1;
+        int restTextY = Math.max(getY() + 1, underlineY - font.lineHeight - TEXT_UNDERLINE_GAP);
+        int textTranslateY = restTextY - getY();
+
+        graphics.pose().pushMatrix();
+        graphics.pose().translate(0, textTranslateY);
+        super.extractWidgetRenderState(graphics, mouseX, mouseY, tick);
+        graphics.pose().popMatrix();
+
+        // Float label cleanly into the reserved top band above the text without clipping outside bounds.
+        float floatTopY = Math.max(getY() - 2f, restTextY - font.lineHeight * FLOAT_SCALE - 1.5f);
+        float labelY = restTextY + (floatTopY - restTextY) * progress;
+        float labelScale = 1f - (1f - FLOAT_SCALE) * progress;
+        int labelColor = invalid
+                ? IntegrationSettingsStyle.CONTROL_ERROR
+                : IntegrationSettingsStyle.blend(IntegrationSettingsStyle.SECONDARY, IntegrationSettingsStyle.ACCENT, focus);
+
+        if (hint.getString().equals(label.getString())) {
+            drawLabel(graphics, label, labelY, labelScale, labelColor);
+        } else {
+            if (progress < 0.99f) {
+                drawLabel(graphics, hint, restTextY, 1f,
+                        IntegrationSettingsStyle.withAlpha(IntegrationSettingsStyle.SECONDARY, 1f - progress));
+            }
+            if (progress > 0.01f) {
+                drawLabel(graphics, label, labelY, labelScale,
+                        IntegrationSettingsStyle.withAlpha(labelColor, progress));
+            }
+        }
+
+        IntegrationSettingsStyle.underlineAt(graphics, this, getX(), underlineY, getInnerWidth(),
+                isMouseOver(mouseX, mouseY), invalid);
+    }
+
+    private void drawLabel(GuiGraphicsExtractor graphics, Component text, float y, float scale, int color) {
+        if ((color >>> 24) < 4) return;
+        int maxWidth = Math.max(1, Math.round(getInnerWidth() / Math.max(0.5f, scale)));
+        String visible = IntegrationSettingsStyle.fit(font, text.getString(), maxWidth);
         if (visible.isEmpty()) return;
         graphics.pose().pushMatrix();
-        graphics.pose().translate(getX(), getY() + yOffset);
+        graphics.pose().translate(getX(), y);
         graphics.pose().scale(scale, scale);
         graphics.text(font, visible, 0, 0, color, false);
         graphics.pose().popMatrix();
-    }
-
-    private static int withAlpha(int color, float amount) {
-        int alpha = Math.round(((color >>> 24) & 0xFF) * Math.clamp(amount, 0, 1));
-        return (color & 0x00FFFFFF) | alpha << 24;
-    }
-
-    private float labelProgress() {
-        long now = System.nanoTime();
-        boolean target = isFocused() || !getValue().isEmpty();
-        if (!labelInitialized) {
-            labelInitialized = true;
-            labelTarget = target;
-            labelFrom = target ? 1 : 0;
-            labelChangedAt = now;
-            return labelFrom;
-        }
-        float elapsed = Math.clamp((now - labelChangedAt) / (float) LABEL_TRANSITION_NANOS, 0, 1);
-        float eased = elapsed * elapsed * (3 - 2 * elapsed);
-        float value = labelFrom + ((labelTarget ? 1 : 0) - labelFrom) * eased;
-        if (target != labelTarget) {
-            labelFrom = value;
-            labelTarget = target;
-            labelChangedAt = now;
-        }
-        return value;
     }
 }

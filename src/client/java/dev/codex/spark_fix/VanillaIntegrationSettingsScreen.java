@@ -436,8 +436,7 @@ class VanillaIntegrationSettingsScreen extends Screen {
         }
         for (Card card : cards) {
             if (CollectPlayers.MODULE_ICON.equals(card.icon())) {
-                PlayerFaceExtractor.extractRenderState(graphics, card.icon(), left + 26, card.y() + 12,
-                        28, true, false, 0xFFFFFFFF);
+                CollectPlayersIconButton.drawHead(graphics, left + 26, card.y() + 12, 28);
             } else if (card.icon() != null) {
                 graphics.blit(RenderPipelines.GUI_TEXTURED, card.icon(), left + 24, card.y() + 10,
                         0.0F, 0.0F, 32, 32, 32, 32, 32, 32);
@@ -487,6 +486,7 @@ class VanillaIntegrationSettingsScreen extends Screen {
 
     private static final class DisclosureButton extends Button {
         private final boolean expanded;
+        private final IntegrationSettingsStyle.HoverFade hoverFade = new IntegrationSettingsStyle.HoverFade();
 
         private DisclosureButton(int x, int y, Component message, boolean expanded, Runnable fold) {
             super(x, y, 24, 24, message, ignored -> fold.run(), Button.DEFAULT_NARRATION);
@@ -497,7 +497,7 @@ class VanillaIntegrationSettingsScreen extends Screen {
         @Override
         protected void extractContents(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
             IntegrationSettingsStyle.disclosure(graphics, getX(), getY(), getWidth(), getHeight(),
-                    expanded, isHoveredOrFocused());
+                    expanded, hoverFade.sample(isHoveredOrFocused()));
         }
     }
 

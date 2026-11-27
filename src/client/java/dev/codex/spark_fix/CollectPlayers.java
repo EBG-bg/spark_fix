@@ -118,6 +118,11 @@ final class CollectPlayers {
     private int portraitIndex;
 
     static CollectedPlayerStore.Preview modulePortrait(long cycle) {
+        if (instance == null && SparkFixConfig.collectPlayersEnabled()) {
+            var collector = get();
+            var client = Minecraft.getInstance();
+            if (client != null) collector.selectSavedIfNeeded(client);
+        }
         if (instance == null || instance.portraits.isEmpty()) return null;
         int size = instance.portraits.size();
         if (size > 1 && cycle != instance.portraitCycle) {
@@ -847,8 +852,10 @@ final class CollectPlayers {
             if (failure != null) {
                 if (isTarget(server)) pendingContainers.addAll(containers);
                 storageFailure(server, "Could not save collected player names", failure);
+            } else if (isTarget(server)) {
+                viewsDirty = true;
+                if (containerPrompt != null && !containerHeads.isEmpty()) refreshViews(client);
             }
-            else if (isTarget(server)) viewsDirty = true;
         }));
     }
 
@@ -1026,16 +1033,32 @@ final class CollectPlayers {
         private final Button accept;
         private final Button dismiss;
         private final Set<Integer> capturedButtons = new HashSet<>();
+        private final IntegrationSettingsStyle.HoverFade visibleFade = new IntegrationSettingsStyle.HoverFade(160_000_000f);
         private Map<String, String> displayed = Map.of();
+        private int bannerX, bannerY, bannerWidth, bannerHeight;
 
         ContainerStampPrompt(AbstractContainerScreen<?> screen) {
             this.screen = screen;
-            accept = Button.builder(Component.empty(), ignored -> answer(true)).build();
-            dismiss = Button.builder(Component.translatable("gui.spark_fix.collect_players.container_skip"),
-                    ignored -> answer(false)).build();
+            accept = new SettingsButton(0, 0, 1, 20, Component.empty(), () -> answer(true));
+            dismiss = new SettingsButton(0, 0, 1, 20,
+                    Component.translatable("gui.spark_fix.collect_players.container_skip"), () -> answer(false));
             accept.visible = dismiss.visible = false;
             Screens.getWidgets(screen).add(accept);
             Screens.getWidgets(screen).add(dismiss);
+            // Draw a subtle translucent cool-glass banner behind the prompt controls with smooth entrance.
+            ScreenEvents.beforeExtract(screen).register((unused, graphics, mouseX, mouseY, tick) -> {
+                if (containerPrompt != this || !accept.visible) return;
+                float alpha = visibleFade.sample(true);
+                int slide = Math.round((1f - alpha) * -4f);
+                int bg = IntegrationSettingsStyle.withAlpha(IntegrationSettingsStyle.SHEET, alpha);
+                int border = IntegrationSettingsStyle.withAlpha(IntegrationSettingsStyle.SHEET_BORDER, alpha);
+                int accent = IntegrationSettingsStyle.withAlpha(IntegrationSettingsStyle.ACCENT, alpha);
+                IntegrationSettingsStyle.roundedRect(graphics, bannerX - 1, bannerY + slide - 1,
+                        bannerWidth + 2, bannerHeight + 2, 8, border);
+                IntegrationSettingsStyle.roundedRect(graphics, bannerX, bannerY + slide,
+                        bannerWidth, bannerHeight, 8, bg);
+                graphics.fill(bannerX + 8, bannerY + slide, bannerX + bannerWidth - 8, bannerY + slide + 1, accent);
+            });
             // Menu release handlers process slots even after a widget consumed the press.
             ScreenMouseEvents.allowMouseClick(screen).register((unused, event) -> {
                 Button button = accept.isMouseOver(event.x(), event.y()) ? accept
@@ -1053,8 +1076,10 @@ final class CollectPlayers {
         void show(Map<String, String> candidates) {
             if (displayed.equals(candidates)) return;
             displayed = Map.copyOf(candidates);
-            accept.visible = dismiss.visible = !candidates.isEmpty();
-            if (candidates.isEmpty()) {
+            boolean showing = !candidates.isEmpty();
+            accept.visible = dismiss.visible = showing;
+            visibleFade.sample(showing);
+            if (!showing) {
                 if (screen.getFocused() == accept || screen.getFocused() == dismiss) screen.setFocused(null);
                 return;
             }
@@ -1062,13 +1087,19 @@ final class CollectPlayers {
             accept.setMessage(Component.translatable("gui.spark_fix.collect_players.container_collect", count));
             accept.setTooltip(Tooltip.create(Component.translatable("gui.spark_fix.collect_players.container_stamp_message", count)));
             var font = Minecraft.getInstance().font;
-            int width = Math.max(2, screen.width - 8);
-            int gap = Math.min(4, width - 2);
-            int skipWidth = Math.min(font.width(dismiss.getMessage()) + 16, (width - gap) / 2);
-            int acceptWidth = Math.min(font.width(accept.getMessage()) + 16, width - gap - skipWidth);
-            int x = (screen.width - acceptWidth - gap - skipWidth) / 2;
-            accept.setRectangle(acceptWidth, 20, x, 2);
-            dismiss.setRectangle(skipWidth, 20, x + acceptWidth + gap, 2);
+            int maxWidth = Math.max(2, screen.width - 16);
+            int gap = Math.min(6, maxWidth - 2);
+            int skipWidth = Math.min(font.width(dismiss.getMessage()) + 16, (maxWidth - gap) / 2);
+            int acceptWidth = Math.min(font.width(accept.getMessage()) + 18, maxWidth - gap - skipWidth);
+            int totalButtonsWidth = acceptWidth + gap + skipWidth;
+            int x = (screen.width - totalButtonsWidth) / 2;
+            int y = 6;
+            bannerX = x - 6;
+            bannerY = y - 4;
+            bannerWidth = totalButtonsWidth + 12;
+            bannerHeight = 28;
+            accept.setRectangle(acceptWidth, 20, x, y);
+            dismiss.setRectangle(skipWidth, 20, x + acceptWidth + gap, y);
         }
 
         private void answer(boolean collect) {

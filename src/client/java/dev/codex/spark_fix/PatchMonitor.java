@@ -81,9 +81,11 @@ final class PatchMonitor {
                     bridge("REIMenuTooltipMixin", "reiRecipeBridge$deferMenuTooltip"),
                     bridge("REISubMenuEntryMixin", "reiRecipeBridge$keepSubmenuOnScreen"),
                     bridge("REIMenuRenderMixin", "reiRecipeBridge$renderDeferredSubmenus"))),
-            new Patch("rei_recipe_fallback", "roughlyenoughitems", "26.2.820", "rei", List.of(
-                    bridge("ClientRecipeFallbackMixin", "sparkFix$includeServerUnlockedRecipes"),
-                    bridge("DisplayRegistryImplMixin", "sparkFix$removeFallbackBeforeServerRecipes"))),
+            new Patch("rei_recipe_fallback", "roughlyenoughitems", "", "rei", List.of(
+                    bridge("ClientRecipeFallbackMixin", "sparkFix$includeServerUnlockedRecipes",
+                            "sparkFix$keepFallbackOnServerRecipeAdd"),
+                    bridge("DisplayRegistryImplMixin", "sparkFix$removeFallbackBeforeServerRecipes",
+                            "sparkFix$restoreUnlockedServerRecipes"))),
             new Patch("litematica_page", "litematica", "", "litematica", List.of(
                     hook("LitematicaMainMenuMixin", "sparkFix$addSettingsButton"),
                     hook("LitematicaEntryRenderMixin", "sparkFix$drawProjectionEntry")))

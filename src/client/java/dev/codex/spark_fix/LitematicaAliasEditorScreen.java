@@ -155,7 +155,7 @@ final class LitematicaAliasEditorScreen extends Screen {
             mainEntry = input(cursorX, cursorY + 6, Math.max(1, right - cursorX - 2),
                     pendingMainText, Component.translatable("config.spark_fix.litematica_name_new"),
                     previousInputs.get(MAIN_ENTRY));
-            mainEntry.setHint(Component.translatable("config.spark_fix.litematica_name_new").withColor(0xA9B9AD));
+            mainEntry.setHint(Component.translatable("config.spark_fix.litematica_name_new").withColor(0xB8C7DC));
             mainEntry.setResponder(value -> pendingMainText = value);
             inputTags.put(mainEntry, MAIN_ENTRY);
         }
@@ -187,7 +187,7 @@ final class LitematicaAliasEditorScreen extends Screen {
                 Component.translatable(main ? "config.spark_fix.litematica_alias_main"
                         : "config.spark_fix.litematica_alias_aliases"), previous);
         input.setTextColor(main ? IntegrationSettingsStyle.TITLE : IntegrationSettingsStyle.SECONDARY);
-        input.setHint(Component.translatable("config.spark_fix.litematica_tag_empty").withColor(0xA9B9AD));
+        input.setHint(Component.translatable("config.spark_fix.litematica_tag_empty").withColor(0xB8C7DC));
         input.setResponder(value -> {
             tag.text = value;
             layoutDirty = true;
