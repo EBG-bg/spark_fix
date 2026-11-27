@@ -3,7 +3,6 @@ package dev.codex.spark_fix;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.AbstractButton;
 import net.minecraft.client.gui.components.Button;
-import net.minecraft.client.gui.components.CycleButton;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.ObjectSelectionList;
 import net.minecraft.client.gui.components.PlayerFaceExtractor;
@@ -53,7 +52,7 @@ final class CollectPlayersScreen extends Screen {
     private Button refresh;
     private Button folder;
     private EditBox search;
-    private CycleButton<StampFilter> stampFilterButton;
+    private Button stampFilterButton;
     private Button recycleButton;
     private Button speed;
     private StampFilter stampFilter = StampFilter.ALL;
@@ -129,15 +128,9 @@ final class CollectPlayersScreen extends Screen {
         search.setValue(filter);
         search.setResponder(ignored -> rebuildRows());
         int trashLeft = left + panelWidth - trashWidth;
-        stampFilterButton = addRenderableWidget(CycleButton.builder(StampFilter::label, stampFilter).withValues(StampFilter.values())
-                .displayOnlyValue().withTooltip(value -> Tooltip.create(text("filter_help")))
-                .create(trashLeft - filterWidth - 4, 77, filterWidth, 20, text("filter"), (button, value) -> {
-                    stampFilter = value;
-                    SparkFixConfig.setCollectPlayersFilter(value.name());
-                    SettingsSaveFeedback.saveNow();
-                    list.setScrollAmount(0);
-                    rebuildRows();
-                }));
+        stampFilterButton = addRenderableWidget(new SettingsButton(trashLeft - filterWidth - 4, 77, filterWidth, 20,
+                stampFilter.label(), () -> cycleStampFilter(1)));
+        stampFilterButton.setTooltip(Tooltip.create(text("filter_help")));
         recycleButton = addRenderableWidget(new SettingsButton(trashLeft, 77, trashWidth, 20, text("recycle_open"), () -> {
             recycleBin = !recycleBin;
             list.setScrollAmount(0);
@@ -301,11 +294,32 @@ final class CollectPlayersScreen extends Screen {
             stampFilter = StampFilter.ALL;
             SparkFixConfig.setCollectPlayersFilter(stampFilter.name());
             SettingsSaveFeedback.saveNow();
-            stampFilterButton.setValue(stampFilter);
+            stampFilterButton.setMessage(stampFilter.label());
         }
         if (minecraft.gui.screen() != this) minecraft.setScreenAndShow(this);
         rebuildRows();
         updateStatus();
+    }
+
+    private void cycleStampFilter(int delta) {
+        StampFilter[] values = StampFilter.values();
+        stampFilter = values[Math.floorMod(stampFilter.ordinal() + delta, values.length)];
+        stampFilterButton.setMessage(stampFilter.label());
+        SparkFixConfig.setCollectPlayersFilter(stampFilter.name());
+        SettingsSaveFeedback.saveNow();
+        list.setScrollAmount(0);
+        rebuildRows();
+        updateStatus();
+    }
+
+    @Override public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
+        if (event.button() == GLFW.GLFW_MOUSE_BUTTON_RIGHT
+                && stampFilterButton != null && stampFilterButton.visible && stampFilterButton.active
+                && stampFilterButton.isMouseOver(event.x(), event.y())) {
+            cycleStampFilter(-1);
+            return true;
+        }
+        return super.mouseClicked(event, doubleClick);
     }
 
     private void refresh() {
@@ -471,7 +485,7 @@ final class CollectPlayersScreen extends Screen {
     }
 
     private final class PlayerList extends CollectionList<Row> {
-        PlayerList(int height) { super(CollectPlayersScreen.this.minecraft, panelWidth, height, listTop, 38); }
+        PlayerList(int height) { super(CollectPlayersScreen.this.minecraft, panelWidth, height, listTop, 44); }
 
     }
 
@@ -502,7 +516,7 @@ final class CollectPlayersScreen extends Screen {
         private int checkY() { return getContentYMiddle() - CHECK_SIZE / 2; }
 
         private boolean overPortrait(double x, double y) {
-            return x >= getContentX() && x < getContentX() + 30 && y >= getContentY() && y < getContentY() + 30;
+            return x >= getContentX() + 4 && x < getContentX() + 36 && y >= getContentY() + 4 && y < getContentY() + 36;
         }
 
         private boolean overAction(double x, double y, int left) {
@@ -563,15 +577,15 @@ final class CollectPlayersScreen extends Screen {
             IntegrationSettingsStyle.roundedRect(graphics, x, y, getContentWidth(), getContentHeight(), 6, rowColor);
             if (focused) graphics.fill(x + 1, y + 7, x + 3, getContentBottom() - 7, IntegrationSettingsStyle.ACCENT);
             boolean portraitHovered = underMouse && overPortrait(mouseX, mouseY);
-            if (portraitHovered) IntegrationSettingsStyle.roundedRect(graphics, x, y, 30, 30, 5, IntegrationSettingsStyle.ACCENT_SOFT);
+            if (portraitHovered) IntegrationSettingsStyle.roundedRect(graphics, x + 3, y + 3, 34, 34, 5, IntegrationSettingsStyle.ACCENT_SOFT);
             String portrait = extractPortrait(graphics, x, y);
-            int textX = x + 36;
+            int textX = x + 42;
             int available = Math.max(0, textRight() - textX - 8);
-            int nameY = y + (tabName == null ? 4 : 1);
+            int nameY = y + (tabName == null ? 7 : 4);
             var account = CollectedDisplayText.fit(font, name, available);
             var display = tabName == null ? null : CollectedDisplayText.fit(font, tabName, available);
             graphics.text(font, account, textX, nameY, IntegrationSettingsStyle.TITLE);
-            if (display != null) graphics.text(font, display, textX, y + 12, IntegrationSettingsStyle.SECONDARY);
+            if (display != null) graphics.text(font, display, textX, y + 15, IntegrationSettingsStyle.SECONDARY);
             boolean online = collector.isOnline(player().uuid());
             String source = player().ignored() ? "filter_ignored" : online ? "online" : switch (player().source()) {
                 case HEAD -> player().headLink() != null ? "head_linked"
@@ -586,7 +600,7 @@ final class CollectPlayersScreen extends Screen {
             else detail.append(text(source.equals("seen_head") ? "awaiting_tab" : "name_only"));
             if (data.deleted() && player().stamped()) detail.append("  \u00b7  ").append(text("filter_stamped"));
             graphics.text(font, IntegrationSettingsStyle.fit(font, detail.getString(), available), textX,
-                    y + (tabName == null ? 17 : 23), IntegrationSettingsStyle.MUTED);
+                    y + (tabName == null ? 21 : 27), IntegrationSettingsStyle.MUTED);
 
             boolean ignoreHovered = hasIgnoreAction() && underMouse && overAction(mouseX, mouseY, ignoreX());
             boolean checkHovered = !data.deleted() && underMouse && overAction(mouseX, mouseY, checkX());
@@ -612,8 +626,8 @@ final class CollectPlayersScreen extends Screen {
             recycleIcon(graphics, actionHovered || (data.deleted() && focused), pending);
             if (hasIgnoreAction()) ignoreIcon(graphics, ignoreHovered, pending);
             boolean nameHovered = mouseX >= textX && ((mouseY >= nameY && mouseY < nameY + font.lineHeight
-                    && mouseX < textX + font.width(account)) || (tabName != null && mouseY >= y + 12
-                    && mouseY < y + 12 + font.lineHeight && mouseX < textX + font.width(display)));
+                    && mouseX < textX + font.width(account)) || (tabName != null && mouseY >= y + 15
+                    && mouseY < y + 15 + font.lineHeight && mouseX < textX + font.width(display)));
             if (historyHovered) {
                 graphics.setTooltipForNextFrame(font, text("history_open"), mouseX, mouseY);
             } else if (actionHovered) {
@@ -634,21 +648,27 @@ final class CollectPlayersScreen extends Screen {
         }
 
         private String extractPortrait(GuiGraphicsExtractor graphics, int x, int y) {
-            int headSize = CollectedPlayerImages.HEAD_SIZE;
+            int px = x + 4, py = y + 4;
             int faceSize = CollectedPlayerImages.FACE_SIZE;
-            if (drawPreview(graphics, data.head(), x, y, 30, headSize)) return "has_head";
-            if (drawPreview(graphics, data.skullHead(), x, y, 30, headSize)) return "has_skull_head";
-            if (drawPreview(graphics, data.skullFace(), x + 3, y + 3, 24, faceSize)) return "has_skull_face";
-            if (drawPreview(graphics, data.tab(), x + 3, y + 3, 24, faceSize)) return "has_tab";
+            if ((data.skin() != null || data.head() != null)
+                    && textures.drawLayeredHead(graphics, new CollectPlayers.ModulePortrait(data.skin(), data.head()), px, py, 32)) {
+                return "has_head";
+            }
+            if ((data.skullSkin() != null || data.skullHead() != null)
+                    && textures.drawLayeredHead(graphics, new CollectPlayers.ModulePortrait(data.skullSkin(), data.skullHead()), px, py, 32)) {
+                return "has_skull_head";
+            }
+            if (drawPreview(graphics, data.skullFace(), x + 7, y + 7, 26, faceSize)) return "has_skull_face";
+            if (drawPreview(graphics, data.tab(), x + 7, y + 7, 26, faceSize)) return "has_tab";
             Identifier avatar = collector.liveAvatar(player().uuid());
             if (avatar != null) {
-                PlayerFaceExtractor.extractRenderState(graphics, avatar, x + 3, y + 3, 24,
+                PlayerFaceExtractor.extractRenderState(graphics, avatar, x + 7, y + 7, 26,
                         collector.liveHat(player().uuid()), false, 0xFFFFFFFF);
                 return "has_tab";
             }
-            IntegrationSettingsStyle.roundedRect(graphics, x + 3, y + 3, 24, 24, 5, 0x553B5270);
+            IntegrationSettingsStyle.roundedRect(graphics, x + 7, y + 7, 26, 26, 5, 0x553B5270);
             String initial = player().name().isEmpty() ? "?" : player().name().substring(0, player().name().offsetByCodePoints(0, 1));
-            graphics.centeredText(font, initial, x + 15, y + 11, IntegrationSettingsStyle.MUTED);
+            graphics.centeredText(font, initial, x + 20, y + 16, IntegrationSettingsStyle.MUTED);
             return null;
         }
 

@@ -5,6 +5,7 @@ import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.KeyEvent;
+import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.CommonComponents;
@@ -26,9 +27,14 @@ final class CollectSkinHistoryScreen extends Screen {
     private Button prev, viewButton, next;
     private int current;
     private int panelLeft, panelWidth, imageSize, imageTop, footerY;
-    private boolean loading, failed, rawView = true;
+    private static boolean prefer3dView;
+    private boolean loading, failed, rawView = true, rotatingPreview;
     private int request;
     private int modelRequest;
+
+    static boolean resolveRawView(boolean hasSkin, boolean prefer3d) {
+        return hasSkin && !prefer3d;
+    }
 
     CollectSkinHistoryScreen(Screen parent, String server, CollectedPlayerStore.Player player) {
         super(text("history_title", player.name().isEmpty() ? player.key() : player.name()));
@@ -66,21 +72,22 @@ final class CollectSkinHistoryScreen extends Screen {
             if (error != null) SparkFixClient.LOGGER.warn("Could not open collected skin history for {}", player.key(), error);
             entries = list == null ? List.of() : list;
             current = Math.min(current, Math.max(0, entries.size() - 1));
-            rawView = currentSkin() != null;
+            rawView = resolveRawView(currentSkin() != null, prefer3dView);
             update();
             loadModelPreview();
         }));
     }
     private void move(int delta) {
         current = Math.clamp(current + delta, 0, Math.max(0, entries.size() - 1));
-        rawView = currentSkin() != null;
+        rawView = resolveRawView(currentSkin() != null, prefer3dView);
         update();
         loadModelPreview();
     }
     private java.nio.file.Path currentSkin() { return entries.isEmpty() ? null : entries.get(current).skin(); }
     private void toggleView() {
         if (currentSkin() == null) return;
-        rawView = !rawView;
+        prefer3dView = !prefer3dView;
+        rawView = resolveRawView(true, prefer3dView);
         update();
         loadModelPreview();
     }
@@ -91,6 +98,30 @@ final class CollectSkinHistoryScreen extends Screen {
         viewButton.setMessage(text(rawView ? "history_view_3d" : "history_view_original"));
     }
     @Override public void tick() { if (modelPreview != null) modelPreview.tick(); }
+    @Override public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
+        if (!rawView && modelPreview != null && event.button() == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
+            int x = (width - imageSize) / 2, y = imageTop;
+            if (event.x() >= x && event.x() < x + imageSize && event.y() >= y && event.y() < y + imageSize) {
+                rotatingPreview = true;
+                return true;
+            }
+        }
+        return super.mouseClicked(event, doubleClick);
+    }
+    @Override public boolean mouseDragged(MouseButtonEvent event, double deltaX, double deltaY) {
+        if (rotatingPreview && modelPreview != null) {
+            modelPreview.rotate((int) Math.round(deltaX * 2));
+            return true;
+        }
+        return super.mouseDragged(event, deltaX, deltaY);
+    }
+    @Override public boolean mouseReleased(MouseButtonEvent event) {
+        if (rotatingPreview) {
+            rotatingPreview = false;
+            return true;
+        }
+        return super.mouseReleased(event);
+    }
     @Override public boolean keyPressed(KeyEvent event) {
         if (event.key() == GLFW.GLFW_KEY_LEFT && prev.active) { move(-1); return true; }
         if (event.key() == GLFW.GLFW_KEY_RIGHT && next.active) { move(1); return true; }
@@ -116,10 +147,13 @@ final class CollectSkinHistoryScreen extends Screen {
                         IntegrationSettingsStyle.SECONDARY);
             }
         } else if (modelPreview == null || e.skin() == null || !modelPreview.draw(g, x, y, imageSize, mx, my, delta)) {
-            var picture = textures.get(e.preview(), e.size());
-            if (picture != null && picture.id != null) {
-                g.blit(RenderPipelines.GUI_TEXTURED, picture.id, x, y, 0, 0, imageSize, imageSize,
-                        e.size(), e.size(), e.size(), e.size());
+            var skinPreview = e.skin() == null ? null : new CollectedPlayerStore.Preview(e.skin(), e.firstSeen());
+            if (!textures.drawLayeredHead(g, new CollectPlayers.ModulePortrait(skinPreview, e.preview()), x, y, imageSize)) {
+                var picture = textures.get(e.preview(), e.size());
+                if (picture != null && picture.id != null) {
+                    g.blit(RenderPipelines.GUI_TEXTURED, picture.id, x, y, 0, 0, imageSize, imageSize,
+                            e.size(), e.size(), e.size(), e.size());
+                }
             }
         }
         int labelY = y + imageSize + 8;
