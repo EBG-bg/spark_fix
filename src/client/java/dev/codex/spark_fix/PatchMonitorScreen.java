@@ -38,6 +38,7 @@ final class PatchMonitorScreen extends Screen {
     PatchMonitorScreen(Screen parent) {
         super(text("title"));
         this.parent = parent;
+        this.attentionOnly = SparkFixConfig.patchMonitorAttentionOnly();
     }
 
     @Override protected void init() {
@@ -62,6 +63,8 @@ final class PatchMonitorScreen extends Screen {
         var filter = Checkbox.builder(filterLabel, font).pos(right - filterWidth, searchY + 1).maxWidth(filterWidth)
                 .selected(attentionOnly).onValueChange((box, value) -> {
                     attentionOnly = value;
+                    SparkFixConfig.setPatchMonitorAttentionOnly(value);
+                    SettingsSaveFeedback.saveNow();
                     resetRows();
                 }).build();
         filter.setTooltip(Tooltip.create(text("filter_help")));

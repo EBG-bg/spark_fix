@@ -5,20 +5,21 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.renderer.entity.state.AvatarRenderState;
 import net.minecraft.client.renderer.texture.DynamicTexture;
+import net.minecraft.core.ClientAsset;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.entity.player.PlayerModelType;
 import net.minecraft.world.entity.player.PlayerSkin;
 import org.joml.Quaternionf;
 import org.joml.Vector3f;
 
-import java.lang.reflect.Method;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
-/** Renders archived player skins through the regular avatar renderer and its optional feature layers. */
+/** Renders archived player skins through the regular avatar renderer with 2nd-layer hat, ETF features, and FA+/EMF eye animations (ETF prioritized when both exist). */
 final class CollectedPlayerModelPreview {
     private static final Method EMF_LOCK = emfMethod("lockEntityToVanillaModel");
     private static final Method EMF_UNLOCK = emfMethod("unlockEntityToVanillaModel");
@@ -29,11 +30,12 @@ final class CollectedPlayerModelPreview {
     private final Identifier skinTexture;
     private final UUID previewUuid;
     private boolean emfLocked;
+    private boolean etfFeatureDetected;
     private boolean closed;
     private int rotation = 25;
 
     private CollectedPlayerModelPreview(Minecraft client, CollectedPlayerStore.Player player, byte[] skinPng,
-                                       PlayerModelType storedModel) throws java.io.IOException {
+                                        PlayerModelType storedModel) throws java.io.IOException {
         this.client = client;
         UUID uuid = player.uuid() == null ? UUID.nameUUIDFromBytes(player.key().getBytes(java.nio.charset.StandardCharsets.UTF_8)) : player.uuid();
         String name = player.name().isBlank() ? "CollectedPlayer" : player.name();
@@ -41,11 +43,11 @@ final class CollectedPlayerModelPreview {
         var sourceProfile = info == null ? new GameProfile(uuid, name) : info.getProfile();
         previewUuid = UUID.randomUUID();
         var profile = new GameProfile(previewUuid, sourceProfile.name());
-        profile.properties().putAll(sourceProfile.properties());
         PlayerModelType model = storedModel != null ? storedModel
                 : info == null ? PlayerModelType.WIDE : info.getSkin().model();
         skinTexture = Identifier.fromNamespaceAndPath("spark_fix", "collected/model_" + NEXT_TEXTURE.getAndIncrement());
-        entity = new PreviewPlayer(client, profile, installSkin(client, skinTexture, skinPng, model));
+        byte[] normalizedPng = CollectedPlayerImages.normalizedSkinPng(skinPng);
+        entity = new PreviewPlayer(client, profile, installSkin(client, skinTexture, normalizedPng, model));
         entity.setXRot(0);
         entity.setYRot(rotation);
         entity.setYBodyRot(rotation);
@@ -81,10 +83,13 @@ final class CollectedPlayerModelPreview {
         state.showRightSleeve = false;
         state.showCape = false;
         state.showExtraEars = false;
-        float mouseRotation = mouseX < 0 ? 0 : (float) Math.atan((x + size / 2.0f - mouseX) / 40.0) * 20;
-        state.yRot = 180 + rotation + mouseRotation;
-        state.bodyRot = 180 + rotation + mouseRotation;
-        state.xRot = -8;
+        state.ageInTicks = entity.tickCount + delta;
+        // Keep bodyRot stable while mouse steers head yaw (yRot) so FA+/EMF eye tracking responds naturally.
+        float headTurn = mouseX < 0 ? 0f
+                : Math.clamp((float) Math.atan((x + size / 2.0f - mouseX) / 48.0) * 24f, -28f, 28f);
+        state.bodyRot = 180 + rotation;
+        state.yRot = 180 + rotation + headTurn;
+        state.xRot = -6f;
         state.scale = 1;
         state.shadowRadius = 0;
         float targetY = -state.boundingBoxHeight * 0.7f;
@@ -127,9 +132,9 @@ final class CollectedPlayerModelPreview {
         try {
             var texture = new DynamicTexture(id::toString, image);
             client.getTextureManager().register(id, texture);
-            return PlayerSkin.insecure(new net.minecraft.core.ClientAsset.DownloadedTexture(id,
-                    "https://textures.minecraft.net/texture/" + Long.toUnsignedString(NEXT_TEXTURE.get())),
-                    null, null, model);
+            // Register as a local ResourceTexture backed by TextureManager instead of a synthetic HTTP URL,
+            // so ETF reads the registered DynamicTexture directly instead of failing an HTTP 404 fetch.
+            return PlayerSkin.insecure(new ClientAsset.ResourceTexture(id, id), null, null, model);
         } catch (RuntimeException failure) {
             image.close();
             throw failure;
@@ -137,7 +142,7 @@ final class CollectedPlayerModelPreview {
     }
 
     private static final class PreviewPlayer extends net.minecraft.client.player.RemotePlayer {
-        private PlayerSkin skin;
+        private final PlayerSkin skin;
 
         private PreviewPlayer(Minecraft client, GameProfile profile, PlayerSkin skin) {
             super(client.level, profile);
@@ -150,8 +155,10 @@ final class CollectedPlayerModelPreview {
 
     private static Method emfMethod(String name) {
         if (!net.fabricmc.loader.api.FabricLoader.getInstance().isModLoaded("entity_model_features")) return null;
-        try { return Class.forName("traben.entity_model_features.EMFAnimationApi").getMethod(name, Class.forName("traben.entity_model_features.utils.EMFEntity")); }
-        catch (ReflectiveOperationException failure) {
+        try {
+            return Class.forName("traben.entity_model_features.EMFAnimationApi")
+                    .getMethod(name, Class.forName("traben.entity_model_features.utils.EMFEntity"));
+        } catch (ReflectiveOperationException failure) {
             SparkFixClient.LOGGER.debug("EMF animation API method {} is unavailable", name, failure);
             return null;
         }
@@ -167,7 +174,10 @@ final class CollectedPlayerModelPreview {
     }
 
     private void updateEmfPriority() {
-        boolean useVanilla = etfFeaturesReady();
+        if (!etfFeatureDetected && etfFeaturesReady()) {
+            etfFeatureDetected = true;
+        }
+        boolean useVanilla = etfFeatureDetected;
         if (useVanilla == emfLocked) return;
         if (invokeEmf(useVanilla ? EMF_LOCK : EMF_UNLOCK, entity)) emfLocked = useVanilla;
     }
@@ -182,11 +192,18 @@ final class CollectedPlayerModelPreview {
             Object playerTexture = getPlayerTexture.invoke(manager, entity, entity.getSkin().body().texturePath());
             if (playerTexture == null) return false;
             Field hasFeatures = playerTexture.getClass().getField("hasFeatures");
-            return hasFeatures.getBoolean(playerTexture);
+            if (hasFeatures.getBoolean(playerTexture)) return true;
+            // Fallback check in case ETF reports custom base/emissive head texture via accessor.
+            try {
+                Object baseHead = playerTexture.getClass()
+                        .getMethod("getBaseHeadTextureIdentifierOrNullForVanilla").invoke(playerTexture);
+                return baseHead != null;
+            } catch (NoSuchMethodException ignored) {
+                return false;
+            }
         } catch (ReflectiveOperationException | LinkageError | RuntimeException failure) {
             SparkFixClient.LOGGER.debug("Could not inspect ETF player skin features for preview", failure);
             return false;
         }
     }
-
 }

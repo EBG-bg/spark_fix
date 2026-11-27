@@ -90,7 +90,7 @@ final class CollectPlayerDetailsScreen extends Screen {
         linkButton = addRenderableWidget(new SettingsButton(identityX + identityButtonWidth + 4, 76,
                 Math.max(1, identityWidth - identityButtonWidth - 4), 18, Component.empty(), this::toggleHeadLink));
 
-        noteField = addRenderableWidget(new SettingsSearchBox(font, left, footer - 55, panelWidth, 14,
+        noteField = addRenderableWidget(new SettingsSearchBox(font, left, footer - 60, panelWidth, 20,
                 text("detail_note"), text("detail_note_hint")));
         noteField.setMaxLength(CollectedPlayerStore.MAX_STAMP_NOTE);
         noteField.setValue(note);
@@ -292,7 +292,7 @@ final class CollectPlayerDetailsScreen extends Screen {
                         Instant.ofEpochMilli(player.stamp().atMillis()).atZone(ZoneId.systemDefault())));
         line(graphics, date, identityX, 65, identityWidth, mouseX, mouseY, IntegrationSettingsStyle.SECONDARY);
         drawPortrait(graphics, mouseX, delta);
-        Component detailLine;
+        Component detailLine = null;
         int detailColor = IntegrationSettingsStyle.SECONDARY;
         if (pending()) detailLine = text("stamp_saving");
         else if (collector.stampFailed(playerKey) || (linkRecord != null && collector.stampFailed(linkRecord.key()))) {
@@ -302,12 +302,13 @@ final class CollectPlayerDetailsScreen extends Screen {
             detailLine = text("detail_photo_missing");
             detailColor = IntegrationSettingsStyle.CONTROL_ERROR;
         } else if (!noteField.visible) detailLine = text("detail_unstamped_hint");
-        else detailLine = text("detail_note");
         if (!photo.isEmpty() && !photoMissing) {
             line(graphics, text("detail_photo_attached", photo), left, footer - 37, panelWidth, mouseX, mouseY,
                     IntegrationSettingsStyle.SECONDARY);
         }
-        line(graphics, detailLine, left, footer - 67, panelWidth, mouseX, mouseY, detailColor);
+        if (detailLine != null) {
+            line(graphics, detailLine, left, footer - 71, panelWidth, mouseX, mouseY, detailColor);
+        }
     }
 
     private void drawPortrait(GuiGraphicsExtractor graphics, int mouseX, float delta) {

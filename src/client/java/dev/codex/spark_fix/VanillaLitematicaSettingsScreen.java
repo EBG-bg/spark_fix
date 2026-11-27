@@ -169,6 +169,10 @@ class VanillaLitematicaSettingsScreen extends Screen {
                 layoutColumns.put(layout, new ArrayList<>(keys)));
         if (pendingDraft != null) pendingDraft.columns().forEach((layout, keys) ->
                 layoutColumns.put(layout, new ArrayList<>(keys)));
+        favoritesCategory = SparkFixConfig.litematicaFavoritesCategory();
+        allCategory = SparkFixConfig.litematicaAllCategory();
+        favoritesModifiedOnly = SparkFixConfig.litematicaFavoritesModifiedOnly();
+        allModifiedOnly = SparkFixConfig.litematicaAllModifiedOnly();
     }
 
     private Map<String, List<String>> aliasPrimaryNames() {
@@ -273,11 +277,18 @@ class VanillaLitematicaSettingsScreen extends Screen {
                         if (shown) hiddenModules.remove(module.id());
                         else hiddenModules.add(module.id());
                         if (!shown) {
-                            if (module.groupIds().stream().anyMatch(group -> favoritesCategory.startsWith(group + ":"))) favoritesCategory = "";
-                            if (module.groupIds().stream().anyMatch(group -> allCategory.startsWith(group + ":"))) allCategory = "";
+                            if (module.groupIds().stream().anyMatch(group -> favoritesCategory.startsWith(group + ":"))) {
+                                favoritesCategory = "";
+                                SparkFixConfig.setLitematicaFavoritesCategory("");
+                            }
+                            if (module.groupIds().stream().anyMatch(group -> allCategory.startsWith(group + ":"))) {
+                                allCategory = "";
+                                SparkFixConfig.setLitematicaAllCategory("");
+                            }
                         }
                         clearAddonMenu();
                         SparkFixConfig.setLitematicaHiddenModules(new ArrayList<>(hiddenModules));
+                        SettingsSaveFeedback.saveNow();
                         filteredColumns.clear();
                         rebuildLayout();
                     })));
@@ -356,8 +367,14 @@ class VanillaLitematicaSettingsScreen extends Screen {
     }
 
     private void selectCategory(boolean favorite, String id) {
-        if (favorite) favoritesCategory = id;
-        else allCategory = id;
+        if (favorite) {
+            favoritesCategory = id;
+            SparkFixConfig.setLitematicaFavoritesCategory(id);
+        } else {
+            allCategory = id;
+            SparkFixConfig.setLitematicaAllCategory(id);
+        }
+        SettingsSaveFeedback.saveNow();
         setFocused(favorite ? favoritesCategories : allCategories);
         filteredColumns.keySet().removeIf(key -> key.startsWith(favorite ? "favorites." : "settings."));
         clearAddonMenu();
@@ -623,12 +640,19 @@ class VanillaLitematicaSettingsScreen extends Screen {
         }
 
         boolean modified = favorites ? favoritesModifiedOnly : allModifiedOnly;
-        var modifiedButton = Button.builder(Component.literal(modified ? "\u2713 " : "").append(MODIFIED_LABEL), ignored -> {
-            if (favorites) favoritesModifiedOnly = !favoritesModifiedOnly;
-            else allModifiedOnly = !allModifiedOnly;
+        var modifiedButton = new SettingsButton(modifiedX, y + 2, modifiedButtonWidth, 20,
+                Component.literal(modified ? "\u2713 " : "").append(MODIFIED_LABEL), () -> {
+            if (favorites) {
+                favoritesModifiedOnly = !favoritesModifiedOnly;
+                SparkFixConfig.setLitematicaFavoritesModifiedOnly(favoritesModifiedOnly);
+            } else {
+                allModifiedOnly = !allModifiedOnly;
+                SparkFixConfig.setLitematicaAllModifiedOnly(allModifiedOnly);
+            }
+            SettingsSaveFeedback.saveNow();
             filteredColumns.keySet().removeIf(key -> key.startsWith(favorites ? "favorites." : "settings."));
             layoutDirty = true;
-        }).bounds(modifiedX, y + 2, modifiedButtonWidth, 20).build();
+        });
         modifiedButton.setTooltip(Tooltip.create(Component.translatable("config.spark_fix.litematica_only_modified_hint")));
         if (favorites) favoritesModifiedButton = modifiedButton;
         else allModifiedButton = modifiedButton;
@@ -1078,14 +1102,14 @@ class VanillaLitematicaSettingsScreen extends Screen {
                 width / 2, 17, 0xFFFFFFFF);
         graphics.enableScissor(panelLeft + 12, cardsViewportTop(), panelLeft + panelWidth - 12, contentBottom);
         graphics.fill(panelLeft + 18, othersHeaderY - 7,
-                panelLeft + panelWidth - 18, othersHeaderY - 6, 0x889BD5B5);
+                panelLeft + panelWidth - 18, othersHeaderY - 6, 0x8887B1F9);
         for (Card card : cards) {
             if (!isCardVisible(card)) continue;
             if (card.option.key().equals(draggingKey)) {
                 IntegrationSettingsStyle.roundedRect(graphics, card.x, card.y, card.width, card.height, 8, 0x16000000);
                 int handle = Math.min(38, card.width / 3);
                 IntegrationSettingsStyle.roundedRect(graphics, card.x + (card.width - handle) / 2,
-                        card.y + 3, handle, 3, 2, 0x80A8D7B6);
+                        card.y + 3, handle, 3, 2, 0x8087B1F9);
                 continue;
             }
             if (card.motion != null) continue;
@@ -1107,7 +1131,7 @@ class VanillaLitematicaSettingsScreen extends Screen {
                         IntegrationSettingsStyle.MUTED);
             }
             graphics.fill(x + 6, divider.y + divider.height - 3,
-                    x + panelWidth - 38, divider.y + divider.height - 2, 0x709BD5B5);
+                    x + panelWidth - 38, divider.y + divider.height - 2, 0x7087B1F9);
         }
         drawDropIndicator(graphics);
         graphics.disableScissor();
@@ -1208,7 +1232,7 @@ class VanillaLitematicaSettingsScreen extends Screen {
                 panelWidth - 24, sectionHeight, 6,
                 pinned ? IntegrationSettingsStyle.SETTINGS_PANEL : IntegrationSettingsStyle.MODULE_CARD);
         if (pinned) graphics.fill(panelLeft + 18, y + sectionHeight - 2,
-                panelLeft + panelWidth - 18, y + sectionHeight - 1, 0x889BD5B5);
+                panelLeft + panelWidth - 18, y + sectionHeight - 1, 0x8887B1F9);
         heading.extractRenderState(graphics, mouseX, mouseY, partialTick);
         search.extractRenderState(graphics, mouseX, mouseY, partialTick);
         var bar = heading == favoritesHeading ? favoritesCategories : allCategories;

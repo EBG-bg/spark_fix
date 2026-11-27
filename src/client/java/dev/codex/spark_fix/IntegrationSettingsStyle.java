@@ -1,47 +1,51 @@
 package dev.codex.spark_fix;
 
-import net.minecraft.client.gui.GuiGraphicsExtractor;
-import net.minecraft.client.gui.Font;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.Font;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.EditBox;
-import net.minecraft.network.chat.Component;
 import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 
 import java.util.Map;
 import java.util.WeakHashMap;
 
-/** Shared decoration without an optional UI dependency. */
+/** Shared decoration and real-time motion primitives matching the original 2.1.9 translucent cool-glass palette. */
 final class IntegrationSettingsStyle {
-    // Light backdrop veil for the shared translucent panel.
+    // Original 2.1.9 translucent CozyUI black glass + sky-blue (#87B1F9 / #6694DE) + teal (#47AD90) palette.
     static final int PANEL = 0x26000000;
-    static final int SETTINGS_PANEL = 0x823B403B;
-    static final int MODULE_CARD = 0x30434C45;
-    static final int MODULE_CARD_HOVER = 0x4D53645A;
-    static final int MUTED = 0xFFD9DED7;
-    static final int TITLE = 0xFFF2F2EB;
-    static final int ACCENT = 0xFF9BD5B5;
-    static final int SECONDARY = 0xFFBBC9BF;
-    static final int DIVIDER = 0x489BD5B5;
-    static final int SHEET = 0xDF222723;
-    static final int CONTROL_NORMAL = 0xB33E4841;
-    static final int CONTROL_HOVER = 0xD15A7061;
-    static final int CONTROL_DISABLED = 0x80444B46;
-    static final int CONTROL_BORDER = 0xFF80C5A0;
-    static final int CONTROL_TRACK = 0x703D4B42;
-    static final int CONTROL_TRACK_SELECTED = 0xC358A67B;
-    static final int CONTROL_THUMB = 0xFFF1F3EC;
-    static final int SCROLL_TRACK = 0x387D9585;
-    static final int SCROLL_THUMB = 0xB8A9DCC0;
-    static final int SUCCESS = 0xFF9BDDB7;
-    static final int DISABLED = 0xFF8D9890;
-    static final int CONTROL_ERROR = 0xFFFF9B9B;
+    static final int SETTINGS_PANEL = 0x40000000;
+    static final int MODULE_CARD = 0x14FFFFFF;
+    static final int MODULE_CARD_HOVER = 0x28FFFFFF;
+    static final int MUTED = 0xFFE0E5ED;
+    static final int TITLE = 0xFFFFFFFF;
+    static final int ACCENT = 0xFF87B1F9;
+    static final int ACCENT_HOVER = 0xFF6694DE;
+    static final int ACCENT_SOFT = 0x3387B1F9;
+    static final int SECONDARY = 0xFFB8C7DC;
+    static final int DIVIDER = 0x4487B1F9;
+    static final int SHEET = 0xCC111824;
+    static final int SHEET_BORDER = 0x4887B1F9;
+    static final int CONTROL_NORMAL = 0x70253244;
+    static final int CONTROL_HOVER = 0x99354B68;
+    static final int CONTROL_DISABLED = 0x52212936;
+    static final int CONTROL_BORDER = 0xFF87B1F9;
+    static final int CONTROL_BORDER_REST = 0x4087B1F9;
+    static final int CONTROL_TRACK = 0x70525D6C;
+    static final int CONTROL_TRACK_SELECTED = 0xB347AD90;
+    static final int CONTROL_THUMB = 0xFFF3F7FB;
+    static final int SCROLL_TRACK = 0x30FFFFFF;
+    static final int SCROLL_THUMB = 0xB8DCEBFF;
+    static final int SUCCESS = 0xFF6AD4AE;
+    static final int DISABLED = 0xFF8593A6;
+    static final int CONTROL_ERROR = 0xFFFF8F9A;
     static final int WARNING = 0xFFFFD782;
-    static final int LIST_ROW = 0x40323834;
-    static final int LIST_ROW_SELECTED = 0x72506B5A;
-    static final int LIST_ROW_HOVER = 0x80546459;
-    static final int PATCH_ROW = 0x82383F3A;
-    static final int PATCH_ROW_HOVER = 0xAA4D5A50;
+    static final int LIST_ROW = 0x30162030;
+    static final int LIST_ROW_SELECTED = 0x5C33527A;
+    static final int LIST_ROW_HOVER = 0x4C273A54;
+    static final int PATCH_ROW = 0x58141D2B;
+    static final int PATCH_ROW_HOVER = 0x8022334A;
     static final Identifier STRUCTURE_ICON = Identifier.withDefaultNamespace("textures/block/cracked_stone_bricks.png");
     private static final Identifier MODULE_OUTLINE = Identifier.fromNamespaceAndPath("spark_fix", "module_outline");
     private static final Identifier ROUNDED_6 = sprite("rounded_6");
@@ -61,6 +65,7 @@ final class IntegrationSettingsStyle {
     private IntegrationSettingsStyle() {}
 
     static void sheet(GuiGraphicsExtractor graphics, int left, int top, int width, int height) {
+        roundedRect(graphics, left - 1, top - 1, width + 2, height + 2, 12, SHEET_BORDER);
         roundedRect(graphics, left, top, width, height, 12, SHEET);
     }
 
@@ -79,33 +84,72 @@ final class IntegrationSettingsStyle {
     }
 
     static void underline(GuiGraphicsExtractor graphics, EditBox field, boolean hovered, boolean invalid) {
-        underline(graphics, field, hovered, invalid, 0);
+        underline(graphics, field, hovered, invalid, 2);
     }
 
     static void underline(GuiGraphicsExtractor graphics, EditBox field, boolean hovered, boolean invalid, int textOffset) {
-        // Native left-aligned, borderless EditBox text starts at its widget origin.
+        // Place the underline tightly below the actual text baseline (2px gap), never detached at the widget bottom.
         int x = field.getX();
-        int y = field.getY() + Minecraft.getInstance().font.lineHeight + textOffset;
         int width = field.getInnerWidth();
-        HoverFade fade = UNDERLINE_FADES.computeIfAbsent(field, ignored -> new HoverFade());
+        int baselineBottom = field.getY() + Minecraft.getInstance().font.lineHeight + textOffset;
+        int y = Math.min(field.getBottom() - 1, baselineBottom);
+        drawUnderlineBar(graphics, field, x, y, width, hovered, invalid);
+    }
+
+    static void underlineAt(GuiGraphicsExtractor graphics, EditBox field, int x, int y, int width,
+                            boolean hovered, boolean invalid) {
+        drawUnderlineBar(graphics, field, x, y, width, hovered, invalid);
+    }
+
+    private static void drawUnderlineBar(GuiGraphicsExtractor graphics, EditBox field, int x, int y, int width,
+                                         boolean hovered, boolean invalid) {
+        HoverFade fade = UNDERLINE_FADES.computeIfAbsent(field, ignored -> new HoverFade(field.isFocused()));
         float focus = fade.sample(field.isFocused());
-        graphics.fill(x, y, x + width, y + 1, invalid ? CONTROL_ERROR : hovered ? SECONDARY : DIVIDER);
-        int highlightWidth = Math.round(width * focus);
-        if (highlightWidth > 0) {
-            graphics.fill(x, y, x + highlightWidth, y + 1, invalid ? CONTROL_ERROR : ACCENT);
+        int baseColor = invalid ? CONTROL_ERROR : hovered ? SECONDARY : DIVIDER;
+        graphics.fill(x, y, x + width, y + 1, baseColor);
+        if (focus > 0.005f) {
+            int highlightWidth = Math.max(2, Math.round(width * focus));
+            int startX = x + (width - highlightWidth) / 2;
+            int activeColor = invalid ? CONTROL_ERROR : ACCENT;
+            graphics.fill(startX, y - 1, startX + highlightWidth, y + 1, activeColor);
         }
     }
 
-    /** Real-time transition, independent of frame rate and paused game ticks. */
+    /** Real-time cubic ease-out transition, independent of frame rate and paused game ticks. */
     static final class HoverFade {
+        private final float durationNanos;
         private long changedAt;
         private float start;
         private boolean target;
+        private boolean initialized;
+
+        HoverFade() {
+            this(150_000_000f);
+        }
+
+        HoverFade(float durationNanos) {
+            this.durationNanos = Math.max(1f, durationNanos);
+        }
+
+        HoverFade(boolean initial) {
+            this(150_000_000f);
+            this.target = initial;
+            this.start = initial ? 1f : 0f;
+            this.changedAt = System.nanoTime();
+            this.initialized = true;
+        }
 
         float sample(boolean hovered) {
             long now = System.nanoTime();
-            float elapsed = Math.clamp((now - changedAt) / 160_000_000f, 0f, 1f);
-            float eased = elapsed * elapsed * (3f - 2f * elapsed);
+            if (!initialized) {
+                initialized = true;
+                target = hovered;
+                start = hovered ? 1f : 0f;
+                changedAt = now;
+                return start;
+            }
+            float elapsed = Math.clamp((now - changedAt) / durationNanos, 0f, 1f);
+            float eased = easeOutCubic(elapsed);
             float value = start + ((target ? 1f : 0f) - start) * eased;
             if (hovered != target) {
                 start = value;
@@ -114,16 +158,62 @@ final class IntegrationSettingsStyle {
             }
             return value;
         }
+
+        static float easeOutCubic(float t) {
+            float clamped = Math.clamp(t, 0f, 1f);
+            float inv = 1f - clamped;
+            return 1f - inv * inv * inv;
+        }
+    }
+
+    /** Frame-rate independent exponential damper for smooth scrolling and sliding indicators. */
+    static final class SmoothValue {
+        private final float speed;
+        private float current;
+        private long lastNanos;
+        private boolean initialized;
+
+        SmoothValue(float speed) {
+            this.speed = speed;
+        }
+
+        float step(float target) {
+            long now = System.nanoTime();
+            if (!initialized) {
+                initialized = true;
+                current = target;
+                lastNanos = now;
+                return current;
+            }
+            float dt = Math.clamp((now - lastNanos) / 1_000_000_000f, 0f, 0.1f);
+            lastNanos = now;
+            float factor = 1f - (float) Math.exp(-speed * dt);
+            current += (target - current) * factor;
+            if (Math.abs(target - current) < 0.05f) current = target;
+            return current;
+        }
+
+        void snap(float value) {
+            current = value;
+            lastNanos = System.nanoTime();
+            initialized = true;
+        }
     }
 
     static int blend(int from, int to, float amount) {
+        float t = Math.clamp(amount, 0f, 1f);
         int color = 0;
         for (int shift = 0; shift <= 24; shift += 8) {
             int a = (from >>> shift) & 255;
             int b = (to >>> shift) & 255;
-            color |= Math.round(a + (b - a) * amount) << shift;
+            color |= Math.round(a + (b - a) * t) << shift;
         }
         return color;
+    }
+
+    static int withAlpha(int color, float amount) {
+        int alpha = Math.round(((color >>> 24) & 0xFF) * Math.clamp(amount, 0f, 1f));
+        return (color & 0x00FFFFFF) | (alpha << 24);
     }
 
     static int scrollThumbHeight(int top, int bottom, int maxScroll) {
@@ -148,19 +238,31 @@ final class IntegrationSettingsStyle {
     /** Packaged alpha masks avoid both per-frame geometry and font emoji substitution. */
     static void disclosure(GuiGraphicsExtractor graphics, int x, int y, int width, int height,
                            boolean expanded, boolean hovered) {
-        if (hovered) roundedRect(graphics, x, y, width, height, 6, 0x28D9F1E1);
+        disclosure(graphics, x, y, width, height, expanded, hovered ? 1f : 0f);
+    }
+
+    static void disclosure(GuiGraphicsExtractor graphics, int x, int y, int width, int height,
+                           boolean expanded, float hoverAmount) {
+        int hoverColor = blend(0x00FFFFFF, 0x28FFFFFF, hoverAmount);
+        if ((hoverColor >>> 24) != 0) roundedRect(graphics, x, y, width, height, 6, hoverColor);
+        int iconColor = blend(MUTED, ACCENT, hoverAmount * 0.55f);
         graphics.blitSprite(RenderPipelines.GUI_TEXTURED, expanded ? DISCLOSURE_DOWN : DISCLOSURE_RIGHT,
-                x + (width - 10) / 2, y + (height - 10) / 2, 10, 10, MUTED);
+                x + (width - 10) / 2, y + (height - 10) / 2, 10, 10, iconColor);
     }
 
     static void toggle(GuiGraphicsExtractor graphics, Font font, Component message,
                        int x, int y, int width, int height, boolean selected, boolean hovered) {
-        toggle(graphics, font, message, x, y, width, height, selected, hovered ? 1f : 0f);
+        toggle(graphics, font, message, x, y, width, height, selected ? 1f : 0f, hovered ? 1f : 0f);
     }
 
     static void toggle(GuiGraphicsExtractor graphics, Font font, Component message,
                        int x, int y, int width, int height, boolean selected, float hoverAmount) {
-        int hoverColor = blend(0x00FFFFFF, 0x28D9F1E1, hoverAmount);
+        toggle(graphics, font, message, x, y, width, height, selected ? 1f : 0f, hoverAmount);
+    }
+
+    static void toggle(GuiGraphicsExtractor graphics, Font font, Component message,
+                       int x, int y, int width, int height, float selectedAmount, float hoverAmount) {
+        int hoverColor = blend(0x00FFFFFF, 0x28FFFFFF, hoverAmount);
         if ((hoverColor >>> 24) != 0) roundedRect(graphics, x, y, width, height, 7, hoverColor);
         var lines = font.split(message, Math.max(1, width - 48));
         int textY = y + (height - lines.size() * font.lineHeight) / 2;
@@ -170,15 +272,15 @@ final class IntegrationSettingsStyle {
         }
         int trackX = x + width - 36;
         int trackY = y + (height - 18) / 2;
-        graphics.blitSprite(RenderPipelines.GUI_TEXTURED, TOGGLE_TRACK, trackX, trackY, 32, 18,
-                selected ? CONTROL_TRACK_SELECTED : CONTROL_TRACK);
-        graphics.blitSprite(RenderPipelines.GUI_TEXTURED, TOGGLE_THUMB,
-                trackX + (selected ? 17 : 3), trackY + 3, 12, 12, CONTROL_THUMB);
+        int trackColor = blend(CONTROL_TRACK, CONTROL_TRACK_SELECTED, selectedAmount);
+        graphics.blitSprite(RenderPipelines.GUI_TEXTURED, TOGGLE_TRACK, trackX, trackY, 32, 18, trackColor);
+        int thumbX = trackX + Math.round(3f + 14f * Math.clamp(selectedAmount, 0f, 1f));
+        graphics.blitSprite(RenderPipelines.GUI_TEXTURED, TOGGLE_THUMB, thumbX, trackY + 3, 12, 12, CONTROL_THUMB);
     }
 
     static void moduleToggleOutline(GuiGraphicsExtractor graphics, int x, int y, int width, int height,
                                     float hoverAmount) {
-        int color = blend(CONTROL_BORDER, 0xFF72B894, hoverAmount);
+        int color = blend(ACCENT, ACCENT_HOVER, hoverAmount);
         // Four physical texels per GUI pixel; nine-slicing keeps corners round at either button width.
         graphics.blitSprite(RenderPipelines.GUI_TEXTURED, MODULE_OUTLINE, x, y, width, height, color);
     }

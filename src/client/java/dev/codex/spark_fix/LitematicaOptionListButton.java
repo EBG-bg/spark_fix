@@ -11,6 +11,7 @@ import org.lwjgl.glfw.GLFW;
 /** Uses the option's own display name, cycle order and change callbacks. */
 final class LitematicaOptionListButton extends Button {
     private final Object option;
+    private final IntegrationSettingsStyle.HoverFade hoverFade = new IntegrationSettingsStyle.HoverFade();
     private Component hoverText;
 
     LitematicaOptionListButton(Object option, int width) {
@@ -57,13 +58,14 @@ final class LitematicaOptionListButton extends Button {
 
     @Override
     protected void extractContents(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
-        // Draw our own fill: the inherited contents hook otherwise leaves only a label,
-        // and transparent resource-pack button sprites cannot distinguish it from the card.
+        float hover = hoverFade.sample(active && isHoveredOrFocused());
         IntegrationSettingsStyle.roundedRect(graphics, getX(), getY(), getWidth(), getHeight(), 6,
-                active && isHoveredOrFocused() ? IntegrationSettingsStyle.CONTROL_BORDER : IntegrationSettingsStyle.MODULE_CARD_HOVER);
+                IntegrationSettingsStyle.blend(IntegrationSettingsStyle.CONTROL_BORDER_REST,
+                        IntegrationSettingsStyle.CONTROL_BORDER, hover));
         IntegrationSettingsStyle.roundedRect(graphics, getX() + 1, getY() + 1,
                 getWidth() - 2, getHeight() - 2, 5,
-                active && isHoveredOrFocused() ? IntegrationSettingsStyle.CONTROL_HOVER : IntegrationSettingsStyle.CONTROL_NORMAL);
+                IntegrationSettingsStyle.blend(IntegrationSettingsStyle.CONTROL_NORMAL,
+                        IntegrationSettingsStyle.CONTROL_HOVER, hover));
         extractDefaultLabel(graphics.textRenderer());
     }
 }

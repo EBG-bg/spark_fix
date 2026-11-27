@@ -2,22 +2,22 @@ package dev.codex.spark_fix;
 
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
-import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.PauseScreen;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.KeyEvent;
 import net.minecraft.network.chat.Component;
 import org.lwjgl.glfw.GLFW;
 
-/** A focused numeric editor opened by a brief right-click on the pause-menu icon. */
+/** A streamlined numeric editor opened by a brief right-click on the pause-menu icon. */
 public final class AdofoigoLaunchDelayScreen extends Screen {
+    private static final int[] QUICK_PRESETS = {0, 5, 15, 30};
     private final Screen parent;
     private int seconds = SparkFixConfig.adofaigoLaunchDelaySeconds();
     private int panelLeft;
     private int panelTop;
     private int panelWidth;
     private int panelHeight;
-    private EditBox input;
+    private SettingsSearchBox input;
     private Button done;
 
     public AdofoigoLaunchDelayScreen(Screen parent) {
@@ -28,24 +28,38 @@ public final class AdofoigoLaunchDelayScreen extends Screen {
     @Override
     protected void init() {
         String draft = input == null ? Integer.toString(seconds) : input.getValue();
-        panelWidth = Math.min(200, Math.max(1, width - 16));
-        panelHeight = Math.min(104, Math.max(86, height - 16));
+        panelWidth = Math.min(220, Math.max(1, width - 16));
+        panelHeight = Math.min(124, Math.max(106, height - 16));
         panelLeft = (width - panelWidth) / 2;
         panelTop = (height - panelHeight) / 2;
 
+        int innerWidth = Math.max(1, panelWidth - 32);
         int unitWidth = font.width(Component.translatable("config.spark_fix.adofaigo_delay_unit"));
-        int inputWidth = font.width(Integer.toString(SparkFixConfig.MAX_ADOFAIGO_LAUNCH_DELAY_SECONDS)) + 6;
-        int inputLeft = panelLeft + (panelWidth - inputWidth - 4 - unitWidth) / 2;
-        int inputTop = panelTop + panelHeight / 3;
-        input = addRenderableWidget(new EditBox(font, inputLeft, inputTop, inputWidth, font.lineHeight + 3,
+        int inputWidth = Math.max(48, Math.min(innerWidth - unitWidth - 8, 96));
+        int inputLeft = panelLeft + (panelWidth - inputWidth - 6 - unitWidth) / 2;
+        int inputTop = panelTop + 30;
+        input = addRenderableWidget(new SettingsSearchBox(font, inputLeft, inputTop, inputWidth, 21,
                 Component.translatable("config.spark_fix.adofaigo_delay_title")));
-        input.setBordered(false);
-        input.setTextShadow(false);
+        input.setMaxLength(4);
         input.setValue(draft);
 
-        int buttonTop = panelTop + panelHeight - 30;
+        int presetY = inputTop + 37;
+        int presetGap = 4;
+        int presetWidth = Math.max(1, (innerWidth - presetGap * (QUICK_PRESETS.length - 1)) / QUICK_PRESETS.length);
+        int presetLeft = panelLeft + (panelWidth - (presetWidth * QUICK_PRESETS.length
+                + presetGap * (QUICK_PRESETS.length - 1))) / 2;
+        for (int i = 0; i < QUICK_PRESETS.length; i++) {
+            int preset = QUICK_PRESETS[i];
+            addRenderableWidget(new SettingsButton(presetLeft + i * (presetWidth + presetGap), presetY,
+                    presetWidth, 16, Component.literal(preset + "s"), () -> {
+                        input.setValue(Integer.toString(preset));
+                        input.moveCursorToEnd(false);
+                    }));
+        }
+
+        int buttonTop = panelTop + panelHeight - 28;
         int buttonGap = Math.min(8, Math.max(1, panelWidth / 12));
-        int buttonWidth = Math.max(1, (panelWidth - 36 - buttonGap) / 2);
+        int buttonWidth = Math.max(1, (innerWidth - buttonGap) / 2);
         int buttonLeft = panelLeft + (panelWidth - buttonWidth * 2 - buttonGap) / 2;
         addRenderableWidget(new SettingsButton(buttonLeft, buttonTop, buttonWidth, 20,
                 Component.translatable("config.spark_fix.cancel"), this::onClose));
@@ -64,15 +78,17 @@ public final class AdofoigoLaunchDelayScreen extends Screen {
 
     private void updateValue(String text) {
         try {
-            int value = Integer.parseInt(text);
+            int value = Integer.parseInt(text.trim());
             if (value < 0 || value > SparkFixConfig.MAX_ADOFAIGO_LAUNCH_DELAY_SECONDS) {
                 throw new NumberFormatException();
             }
             seconds = value;
-            input.setTextColor(0xFFFFFFFF);
+            input.setTextColor(IntegrationSettingsStyle.TITLE);
+            input.setInvalid(false);
             done.active = true;
         } catch (NumberFormatException ignored) {
             input.setTextColor(IntegrationSettingsStyle.CONTROL_ERROR);
+            input.setInvalid(true);
             done.active = false;
         }
     }
@@ -115,13 +131,13 @@ public final class AdofoigoLaunchDelayScreen extends Screen {
         super.extractBackground(graphics, mouseX, mouseY, tick);
         IntegrationSettingsStyle.sheet(graphics, panelLeft, panelTop, panelWidth, panelHeight);
         IntegrationSettingsStyle.title(graphics, font, title, panelLeft + 16, panelTop + 12, panelWidth - 32);
-        IntegrationSettingsStyle.underline(graphics, input, input.isMouseOver(mouseX, mouseY), !done.active);
+        int unitY = input.getBottom() - font.lineHeight - 3;
         graphics.text(font, Component.translatable("config.spark_fix.adofaigo_delay_unit"),
-                input.getRight() + 4, input.getY(), IntegrationSettingsStyle.TITLE, false);
+                input.getRight() + 6, unitY, IntegrationSettingsStyle.SECONDARY, false);
         Component hint = done.active ? Component.translatable("config.spark_fix.adofaigo_delay_zero")
                 : Component.translatable("config.spark_fix.adofaigo_delay_range", SparkFixConfig.MAX_ADOFAIGO_LAUNCH_DELAY_SECONDS);
         graphics.centeredText(font, IntegrationSettingsStyle.fit(font, hint.getString(), panelWidth - 24),
-                width / 2, input.getBottom() + 3,
+                width / 2, input.getBottom() + 4,
                 done.active ? IntegrationSettingsStyle.SECONDARY : IntegrationSettingsStyle.CONTROL_ERROR);
     }
 }

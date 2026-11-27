@@ -61,6 +61,12 @@ public final class SparkFixConfig {
     private static final String LITEMATICA_COMPACTNESS_KEY = "litematica.ui.compactness";
     private static final String LITEMATICA_HIDDEN_MODULES_KEY = "litematica.ui.hidden_modules";
     private static final String LITEMATICA_FILTER_FAVORITES_KEY = "litematica.ui.filter_favorites";
+    private static final String LITEMATICA_FAVORITES_MODIFIED_ONLY_KEY = "litematica.ui.favorites_modified_only";
+    private static final String LITEMATICA_ALL_MODIFIED_ONLY_KEY = "litematica.ui.all_modified_only";
+    private static final String LITEMATICA_FAVORITES_CATEGORY_KEY = "litematica.ui.favorites_category";
+    private static final String LITEMATICA_ALL_CATEGORY_KEY = "litematica.ui.all_category";
+    private static final String COLLECT_PLAYERS_FILTER_KEY = "collect_players.ui.filter";
+    private static final String PATCH_MONITOR_ATTENTION_ONLY_KEY = "patch_monitor.ui.attention_only";
     private static final String LITEMATICA_ALIAS_PRESETS_APPLIED_KEY = "litematica.settings.alias_presets_applied";
     private static final String LITEMATICA_CUSTOM_ALIASES_SAVED_KEY = "litematica.settings.custom_aliases_saved";
     private static final String LITEMATICA_CATEGORY_ORDERED_KEY = "litematica.settings.category_ordered";
@@ -96,6 +102,12 @@ public final class SparkFixConfig {
     private static Map<String, List<String>> litematicaColumns;
     private static List<String> litematicaHiddenModules;
     private static boolean litematicaFilterFavorites;
+    private static boolean litematicaFavoritesModifiedOnly;
+    private static boolean litematicaAllModifiedOnly;
+    private static String litematicaFavoritesCategory = "";
+    private static String litematicaAllCategory = "";
+    private static String collectPlayersFilter = "ALL";
+    private static boolean patchMonitorAttentionOnly;
     private static List<String> litematicaAliasPresetsApplied;
     private static Map<String, List<String>> litematicaCustomAliasesSaved;
     private static List<String> litematicaCategoryOrdered;
@@ -184,6 +196,12 @@ public final class SparkFixConfig {
             litematicaColumns = readStringListMap(properties, LITEMATICA_COLUMNS_KEY);
             litematicaHiddenModules = readStringList(properties, LITEMATICA_HIDDEN_MODULES_KEY);
             litematicaFilterFavorites = Boolean.parseBoolean(properties.getProperty(LITEMATICA_FILTER_FAVORITES_KEY, "false"));
+            litematicaFavoritesModifiedOnly = Boolean.parseBoolean(properties.getProperty(LITEMATICA_FAVORITES_MODIFIED_ONLY_KEY, "false"));
+            litematicaAllModifiedOnly = Boolean.parseBoolean(properties.getProperty(LITEMATICA_ALL_MODIFIED_ONLY_KEY, "false"));
+            litematicaFavoritesCategory = properties.getProperty(LITEMATICA_FAVORITES_CATEGORY_KEY, "");
+            litematicaAllCategory = properties.getProperty(LITEMATICA_ALL_CATEGORY_KEY, "");
+            collectPlayersFilter = properties.getProperty(COLLECT_PLAYERS_FILTER_KEY, "ALL");
+            patchMonitorAttentionOnly = Boolean.parseBoolean(properties.getProperty(PATCH_MONITOR_ATTENTION_ONLY_KEY, "false"));
             litematicaAliasPresetsApplied = readStringList(properties, LITEMATICA_ALIAS_PRESETS_APPLIED_KEY);
             litematicaCustomAliasesSaved = readStringListMap(properties, LITEMATICA_CUSTOM_ALIASES_SAVED_KEY);
             litematicaCategoryOrdered = readStringList(properties, LITEMATICA_CATEGORY_ORDERED_KEY);
@@ -242,6 +260,12 @@ public final class SparkFixConfig {
         if (litematicaColumns != null) writeStringListMap(properties, LITEMATICA_COLUMNS_KEY, litematicaColumns);
         if (litematicaHiddenModules != null) writeStringList(properties, LITEMATICA_HIDDEN_MODULES_KEY, litematicaHiddenModules);
         properties.setProperty(LITEMATICA_FILTER_FAVORITES_KEY, Boolean.toString(litematicaFilterFavorites));
+        properties.setProperty(LITEMATICA_FAVORITES_MODIFIED_ONLY_KEY, Boolean.toString(litematicaFavoritesModifiedOnly));
+        properties.setProperty(LITEMATICA_ALL_MODIFIED_ONLY_KEY, Boolean.toString(litematicaAllModifiedOnly));
+        if (!litematicaFavoritesCategory.isEmpty()) properties.setProperty(LITEMATICA_FAVORITES_CATEGORY_KEY, litematicaFavoritesCategory);
+        if (!litematicaAllCategory.isEmpty()) properties.setProperty(LITEMATICA_ALL_CATEGORY_KEY, litematicaAllCategory);
+        if (!collectPlayersFilter.isEmpty()) properties.setProperty(COLLECT_PLAYERS_FILTER_KEY, collectPlayersFilter);
+        properties.setProperty(PATCH_MONITOR_ATTENTION_ONLY_KEY, Boolean.toString(patchMonitorAttentionOnly));
         if (litematicaAliasPresetsApplied != null) writeStringList(properties,
                 LITEMATICA_ALIAS_PRESETS_APPLIED_KEY, litematicaAliasPresetsApplied);
         if (litematicaCustomAliasesSaved != null) writeStringListMap(properties,
@@ -468,6 +492,24 @@ public final class SparkFixConfig {
         load();
         litematicaFilterFavorites = value;
     }
+
+    static synchronized boolean litematicaFavoritesModifiedOnly() { load(); return litematicaFavoritesModifiedOnly; }
+    static synchronized void setLitematicaFavoritesModifiedOnly(boolean value) { load(); litematicaFavoritesModifiedOnly = value; }
+
+    static synchronized boolean litematicaAllModifiedOnly() { load(); return litematicaAllModifiedOnly; }
+    static synchronized void setLitematicaAllModifiedOnly(boolean value) { load(); litematicaAllModifiedOnly = value; }
+
+    static synchronized String litematicaFavoritesCategory() { load(); return litematicaFavoritesCategory; }
+    static synchronized void setLitematicaFavoritesCategory(String value) { load(); litematicaFavoritesCategory = value == null ? "" : value; }
+
+    static synchronized String litematicaAllCategory() { load(); return litematicaAllCategory; }
+    static synchronized void setLitematicaAllCategory(String value) { load(); litematicaAllCategory = value == null ? "" : value; }
+
+    static synchronized String collectPlayersFilter() { load(); return collectPlayersFilter; }
+    static synchronized void setCollectPlayersFilter(String value) { load(); collectPlayersFilter = value == null || value.isBlank() ? "ALL" : value; }
+
+    static synchronized boolean patchMonitorAttentionOnly() { load(); return patchMonitorAttentionOnly; }
+    static synchronized void setPatchMonitorAttentionOnly(boolean value) { load(); patchMonitorAttentionOnly = value; }
 
     public static synchronized List<String> litematicaFavorites(List<String> discoveredKeys) {
         load();

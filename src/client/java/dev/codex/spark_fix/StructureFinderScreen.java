@@ -381,10 +381,10 @@ public final class StructureFinderScreen extends Screen {
             IntegrationSettingsStyle.roundedRect(graphics, bx, by, 16, 16, 3,
                     selected ? IntegrationSettingsStyle.ACCENT : IntegrationSettingsStyle.CONTROL_NORMAL);
             if (selected) {
-                graphics.fill(bx + 4, by + 7, bx + 6, by + 10, 0xFF34433A);
-                graphics.fill(bx + 6, by + 9, bx + 8, by + 12, 0xFF34433A);
-                graphics.fill(bx + 8, by + 7, bx + 10, by + 10, 0xFF34433A);
-                graphics.fill(bx + 10, by + 4, bx + 12, by + 8, 0xFF34433A);
+                graphics.fill(bx + 4, by + 7, bx + 6, by + 10, 0xFF0E1D30);
+                graphics.fill(bx + 6, by + 9, bx + 8, by + 12, 0xFF0E1D30);
+                graphics.fill(bx + 8, by + 7, bx + 10, by + 10, 0xFF0E1D30);
+                graphics.fill(bx + 10, by + 4, bx + 12, by + 8, 0xFF0E1D30);
             }
             int textColor = entry.detectable() ? 0xFFFFFFFF : 0xFF9AA3AD;
             graphics.text(font, font.plainSubstrByWidth(entry.name().getString(), Math.max(1, getWidth() - 38)),

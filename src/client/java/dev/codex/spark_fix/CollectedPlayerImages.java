@@ -93,6 +93,30 @@ final class CollectedPlayerImages {
         return png;
     }
 
+    static byte[] normalizedSkinPng(byte[] png) throws IOException {
+        BufferedImage skin = ImageIO.read(new ByteArrayInputStream(checkedSkin(png)));
+        if (skin == null) throw new IOException("Could not decode Minecraft skin PNG");
+        int width = skin.getWidth();
+        int height = skin.getHeight();
+        if (height == width) return png;
+        // Upgrade legacy W x (W/2) skins to W x W so PlayerModel 2nd-layer hat UVs align cleanly.
+        BufferedImage normalized = new BufferedImage(width, width, BufferedImage.TYPE_INT_ARGB);
+        int half = width / 2;
+        boolean opaqueHat = true;
+        for (int y = 0; y < half && opaqueHat; y++) {
+            for (int x = half; x < width; x++) {
+                if ((skin.getRGB(x, y) >>> 24) < 128) { opaqueHat = false; break; }
+            }
+        }
+        for (int y = 0; y < half; y++) {
+            for (int x = 0; x < width; x++) {
+                if (opaqueHat && x >= half) continue;
+                normalized.setRGB(x, y, skin.getRGB(x, y));
+            }
+        }
+        return png(normalized);
+    }
+
     private static BufferedImage readSkin(byte[] png) throws IOException {
         BufferedImage skin = ImageIO.read(new ByteArrayInputStream(checkedSkin(png)));
         if (skin == null) throw new IOException("Could not decode Minecraft skin PNG");

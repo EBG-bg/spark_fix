@@ -10,6 +10,8 @@ import java.util.List;
 
 /** Compact list summary; editing takes place in a separate draft screen. */
 final class LitematicaStringListButton extends Button {
+    private final IntegrationSettingsStyle.HoverFade hoverFade = new IntegrationSettingsStyle.HoverFade();
+
     LitematicaStringListButton(Font font, Object option, int width, Runnable openEditor) {
         super(0, 0, width, 20, summary(font, option, width), ignored -> openEditor.run(), DEFAULT_NARRATION);
         setTooltip(Tooltip.create(Component.translatable("config.spark_fix.litematica_string_list_open")));
@@ -28,11 +30,14 @@ final class LitematicaStringListButton extends Button {
 
     @Override
     protected void extractContents(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
+        float hover = hoverFade.sample(active && isHoveredOrFocused());
         IntegrationSettingsStyle.roundedRect(graphics, getX(), getY(), getWidth(), getHeight(), 6,
-                active && isHoveredOrFocused() ? IntegrationSettingsStyle.CONTROL_BORDER : IntegrationSettingsStyle.MODULE_CARD_HOVER);
+                IntegrationSettingsStyle.blend(IntegrationSettingsStyle.CONTROL_BORDER_REST,
+                        IntegrationSettingsStyle.CONTROL_BORDER, hover));
         IntegrationSettingsStyle.roundedRect(graphics, getX() + 1, getY() + 1,
                 getWidth() - 2, getHeight() - 2, 5,
-                active && isHoveredOrFocused() ? IntegrationSettingsStyle.CONTROL_HOVER : IntegrationSettingsStyle.CONTROL_NORMAL);
+                IntegrationSettingsStyle.blend(IntegrationSettingsStyle.CONTROL_NORMAL,
+                        IntegrationSettingsStyle.CONTROL_HOVER, hover));
         extractDefaultLabel(graphics.textRenderer());
     }
 }

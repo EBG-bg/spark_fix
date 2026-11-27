@@ -16,6 +16,7 @@ class SettingsIconButton extends AbstractWidget {
     private final Icon icon;
     private final Runnable action;
     private final boolean framed;
+    private final IntegrationSettingsStyle.HoverFade hoverFade = new IntegrationSettingsStyle.HoverFade();
 
     SettingsIconButton(int x, int y, int size, Icon icon, Component label, Runnable action) {
         this(x, y, size, icon, label, action, false);
@@ -48,17 +49,21 @@ class SettingsIconButton extends AbstractWidget {
 
     @Override
     protected void extractWidgetRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
+        float hover = hoverFade.sample(isHoveredOrFocused() && active);
         if (framed) {
             IntegrationSettingsStyle.roundedRect(graphics, getX(), getY(), getWidth(), getHeight(), 6,
-                    IntegrationSettingsStyle.CONTROL_BORDER);
+                    IntegrationSettingsStyle.blend(IntegrationSettingsStyle.CONTROL_BORDER_REST,
+                            IntegrationSettingsStyle.CONTROL_BORDER, hover));
             IntegrationSettingsStyle.roundedRect(graphics, getX() + 1, getY() + 1,
                     getWidth() - 2, getHeight() - 2, 5,
-                    isHoveredOrFocused() && active ? IntegrationSettingsStyle.CONTROL_HOVER
-                            : IntegrationSettingsStyle.CONTROL_NORMAL);
-        } else if (isHoveredOrFocused() && active) {
-            IntegrationSettingsStyle.roundedRect(graphics, getX(), getY(), getWidth(), getHeight(), 6, 0x24D9F1E1);
+                    IntegrationSettingsStyle.blend(IntegrationSettingsStyle.CONTROL_NORMAL,
+                            IntegrationSettingsStyle.CONTROL_HOVER, hover));
+        } else if (hover > 0.01f) {
+            IntegrationSettingsStyle.roundedRect(graphics, getX(), getY(), getWidth(), getHeight(), 6,
+                    IntegrationSettingsStyle.blend(0x00FFFFFF, 0x28FFFFFF, hover));
         }
-        int color = !active ? 0x608D9890 : enabledColor();
+        int color = !active ? IntegrationSettingsStyle.withAlpha(IntegrationSettingsStyle.DISABLED, 0.55f)
+                : IntegrationSettingsStyle.blend(enabledColor(), IntegrationSettingsStyle.ACCENT, hover * 0.35f);
         int x = getX() + getWidth() / 2;
         int y = getY() + getHeight() / 2;
         switch (icon) {

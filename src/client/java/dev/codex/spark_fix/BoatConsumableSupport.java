@@ -26,6 +26,6 @@ public final class BoatConsumableSupport {
 
     public static boolean shouldShowUseAnimation(LocalPlayer player) {
         return player.getVehicle() instanceof AbstractBoat
-                && player.isUsingItem();
+                && (player.isUsingItem() || player.swinging);
     }
 }

@@ -1,5 +1,6 @@
 package cn.reibridge.mixin;
 
+import dev.codex.spark_fix.SparkFixConfig;
 import me.shedaniel.rei.impl.client.registry.display.DisplayRegistryImpl;
 import net.minecraft.world.item.crafting.display.RecipeDisplayEntry;
 import net.minecraft.world.item.crafting.display.RecipeDisplayId;
@@ -19,13 +20,35 @@ public abstract class ClientRecipeFallbackMixin {
                     target = "Lme/shedaniel/rei/impl/client/registry/display/DisplayRegistryImpl;addFallbackRecipes(Ljava/util/List;Ljava/util/Set;)V"
             ),
             remap = false,
-            require = 1
+            require = 0
     )
     private static void sparkFix$includeServerUnlockedRecipes(
             DisplayRegistryImpl registry,
             List<RecipeDisplayEntry> entries,
             Set<RecipeDisplayId> excludedIds
     ) {
+        if (!SparkFixConfig.reiRecipeBridgeEnabledAtStartup()) {
+            registry.addFallbackRecipes(entries, excludedIds);
+            return;
+        }
         registry.addFallbackRecipes(entries, Set.of());
+    }
+
+    @Redirect(
+            method = "onServerRecipeBookAdd",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lme/shedaniel/rei/impl/client/registry/display/DisplayRegistryImpl;addJob(Ljava/lang/Runnable;)V"
+            ),
+            remap = false,
+            require = 0
+    )
+    private static void sparkFix$keepFallbackOnServerRecipeAdd(
+            DisplayRegistryImpl registry,
+            Runnable job
+    ) {
+        if (!SparkFixConfig.reiRecipeBridgeEnabledAtStartup()) {
+            registry.addJob(job);
+        }
     }
 }

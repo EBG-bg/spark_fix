@@ -39,6 +39,7 @@ final class LitematicaCategoryBar extends AbstractWidget {
     private int focusIndex;
     private int firstRow;
     private boolean open;
+    private final IntegrationSettingsStyle.HoverFade compactHoverFade = new IntegrationSettingsStyle.HoverFade();
 
     LitematicaCategoryBar(int x, int y, int width, List<Choice> choices, String selected, boolean compact,
                           Font font, Supplier<ScreenRectangle> viewport, Consumer<String> select) {
@@ -92,17 +93,23 @@ final class LitematicaCategoryBar extends AbstractWidget {
             for (int i = 0; i < tabs.size(); i++) {
                 Button tab = tabs.get(i);
                 tab.extractRenderState(graphics, hovered ? x : -10000, hovered ? y : -10000, tick);
+                if (i == selectedIndex) {
+                    graphics.fill(tab.getX() + 4, getBottom() - 2, tab.getRight() - 4, getBottom(),
+                            IntegrationSettingsStyle.ACCENT);
+                }
                 if (i == focusIndex && isFocused()) graphics.outline(tab.getX(), getY(), tab.getWidth(), getHeight(), IntegrationSettingsStyle.ACCENT);
             }
             return;
         }
+        float hover = compactHoverFade.sample(isHoveredOrFocused() || open);
         IntegrationSettingsStyle.roundedRect(graphics, getX(), getY(), getWidth(), getHeight(), 5,
-                isHoveredOrFocused() ? IntegrationSettingsStyle.CONTROL_HOVER : IntegrationSettingsStyle.CONTROL_NORMAL);
-        if (isFocused()) graphics.fill(getX() + 3, getBottom() - 2, getRight() - 3, getBottom() - 1, IntegrationSettingsStyle.ACCENT);
+                IntegrationSettingsStyle.blend(IntegrationSettingsStyle.CONTROL_NORMAL,
+                        IntegrationSettingsStyle.CONTROL_HOVER, hover));
+        if (isFocused() || open) graphics.fill(getX() + 3, getBottom() - 2, getRight() - 3, getBottom() - 1, IntegrationSettingsStyle.ACCENT);
         Component label = selectedIndex == 0 ? getMessage() : choices.get(selectedIndex).label();
         IntegrationSettingsStyle.title(graphics, font, label, getX() + 6,
                 getY() + (getHeight() - font.lineHeight) / 2 + 1, getWidth() - 23);
-        IntegrationSettingsStyle.disclosure(graphics, getRight() - 17, getY(), 14, getHeight(), true, false);
+        IntegrationSettingsStyle.disclosure(graphics, getRight() - 17, getY(), 14, getHeight(), open, hover);
     }
 
     @Override protected void extractTooltipForNextRenderPass(GuiGraphicsExtractor graphics, int x, int y) {

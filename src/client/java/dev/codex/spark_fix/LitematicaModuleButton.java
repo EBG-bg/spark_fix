@@ -30,6 +30,7 @@ final class LitematicaModuleButton extends AbstractWidget {
     private final Consumer<Boolean> onChange;
     private boolean shown;
     private boolean categoryMenuOpen;
+    private final IntegrationSettingsStyle.HoverFade hoverFade = new IntegrationSettingsStyle.HoverFade();
 
     LitematicaConfigDiscovery.DiscoveredModule module() { return module; }
     boolean shown() { return shown; }
@@ -77,9 +78,13 @@ final class LitematicaModuleButton extends AbstractWidget {
     @Override protected void extractWidgetRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float tick) {
         int x = getX();
         int y = getY();
-        IntegrationSettingsStyle.roundedRect(graphics, x, y, SIZE, SIZE, 6, IntegrationSettingsStyle.CONTROL_BORDER);
+        float hover = hoverFade.sample(isHoveredOrFocused());
+        IntegrationSettingsStyle.roundedRect(graphics, x, y, SIZE, SIZE, 6,
+                IntegrationSettingsStyle.blend(IntegrationSettingsStyle.CONTROL_BORDER_REST,
+                        IntegrationSettingsStyle.CONTROL_BORDER, hover));
         IntegrationSettingsStyle.roundedRect(graphics, x + 1, y + 1, SIZE - 2, SIZE - 2, 5,
-                isHoveredOrFocused() ? IntegrationSettingsStyle.CONTROL_HOVER : IntegrationSettingsStyle.CONTROL_NORMAL);
+                IntegrationSettingsStyle.blend(IntegrationSettingsStyle.CONTROL_NORMAL,
+                        IntegrationSettingsStyle.CONTROL_HOVER, hover));
         Optional<Identifier> icon = ICONS.computeIfAbsent(module.id(), ignored -> loadIcon());
         if (icon.isPresent()) {
             graphics.blit(icon.get(), x + 3, y + 3, SIZE - 6, SIZE - 6, 0, 1, 0, 1);
@@ -89,7 +94,7 @@ final class LitematicaModuleButton extends AbstractWidget {
         }
         int badgeX = x + SIZE - 10;
         int badgeY = y + SIZE - 10;
-        IntegrationSettingsStyle.roundedRect(graphics, badgeX - 1, badgeY - 1, 11, 11, 4, 0xEE242B26);
+        IntegrationSettingsStyle.roundedRect(graphics, badgeX - 1, badgeY - 1, 11, 11, 4, 0xEE111824);
         int color = shown ? IntegrationSettingsStyle.SUCCESS : IntegrationSettingsStyle.CONTROL_ERROR;
         if (shown) {
             for (int i = 0; i < 3; i++) graphics.fill(badgeX + i, badgeY + 3 + i, badgeX + i + 2, badgeY + 5 + i, color);
