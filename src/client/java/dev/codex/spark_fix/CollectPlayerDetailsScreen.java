@@ -263,7 +263,7 @@ final class CollectPlayerDetailsScreen extends Screen {
 
     @Override public void extractBackground(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
         super.extractBackground(graphics, mouseX, mouseY, delta);
-        IntegrationSettingsStyle.sheet(graphics, left - 8, 4, panelWidth + 16, height - 8);
+        IntegrationSettingsStyle.collectionSheet(graphics, left - 8, 4, panelWidth + 16, height - 8);
         IntegrationSettingsStyle.title(graphics, font, title, left, 12, panelWidth);
         IntegrationSettingsStyle.roundedRect(graphics, left, 49, portraitColumn, portraitSize + 4, 7,
                 IntegrationSettingsStyle.MODULE_CARD);
@@ -291,7 +291,7 @@ final class CollectPlayerDetailsScreen extends Screen {
                 ? text("detail_stamp_date_unknown") : text("detail_stamp_date", STAMP_TIME.format(
                         Instant.ofEpochMilli(player.stamp().atMillis()).atZone(ZoneId.systemDefault())));
         line(graphics, date, identityX, 65, identityWidth, mouseX, mouseY, IntegrationSettingsStyle.SECONDARY);
-        drawPortrait(graphics, mouseX, delta);
+        drawPortrait(graphics, mouseX, mouseY, delta);
         Component detailLine = null;
         int detailColor = IntegrationSettingsStyle.SECONDARY;
         if (pending()) detailLine = text("stamp_saving");
@@ -311,7 +311,7 @@ final class CollectPlayerDetailsScreen extends Screen {
         }
     }
 
-    private void drawPortrait(GuiGraphicsExtractor graphics, int mouseX, float delta) {
+    private void drawPortrait(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
         int x = left + (portraitColumn - portraitSize) / 2;
         int y = 51;
         for (var portrait : portraits) {
@@ -326,8 +326,9 @@ final class CollectPlayerDetailsScreen extends Screen {
                 return;
             }
             var picture = textures.get(portrait.preview(), portrait.size());
-            if ((portrait.kind() == PortraitKind.LATEST || portrait.kind() == PortraitKind.SKULL) && modelPreview != null) {
-                modelPreview.draw(graphics, x, y, portraitSize, mouseX, delta);
+            if ((portrait.kind() == PortraitKind.LATEST || portrait.kind() == PortraitKind.SKULL)
+                    && modelPreview != null
+                    && modelPreview.draw(graphics, x, y, portraitSize, mouseX, mouseY, delta)) {
                 return;
             }
             if (picture != null && picture.id != null) {
@@ -355,14 +356,19 @@ final class CollectPlayerDetailsScreen extends Screen {
         if (!skull) {
             var linked = collector.headLinkedView(view.player());
             if (linked != null && !linked.deleted()) previewPlayer = linked.player();
-        } else if (view.skullHead() != null && view.headOwner() != null) {
-            previewPlayer = view.headOwner();
+        } else if (view.headOwner() != null) {
+            var skullSource = view.skullSkin() != null ? view.skullSkin() : view.skullHead();
+            if (skullSource != null
+                    && skullSource.path().getFileName().toString().startsWith(view.headOwner().key() + ".")) {
+                previewPlayer = view.headOwner();
+            }
         }
         String key = previewPlayer.key() + (skull ? ":skull:" : ":skin:")
                 + (previewPortrait == null ? 0 : previewPortrait.preview().modifiedMillis());
         if (key.equals(modelPreviewKey)) return;
         modelPreviewKey = key;
         int request = ++modelPreviewRequest;
+        closeModelPreview();
         var player = previewPlayer;
         collector.readPreviewSkin(serverKey, player, skull).whenComplete((stored, failure) -> minecraft.execute(() -> {
             if (request != modelPreviewRequest || minecraft.gui.screen() != this) return;
@@ -508,7 +514,7 @@ final class CollectPlayerDetailsScreen extends Screen {
 
         @Override public void extractBackground(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
             super.extractBackground(graphics, mouseX, mouseY, delta);
-            IntegrationSettingsStyle.sheet(graphics, pickerLeft - 8, 4, pickerWidth + 16, height - 8);
+            IntegrationSettingsStyle.collectionSheet(graphics, pickerLeft - 8, 4, pickerWidth + 16, height - 8);
             IntegrationSettingsStyle.title(graphics, font, title, pickerLeft, 12, pickerWidth);
         }
 

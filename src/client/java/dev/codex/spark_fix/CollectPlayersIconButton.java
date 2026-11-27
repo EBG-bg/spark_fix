@@ -10,8 +10,8 @@ import net.minecraft.network.chat.Component;
 final class CollectPlayersIconButton extends Button {
     private static final float ROLL_DURATION_NANOS = 220_000_000f;
     private static CollectedPlayerTextures textures;
-    private static CollectedPlayerStore.Preview shown;
-    private static CollectedPlayerStore.Preview outgoing;
+    private static CollectPlayers.ModulePortrait shown;
+    private static CollectPlayers.ModulePortrait outgoing;
     private static long changedAt;
 
     CollectPlayersIconButton(int x, int y, Runnable open) {
@@ -27,7 +27,7 @@ final class CollectPlayersIconButton extends Button {
         if (preview == null) {
             shown = null;
             outgoing = null;
-        } else if (!preview.equals(shown) && textures.portraitReady(preview)) {
+        } else if (!preview.equals(shown) && textures.layeredHeadReady(preview)) {
             outgoing = shown;
             shown = preview;
             changedAt = now;
@@ -37,13 +37,13 @@ final class CollectPlayersIconButton extends Button {
         if (outgoing != null && raw < 1f) {
             int offset = Math.round(size * eased);
             graphics.enableScissor(x, y, x + size, y + size);
-            textures.drawPortrait(graphics, outgoing, x, y - offset, size);
-            textures.drawPortrait(graphics, shown, x, y + size - offset, size);
+            textures.drawLayeredHead(graphics, outgoing, x, y - offset, size);
+            textures.drawLayeredHead(graphics, shown, x, y + size - offset, size);
             graphics.disableScissor();
             return;
         }
         outgoing = null;
-        if (!textures.drawPortrait(graphics, shown, x, y, size)) {
+        if (!textures.drawLayeredHead(graphics, shown, x, y, size)) {
             PlayerFaceExtractor.extractRenderState(graphics, CollectPlayers.MODULE_ICON, x, y, size, true, false, -1);
         }
     }

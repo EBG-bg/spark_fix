@@ -371,7 +371,7 @@ final class CollectPlayersScreen extends Screen {
 
     @Override public void extractBackground(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
         super.extractBackground(graphics, mouseX, mouseY, partialTick);
-        IntegrationSettingsStyle.sheet(graphics, left - 9, 4, panelWidth + 18, height - 8);
+        IntegrationSettingsStyle.collectionSheet(graphics, left - 9, 4, panelWidth + 18, height - 8);
         int titleWidth = panelWidth;
         if (collector.target() != null) {
             var summary = recycleBin ? text("recycle_count", recycledCount)
@@ -646,7 +646,7 @@ final class CollectPlayersScreen extends Screen {
                         collector.liveHat(player().uuid()), false, 0xFFFFFFFF);
                 return "has_tab";
             }
-            IntegrationSettingsStyle.roundedRect(graphics, x + 3, y + 3, 24, 24, 5, 0xFF223044);
+            IntegrationSettingsStyle.roundedRect(graphics, x + 3, y + 3, 24, 24, 5, 0x553B5270);
             String initial = player().name().isEmpty() ? "?" : player().name().substring(0, player().name().offsetByCodePoints(0, 1));
             graphics.centeredText(font, initial, x + 15, y + 11, IntegrationSettingsStyle.MUTED);
             return null;

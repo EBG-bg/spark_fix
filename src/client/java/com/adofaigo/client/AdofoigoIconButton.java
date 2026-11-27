@@ -8,28 +8,30 @@ import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
 import net.fabricmc.fabric.api.client.screen.v1.ScreenMouseEvents;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
-import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.Tooltip;
-import net.minecraft.client.gui.components.events.GuiEventListener;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.network.chat.Component;
 import org.lwjgl.glfw.GLFW;
 
-import java.util.ArrayList;
-import java.util.List;
-
 /** A vanilla-styled 20x20 button with the transparent ADOFAI icon over it. */
 public final class AdofoigoIconButton extends Button {
     private static final Component LABEL = Component.translatable("config.spark_fix.adofai_tooltip");
     private static final net.minecraft.resources.Identifier ICON = AdofoigoMod.id("textures/gui/adofai_icon.png");
     private static final long LONG_PRESS_NANOS = 260_000_000L;
-    private static final double DRAG_PIXELS_PER_SECOND = 3.5;
-    // Restored 2.1.9 translucent cool-slate + sky-blue (#87B1F9) palette.
-    private static final int BUBBLE_BG = 0xCC111824;
-    private static final int BUBBLE_BORDER = 0x5587B1F9;
+    private static final int BUBBLE_MAX_WIDTH = 180;
+    private static final int BUBBLE_MIN_WIDTH = 84;
+    private static final int BUBBLE_HEIGHT = 28;
+    private static final int TRACK_LEFT_OFFSET = 42;
+    private static final int TRACK_RIGHT_INSET = 10;
+    private static final double DRAG_PIXELS_PER_SECOND =
+            (BUBBLE_MAX_WIDTH - TRACK_LEFT_OFFSET - TRACK_RIGHT_INSET)
+                    / (double) SparkFixConfig.MAX_ADOFAIGO_LAUNCH_DELAY_SECONDS;
+    // Translucent cool-glass + sky-blue (#87B1F9) palette.
+    private static final int BUBBLE_BG = 0xB81E2D42;
+    private static final int BUBBLE_BORDER = 0x8087B1F9;
     private static final int BUBBLE_ACCENT = 0xFF87B1F9;
     private static final int BUBBLE_TEXT = 0xFFFFFFFF;
     private static final int BUBBLE_TRACK = 0x90525D6C;
@@ -38,10 +40,9 @@ public final class AdofoigoIconButton extends Button {
     private long rightPressStarted;
     private boolean dragActive;
     private double dragAnchorX;
+    private double currentMouseX;
     private int dragStartDelay;
     private int previewDelay;
-    private double smoothKnobFraction;
-    private long lastOverlayNanos;
     private Bubble bubble;
 
     public AdofoigoIconButton(int x, int y, OnPress onPress) {
@@ -49,7 +50,44 @@ public final class AdofoigoIconButton extends Button {
         refreshDelayTooltip();
     }
 
-    /** Pure horizontal drag mapping: 1-second precision anchored at the moment long-press activates. */
+    /** Track start X inside a delay bubble of the given width. */
+    public static int trackLeft(int bubbleX, int bubbleWidth) {
+        return bubbleX + Math.min(TRACK_LEFT_OFFSET, Math.max(12, bubbleWidth / 2));
+    }
+
+    /** Track end X inside a delay bubble of the given width. */
+    public static int trackRight(int bubbleX, int bubbleWidth) {
+        int left = trackLeft(bubbleX, bubbleWidth);
+        return Math.max(left + 1, bubbleX + bubbleWidth - TRACK_RIGHT_INSET);
+    }
+
+    /**
+     * Positions the delay bubble horizontally so the starting delay position on the track
+     * aligns directly under {@code anchorX}, clamped cleanly inside the screen bounds.
+     */
+    public static int alignBubbleX(double anchorX, int startDelay, int bubbleWidth, int screenWidth) {
+        int leftOffset = Math.min(TRACK_LEFT_OFFSET, Math.max(12, bubbleWidth / 2));
+        int trackSpan = Math.max(1, bubbleWidth - leftOffset - TRACK_RIGHT_INSET);
+        double startFraction = Math.clamp(startDelay, 0, SparkFixConfig.MAX_ADOFAIGO_LAUNCH_DELAY_SECONDS)
+                / (double) SparkFixConfig.MAX_ADOFAIGO_LAUNCH_DELAY_SECONDS;
+        int desiredX = (int) Math.round(anchorX - leftOffset - startFraction * trackSpan);
+        return Math.clamp(desiredX, 4, Math.max(4, screenWidth - bubbleWidth - 4));
+    }
+
+    /** Maps the current cursor X directly 1:1 onto the slider track range [0, MAX_DELAY]. */
+    public static int delayForTrackX(int trackLeft, int trackRight, double mouseX) {
+        int span = Math.max(1, trackRight - trackLeft);
+        double fraction = Math.clamp((mouseX - trackLeft) / (double) span, 0.0, 1.0);
+        return Math.clamp((int) Math.round(fraction * SparkFixConfig.MAX_ADOFAIGO_LAUNCH_DELAY_SECONDS),
+                0, SparkFixConfig.MAX_ADOFAIGO_LAUNCH_DELAY_SECONDS);
+    }
+
+    /** Locks the visible pointer/knob X pixel-synchronously to the cursor X within the track. */
+    public static int knobXForMouse(int trackLeft, int trackRight, double mouseX) {
+        return Math.clamp((int) Math.round(mouseX), trackLeft, Math.max(trackLeft, trackRight));
+    }
+
+    /** Pure horizontal drag mapping kept consistent with the 1:1 slider track scale. */
     public static int computeDraggedDelay(int startDelay, double anchorX, double currentX) {
         int deltaSeconds = (int) Math.round((currentX - anchorX) / DRAG_PIXELS_PER_SECOND);
         return Math.clamp(startDelay + deltaSeconds, 0, SparkFixConfig.MAX_ADOFAIGO_LAUNCH_DELAY_SECONDS);
@@ -58,12 +96,14 @@ public final class AdofoigoIconButton extends Button {
     public void registerGestureOverlay(Screen screen) {
         ScreenMouseEvents.allowMouseDrag(screen).register((parent, event, dx, dy) -> {
             if (!tracking(event)) return true;
-            updatePreview(event.x());
+            currentMouseX = event.x();
+            updatePreview(parent, event.x());
             return false;
         });
         ScreenMouseEvents.allowMouseRelease(screen).register((parent, event) -> {
             if (!tracking(event)) return true;
-            boolean longPress = updatePreview(event.x());
+            currentMouseX = event.x();
+            boolean longPress = updatePreview(parent, event.x());
             int chosenDelay = previewDelay;
             cancelRightPress();
             if (!Minecraft.getInstance().isWindowActive()) return false;
@@ -93,8 +133,7 @@ public final class AdofoigoIconButton extends Button {
             previewDelay = SparkFixConfig.adofaigoLaunchDelaySeconds();
             dragStartDelay = previewDelay;
             dragAnchorX = event.x();
-            smoothKnobFraction = previewDelay / (double) SparkFixConfig.MAX_ADOFAIGO_LAUNCH_DELAY_SECONDS;
-            lastOverlayNanos = 0L;
+            currentMouseX = event.x();
             setTooltip(null);
             setFocused(true);
             playDownSound(Minecraft.getInstance().getSoundManager());
@@ -103,15 +142,24 @@ public final class AdofoigoIconButton extends Button {
         return super.mouseClicked(event, doubleClick);
     }
 
-    private boolean updatePreview(double mouseX) {
+    private boolean updatePreview(Screen screen, double mouseX) {
+        currentMouseX = mouseX;
         if (System.nanoTime() - rightPressStarted < LONG_PRESS_NANOS) return false;
         if (!dragActive) {
             dragActive = true;
             dragAnchorX = mouseX;
             dragStartDelay = previewDelay;
-            smoothKnobFraction = previewDelay / (double) SparkFixConfig.MAX_ADOFAIGO_LAUNCH_DELAY_SECONDS;
+            bubble = createAlignedBubble(screen, dragAnchorX, dragStartDelay);
+        } else if (bubble == null && screen != null) {
+            bubble = createAlignedBubble(screen, dragAnchorX, dragStartDelay);
         }
-        previewDelay = computeDraggedDelay(dragStartDelay, dragAnchorX, mouseX);
+        if (bubble != null) {
+            int left = trackLeft(bubble.x, bubble.width);
+            int right = trackRight(bubble.x, bubble.width);
+            previewDelay = delayForTrackX(left, right, currentMouseX);
+        } else {
+            previewDelay = computeDraggedDelay(dragStartDelay, dragAnchorX, currentMouseX);
+        }
         return true;
     }
 
@@ -119,7 +167,6 @@ public final class AdofoigoIconButton extends Button {
         rightPressStarted = 0;
         dragActive = false;
         bubble = null;
-        lastOverlayNanos = 0L;
         refreshDelayTooltip();
     }
 
@@ -137,23 +184,18 @@ public final class AdofoigoIconButton extends Button {
         }
         long now = System.nanoTime();
         long heldNanos = now - rightPressStarted;
-        if (heldNanos < LONG_PRESS_NANOS) return;
-        if (!dragActive) updatePreview(mouseX);
-        if (bubble == null) bubble = findBubble(screen);
+        if (heldNanos < LONG_PRESS_NANOS) {
+            currentMouseX = mouseX;
+            return;
+        }
+        updatePreview(screen, mouseX);
+        if (bubble == null) return;
 
-        double dt = lastOverlayNanos == 0L ? 1.0 / 60.0
-                : Math.clamp((now - lastOverlayNanos) / 1_000_000_000.0, 0.0, 0.1);
-        lastOverlayNanos = now;
-
-        float rawFade = Math.clamp((heldNanos - LONG_PRESS_NANOS) / 130_000_000f, 0f, 1f);
+        float rawFade = Math.clamp((heldNanos - LONG_PRESS_NANOS) / 110_000_000f, 0f, 1f);
         float invFade = 1f - rawFade;
         float easedFade = 1f - invFade * invFade * invFade;
         int alpha = Math.round(255 * easedFade);
         int slideY = Math.round((1f - easedFade) * 3f);
-
-        double targetFraction = previewDelay / (double) SparkFixConfig.MAX_ADOFAIGO_LAUNCH_DELAY_SECONDS;
-        smoothKnobFraction += (targetFraction - smoothKnobFraction) * (1.0 - Math.exp(-24.0 * dt));
-        if (Math.abs(targetFraction - smoothKnobFraction) < 0.002) smoothKnobFraction = targetFraction;
 
         int bx = bubble.x;
         int by = bubble.y + slideY;
@@ -161,10 +203,10 @@ public final class AdofoigoIconButton extends Button {
         int bh = bubble.height;
 
         graphics.nextStratum();
-        int trackLeft = bx + Math.min(38, bw / 2);
-        int trackRight = Math.max(trackLeft + 1, bx + bw - 10);
+        int tLeft = trackLeft(bx, bw);
+        int tRight = trackRight(bx, bw);
         int trackY = by + bh / 2;
-        int knobX = trackLeft + (int) Math.round((trackRight - trackLeft) * smoothKnobFraction);
+        int knobX = knobXForMouse(tLeft, tRight, currentMouseX);
 
         graphics.fill(bx - 1, by - 1, bx + bw + 1, by + bh + 1, withAlpha(BUBBLE_BORDER, alpha));
         graphics.fill(bx, by, bx + bw, by + bh, withAlpha(BUBBLE_BG, alpha));
@@ -173,39 +215,32 @@ public final class AdofoigoIconButton extends Button {
                         .append(Component.translatable("config.spark_fix.adofaigo_delay_unit")),
                 bx + 8, by + (bh - Minecraft.getInstance().font.lineHeight) / 2 + 1,
                 withAlpha(BUBBLE_TEXT, alpha), false);
-        graphics.fill(trackLeft, trackY, trackRight, trackY + 2, withAlpha(BUBBLE_TRACK, alpha));
-        graphics.fill(trackLeft, trackY, knobX, trackY + 2, withAlpha(BUBBLE_ACCENT, alpha));
+        graphics.fill(tLeft, trackY, tRight, trackY + 2, withAlpha(BUBBLE_TRACK, alpha));
+        graphics.fill(tLeft, trackY, knobX, trackY + 2, withAlpha(BUBBLE_ACCENT, alpha));
+        // Center the slider pointer directly on knobX (exact 1:1 sync with cursor X).
+        graphics.fill(knobX, by + 4, knobX + 1, by + bh - 4, withAlpha(BUBBLE_ACCENT, alpha));
         graphics.fill(knobX - 2, trackY - 3, knobX + 3, trackY + 5, withAlpha(BUBBLE_THUMB, alpha));
     }
 
-    private Bubble findBubble(Screen screen) {
-        int bubbleWidth = Math.max(1, Math.min(126, screen.width - 8));
-        int bubbleHeight = Math.max(1, Math.min(28, screen.height - 8));
-        int centeredX = getX() + getWidth() / 2 - bubbleWidth / 2;
-        int centeredY = getY() + getHeight() / 2 - bubbleHeight / 2;
-        List<Bubble> candidates = new ArrayList<>(4);
-        candidates.add(clampBubble(centeredX, getY() - bubbleHeight - 6, bubbleWidth, bubbleHeight, screen));
-        candidates.add(clampBubble(centeredX, getBottom() + 6, bubbleWidth, bubbleHeight, screen));
-        candidates.add(clampBubble(getX() - bubbleWidth - 6, centeredY, bubbleWidth, bubbleHeight, screen));
-        candidates.add(clampBubble(getRight() + 6, centeredY, bubbleWidth, bubbleHeight, screen));
+    private Bubble createAlignedBubble(Screen screen, double anchorX, int startDelay) {
+        int screenWidth = screen == null ? 320 : screen.width;
+        int screenHeight = screen == null ? 240 : screen.height;
+        int bubbleWidth = Math.max(1, Math.min(BUBBLE_MAX_WIDTH, Math.max(BUBBLE_MIN_WIDTH, screenWidth - 8)));
+        bubbleWidth = Math.min(bubbleWidth, Math.max(1, screenWidth - 8));
+        int bubbleHeight = Math.max(1, Math.min(BUBBLE_HEIGHT, screenHeight - 8));
+        int alignedX = alignBubbleX(anchorX, startDelay, bubbleWidth, screenWidth);
 
-        for (Bubble candidate : candidates) {
-            boolean overlaps = false;
-            for (GuiEventListener child : screen.children()) {
-                if (child == this || !(child instanceof AbstractWidget widget) || !widget.visible) continue;
-                if (candidate.overlaps(widget.getX(), widget.getY(), widget.getWidth(), widget.getHeight())) {
-                    overlaps = true;
-                    break;
-                }
-            }
-            if (!overlaps) return candidate;
+        int aboveY = getY() - bubbleHeight - 6;
+        int belowY = getBottom() + 6;
+        int chosenY;
+        if (aboveY >= 4) {
+            chosenY = aboveY;
+        } else if (belowY + bubbleHeight <= screenHeight - 4) {
+            chosenY = belowY;
+        } else {
+            chosenY = Math.clamp(aboveY, 4, Math.max(4, screenHeight - bubbleHeight - 4));
         }
-        return candidates.getFirst();
-    }
-
-    private static Bubble clampBubble(int x, int y, int width, int height, Screen screen) {
-        return new Bubble(Math.clamp(x, 4, Math.max(4, screen.width - width - 4)),
-                Math.clamp(y, 4, Math.max(4, screen.height - height - 4)), width, height);
+        return new Bubble(alignedX, chosenY, bubbleWidth, bubbleHeight);
     }
 
     private static int withAlpha(int color, int alpha) {
@@ -213,12 +248,7 @@ public final class AdofoigoIconButton extends Button {
         return color & 0x00FFFFFF | scaledAlpha << 24;
     }
 
-    private record Bubble(int x, int y, int width, int height) {
-        private boolean overlaps(int left, int top, int otherWidth, int otherHeight) {
-            return x < left + otherWidth && x + width > left
-                    && y < top + otherHeight && y + height > top;
-        }
-    }
+    private record Bubble(int x, int y, int width, int height) { }
 
     @Override
     protected void extractContents(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {

@@ -24,28 +24,29 @@ final class IntegrationSettingsStyle {
     static final int ACCENT_HOVER = 0xFF6694DE;
     static final int ACCENT_SOFT = 0x3387B1F9;
     static final int SECONDARY = 0xFFB8C7DC;
-    static final int DIVIDER = 0x4487B1F9;
-    static final int SHEET = 0xCC111824;
-    static final int SHEET_BORDER = 0x4887B1F9;
-    static final int CONTROL_NORMAL = 0x70253244;
-    static final int CONTROL_HOVER = 0x99354B68;
-    static final int CONTROL_DISABLED = 0x52212936;
+    static final int DIVIDER = 0x4887B1F9;
+    static final int SHEET = 0x5E1B283A;
+    static final int COLLECTION_SHEET = 0x4A1D2B3E;
+    static final int SHEET_BORDER = 0x589CC2FA;
+    static final int CONTROL_NORMAL = 0x523B506D;
+    static final int CONTROL_HOVER = 0x7A5476A2;
+    static final int CONTROL_DISABLED = 0x382C3748;
     static final int CONTROL_BORDER = 0xFF87B1F9;
-    static final int CONTROL_BORDER_REST = 0x4087B1F9;
+    static final int CONTROL_BORDER_REST = 0x5887B1F9;
     static final int CONTROL_TRACK = 0x70525D6C;
     static final int CONTROL_TRACK_SELECTED = 0xB347AD90;
     static final int CONTROL_THUMB = 0xFFF3F7FB;
     static final int SCROLL_TRACK = 0x30FFFFFF;
-    static final int SCROLL_THUMB = 0xB8DCEBFF;
+    static final int SCROLL_THUMB = 0xC8DCEBFF;
     static final int SUCCESS = 0xFF6AD4AE;
-    static final int DISABLED = 0xFF8593A6;
+    static final int DISABLED = 0xFF93A3B8;
     static final int CONTROL_ERROR = 0xFFFF8F9A;
     static final int WARNING = 0xFFFFD782;
-    static final int LIST_ROW = 0x30162030;
-    static final int LIST_ROW_SELECTED = 0x5C33527A;
-    static final int LIST_ROW_HOVER = 0x4C273A54;
-    static final int PATCH_ROW = 0x58141D2B;
-    static final int PATCH_ROW_HOVER = 0x8022334A;
+    static final int LIST_ROW = 0x1CFFFFFF;
+    static final int LIST_ROW_SELECTED = 0x4C87B1F9;
+    static final int LIST_ROW_HOVER = 0x30D8E9FF;
+    static final int PATCH_ROW = 0x30FFFFFF;
+    static final int PATCH_ROW_HOVER = 0x48D8E9FF;
     static final Identifier STRUCTURE_ICON = Identifier.withDefaultNamespace("textures/block/cracked_stone_bricks.png");
     private static final Identifier MODULE_OUTLINE = Identifier.fromNamespaceAndPath("spark_fix", "module_outline");
     private static final Identifier ROUNDED_6 = sprite("rounded_6");
@@ -67,6 +68,11 @@ final class IntegrationSettingsStyle {
     static void sheet(GuiGraphicsExtractor graphics, int left, int top, int width, int height) {
         roundedRect(graphics, left - 1, top - 1, width + 2, height + 2, 12, SHEET_BORDER);
         roundedRect(graphics, left, top, width, height, 12, SHEET);
+    }
+
+    static void collectionSheet(GuiGraphicsExtractor graphics, int left, int top, int width, int height) {
+        roundedRect(graphics, left - 1, top - 1, width + 2, height + 2, 12, SHEET_BORDER);
+        roundedRect(graphics, left, top, width, height, 12, COLLECTION_SHEET);
     }
 
     static void structureIcon(GuiGraphicsExtractor graphics, int x, int y) {

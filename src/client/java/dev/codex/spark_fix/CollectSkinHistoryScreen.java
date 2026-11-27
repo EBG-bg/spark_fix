@@ -107,7 +107,7 @@ final class CollectSkinHistoryScreen extends Screen {
         var e = entries.get(current);
         int x = (width - imageSize) / 2, y = imageTop;
         IntegrationSettingsStyle.roundedRect(g, x - 8, y - 8, imageSize + 16, imageSize + 16, 8,
-                IntegrationSettingsStyle.SETTINGS_PANEL);
+                IntegrationSettingsStyle.MODULE_CARD);
         if (rawView && e.skin() != null) {
             var raw = new CollectedPlayerStore.Preview(e.skin(), e.firstSeen());
             if (!textures.drawSkin(g, raw, x, y, imageSize, imageSize)) {
@@ -115,9 +115,7 @@ final class CollectSkinHistoryScreen extends Screen {
                 g.centeredText(font, text(status), width / 2, y + imageSize / 2,
                         IntegrationSettingsStyle.SECONDARY);
             }
-        } else if (modelPreview != null && e.skin() != null) {
-            modelPreview.draw(g, x, y, imageSize, mx, delta);
-        } else {
+        } else if (modelPreview == null || e.skin() == null || !modelPreview.draw(g, x, y, imageSize, mx, my, delta)) {
             var picture = textures.get(e.preview(), e.size());
             if (picture != null && picture.id != null) {
                 g.blit(RenderPipelines.GUI_TEXTURED, picture.id, x, y, 0, 0, imageSize, imageSize,
@@ -135,7 +133,7 @@ final class CollectSkinHistoryScreen extends Screen {
 
     @Override public void extractBackground(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
         super.extractBackground(graphics, mouseX, mouseY, partialTick);
-        IntegrationSettingsStyle.sheet(graphics, panelLeft - 8, 4, panelWidth + 16, height - 8);
+        IntegrationSettingsStyle.collectionSheet(graphics, panelLeft - 8, 4, panelWidth + 16, height - 8);
         IntegrationSettingsStyle.title(graphics, font, title, panelLeft + 14, 12, panelWidth - 28);
         graphics.fill(panelLeft + 14, 32, panelLeft + panelWidth - 14, 33, IntegrationSettingsStyle.DIVIDER);
         graphics.fill(panelLeft + 14, footerY - 5, panelLeft + panelWidth - 14, footerY - 4, IntegrationSettingsStyle.DIVIDER);

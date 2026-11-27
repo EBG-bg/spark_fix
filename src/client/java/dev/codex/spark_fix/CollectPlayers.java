@@ -113,15 +113,26 @@ final class CollectPlayers {
         return instance;
     }
 
-    private List<CollectedPlayerStore.Preview> portraits = List.of();
+    record ModulePortrait(CollectedPlayerStore.Preview skin, CollectedPlayerStore.Preview fallback) { }
+
+    private List<ModulePortrait> portraits = List.of();
     private long portraitCycle;
     private int portraitIndex;
 
-    static CollectedPlayerStore.Preview modulePortrait(long cycle) {
+    static ModulePortrait modulePortrait(long cycle) {
         if (instance == null && SparkFixConfig.collectPlayersEnabled()) {
             var collector = get();
             var client = Minecraft.getInstance();
-            if (client != null) collector.selectSavedIfNeeded(client);
+            if (client != null) {
+                collector.selectSavedIfNeeded(client);
+                collector.refreshViews(client);
+            }
+        } else if (instance != null && instance.portraits.isEmpty() && SparkFixConfig.collectPlayersEnabled()) {
+            var client = Minecraft.getInstance();
+            if (client != null) {
+                instance.selectSavedIfNeeded(client);
+                instance.refreshViews(client);
+            }
         }
         if (instance == null || instance.portraits.isEmpty()) return null;
         int size = instance.portraits.size();
@@ -733,12 +744,20 @@ final class CollectPlayers {
         if (!(client.getTextureManager().getTexture(id) instanceof DynamicTexture dynamic)) return null;
         var image = dynamic.getPixels();
         if (image == null || image.getWidth() < 48 || image.getHeight() < 16) return null;
+        int scale = Math.max(1, image.getWidth() / 64);
+        if (image.getWidth() < 48 * scale || image.getHeight() < 16 * scale) scale = 1;
         var pixels = new int[48 * 16];
+        boolean hasHatPixels = false;
         for (int y = 8; y < 16; y++) {
-            for (int x = 8; x < 16; x++) pixels[y * 48 + x] = image.getPixel(x, y);
-            if (hat) for (int x = 40; x < 48; x++) pixels[y * 48 + x] = image.getPixel(x, y);
+            int sy = y * scale + scale / 2;
+            for (int x = 8; x < 16; x++) pixels[y * 48 + x] = image.getPixel(x * scale + scale / 2, sy);
+            for (int x = 40; x < 48; x++) {
+                int argb = image.getPixel(x * scale + scale / 2, sy);
+                pixels[y * 48 + x] = argb;
+                if ((argb >>> 24) != 0) hasHatPixels = true;
+            }
         }
-        return new TabFace(pixels, hat);
+        return new TabFace(pixels, hat || hasHatPixels);
     }
 
     private record StampWrite(String serverKey, String playerKey) { }
@@ -956,12 +975,13 @@ final class CollectPlayers {
     private void showViews(List<CollectedPlayerStore.View> rows) {
         if (views.equals(rows)) return;
         views = rows;
-        var available = new ArrayList<CollectedPlayerStore.Preview>();
+        var available = new ArrayList<ModulePortrait>();
         for (var view : rows) {
             if (view.deleted()) continue;
-            var portrait = view.head() != null ? view.head() : view.skullHead() != null ? view.skullHead()
+            var skin = view.skin() != null ? view.skin() : view.skullSkin();
+            var fallback = view.head() != null ? view.head() : view.skullHead() != null ? view.skullHead()
                     : view.tab() != null ? view.tab() : view.skullFace();
-            if (portrait != null) available.add(portrait);
+            if (skin != null || fallback != null) available.add(new ModulePortrait(skin, fallback));
         }
         portraits = available;
         portraitIndex = available.isEmpty() ? 0 : Math.floorMod(portraitIndex, available.size());
