@@ -35,15 +35,19 @@ final class CollectedPlayerStore {
     private static final Gson JSON = new GsonBuilder().setPrettyPrinting().create();
     private static final String CATALOG = "players.json";
     private static final String SERVER_ICON = "server-icon.png";
+    static final String META_DIR = "meta";
     private final Path root;
     private final CollectedServerIndex index;
     private final CollectedSkinHistory history = new CollectedSkinHistory();
     private final LinkedHashMap<String, Catalog> loaded = new LinkedHashMap<>(8, 0.75f, true);
     private final Map<Path, BundleCheck> verifiedBundles = new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.Set<Path> migratedMetadataDirs = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     CollectedPlayerStore(Path root) { this.root = root; this.index = new CollectedServerIndex(root); }
 
     enum Source { HEAD, STATUS, TAB }
+    // CLEARED is a persisted decision, so older linked archives cannot restore a cancelled mark.
+    enum SkinMark { STAMPED, IGNORED, CLEARED }
     enum ImageKind {
         SKIN("skin"), HEAD("head"), TAB("tab"),
         SKULL_SKIN("skull.skin"), SKULL_HEAD("skull.head"), SKULL_FACE("skull.face"), STAMP("stamp");
@@ -82,8 +86,42 @@ final class CollectedPlayerStore {
                 && name.codePoints().noneMatch(Character::isISOControl);
     }
 
+    static String skinMarkKey(String kind, String hash) {
+        if (!isValidSkinMarkKey(kind + ":" + hash)) {
+            throw new IllegalArgumentException("Invalid skin mark key");
+        }
+        return kind + ":" + hash;
+    }
+
+    static boolean isValidSkinMarkKey(String key) {
+        if (key == null) return false;
+        int colon = key.indexOf(':');
+        if (colon <= 0 || colon != key.lastIndexOf(':')) return false;
+        String kind = key.substring(0, colon);
+        if (!kind.equals("head") && !kind.equals("face") && !kind.equals("stamp")) return false;
+        String hash = key.substring(colon + 1);
+        if (hash.length() != 64) return false;
+        for (int i = 0; i < hash.length(); i++) {
+            char c = hash.charAt(i);
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+        }
+        return true;
+    }
+
+    private static Map<String, SkinMark> normalizeSkinMarks(Map<String, SkinMark> marks) {
+        if (marks == null || marks.isEmpty()) return null;
+        var cleaned = new LinkedHashMap<String, SkinMark>();
+        for (var entry : marks.entrySet()) {
+            if (isValidSkinMarkKey(entry.getKey()) && entry.getValue() != null) {
+                cleaned.put(entry.getKey(), entry.getValue());
+            }
+        }
+        return cleaned.isEmpty() ? null : java.util.Collections.unmodifiableMap(cleaned);
+    }
+
     record Player(String key, UUID uuid, String name, Source source, String tabName, boolean stamped, CollectedDisplayText tabStyle,
-                  boolean ignored, Stamp stamp, String headLink, boolean separate, boolean containerFound) {
+                  boolean ignored, Stamp stamp, String headLink, boolean separate, boolean containerFound,
+                  Map<String, SkinMark> skinMarks) {
         Player {
             if (name == null || (name.isBlank() && (uuid == null || !name.isEmpty() || source != Source.HEAD))
                     || name.length() > 128 || source == null || !keyFor(uuid, name).equals(key)) {
@@ -93,13 +131,19 @@ final class CollectedPlayerStore {
                 throw new IllegalArgumentException("Invalid collected TAB name");
             }
             if (headLink != null && (uuid != null || source != Source.HEAD)) throw new IllegalArgumentException("Invalid collection head link");
+            skinMarks = normalizeSkinMarks(skinMarks);
+        }
+
+        Player(String key, UUID uuid, String name, Source source, String tabName, boolean stamped, CollectedDisplayText tabStyle,
+               boolean ignored, Stamp stamp, String headLink, boolean separate, boolean containerFound) {
+            this(key, uuid, name, source, tabName, stamped, tabStyle, ignored, stamp, headLink, separate, containerFound, null);
         }
 
         static Player of(UUID id, String name, Source source, CollectedDisplayText display) {
             if (id != null && id.getMostSignificantBits() == 0 && id.getLeastSignificantBits() == 0) id = null;
             String tabName = display == null ? null : display.plain();
             return new Player(keyFor(id, name), id, name, source, name.equals(tabName) ? null : tabName,
-                    false, display != null && display.styled() ? display : null, false, null, null, false, false);
+                    false, display != null && display.styled() ? display : null, false, null, null, false, false, null);
         }
 
         Player observe(Player observation) {
@@ -109,23 +153,40 @@ final class CollectedPlayerStore {
             boolean hasLabel = observation.tabName != null || observation.tabStyle != null;
             var oldStyle = tabName != null || name.equals(observation.name) ? tabStyle : null;
             return new Player(key, uuid, observation.name, observation.source, hasLabel ? observation.tabName : tabName,
-                    stamped, hasLabel ? observation.tabStyle : oldStyle, ignored, stamp, headLink, separate, containerFound);
+                    stamped, hasLabel ? observation.tabStyle : oldStyle, ignored, stamp, headLink, separate, containerFound, skinMarks);
         }
 
         Player withStamp(boolean value, Stamp record) {
-            return new Player(key, uuid, name, source, tabName, value, tabStyle, ignored, record, headLink, separate, containerFound);
+            return new Player(key, uuid, name, source, tabName, value, tabStyle, ignored, record, headLink, separate, containerFound, skinMarks);
         }
 
         Player withIgnored(boolean value) {
-            return new Player(key, uuid, name, source, tabName, stamped, tabStyle, value, stamp, headLink, separate, containerFound);
+            return new Player(key, uuid, name, source, tabName, stamped, tabStyle, value, stamp, headLink, separate, containerFound, skinMarks);
         }
 
         Player withHeadLink(String value) {
-            return new Player(key, uuid, name, source, tabName, stamped, tabStyle, ignored, stamp, value, value == null, containerFound);
+            return new Player(key, uuid, name, source, tabName, stamped, tabStyle, ignored, stamp, value, value == null, containerFound, skinMarks);
         }
 
         Player foundInContainer() {
-            return new Player(key, uuid, name, source, tabName, stamped, tabStyle, ignored, stamp, headLink, separate, true);
+            return new Player(key, uuid, name, source, tabName, stamped, tabStyle, ignored, stamp, headLink, separate, true, skinMarks);
+        }
+
+        SkinMark skinMark(String skinKey) {
+            SkinMark mark = skinMarks == null || skinKey == null ? null : skinMarks.get(skinKey);
+            return mark == SkinMark.CLEARED ? null : mark;
+        }
+
+        Player withSkinMark(String skinKey, SkinMark mark) {
+            if (!isValidSkinMarkKey(skinKey)) throw new IllegalArgumentException("Invalid skin mark key");
+            var next = new LinkedHashMap<String, SkinMark>();
+            if (skinMarks != null) next.putAll(skinMarks);
+            next.put(skinKey, mark == null ? SkinMark.CLEARED : mark);
+            return new Player(key, uuid, name, source, tabName, stamped, tabStyle, ignored, stamp, headLink, separate, containerFound, next);
+        }
+
+        Player withSkinMarks(Map<String, SkinMark> marks) {
+            return new Player(key, uuid, name, source, tabName, stamped, tabStyle, ignored, stamp, headLink, separate, containerFound, marks);
         }
 
         static String keyFor(UUID uuid, String name) {
@@ -174,19 +235,92 @@ final class CollectedPlayerStore {
         }
         return newest;
     }
-    private ImageBundle imageBundle(Server server, Player player, ImageKind skinKind, ImageKind headKind,
+    static Path metaPath(Path folder, String filename) {
+        return folder.resolve(META_DIR).resolve(filename);
+    }
+
+    static Path existingMetaPath(Path folder, String filename) throws IOException {
+        Path nested = metaPath(folder, filename);
+        Path legacy = folder.resolve(filename);
+        if (!Files.isRegularFile(legacy)) return nested;
+        if (!Files.isRegularFile(nested)) return legacy;
+        return Files.getLastModifiedTime(legacy).compareTo(Files.getLastModifiedTime(nested)) > 0 ? legacy : nested;
+    }
+
+    private synchronized void migrateLegacyMetadata(Path folder) {
+        if (folder == null || migratedMetadataDirs.contains(folder) || !Files.isDirectory(folder)) return;
+        Path metaDir = folder.resolve(META_DIR);
+        boolean complete = true;
+        try (var stream = Files.newDirectoryStream(folder)) {
+            for (Path entry : stream) {
+                if (!Files.isRegularFile(entry)) continue;
+                String name = entry.getFileName().toString();
+                if (!name.endsWith(".skin-model") && !name.endsWith(".skull-model")
+                        && !name.endsWith(".skin.checksum") && !name.endsWith(".skull.checksum")) continue;
+                if (!moveToMetaDir(entry, metaDir)) complete = false;
+            }
+        } catch (IOException | java.nio.file.DirectoryIteratorException failure) {
+            complete = false;
+            SparkFixClient.LOGGER.warn("Could not tidy legacy collection metadata in {}; keeping legacy files", folder, failure);
+        }
+        if (complete) migratedMetadataDirs.add(folder);
+    }
+
+    static boolean moveToMetaDir(Path legacyFile, Path metaDir) {
+        try {
+            // Moving a relative symlink would change its target. Keep it readable in place.
+            if (Files.isSymbolicLink(legacyFile)) return true;
+            Files.createDirectories(metaDir);
+            Path target = metaDir.resolve(legacyFile.getFileName());
+            if (Files.isRegularFile(target)) {
+                if (Files.isSameFile(legacyFile, target)) return true;
+                if (Files.mismatch(legacyFile, target) == -1) Files.deleteIfExists(legacyFile);
+                else SparkFixClient.LOGGER.warn("Keeping conflicting collection metadata files {} and {}", legacyFile, target);
+            } else {
+                // Keep the source until the copy is verified; never request replacement.
+                // ATOMIC_MOVE may overwrite an existing target depending on the provider.
+                Files.copy(legacyFile, target, StandardCopyOption.COPY_ATTRIBUTES);
+                if (Files.mismatch(legacyFile, target) != -1) throw new IOException("Metadata changed while copying: " + legacyFile);
+                Files.delete(legacyFile);
+            }
+            return true;
+        } catch (IOException failure) {
+            SparkFixClient.LOGGER.warn("Could not move legacy metadata file {} to {}; keeping it for retry", legacyFile, metaDir, failure);
+            return false;
+        }
+    }
+
+    static void writeMetadata(Path folder, String filename, byte[] bytes) throws IOException {
+        writeIfChanged(metaPath(folder, filename), bytes);
+        try {
+            Files.deleteIfExists(folder.resolve(filename));
+        } catch (IOException failure) {
+            // Cleanup is optional; it must not prevent committing the image bundle checksum.
+            SparkFixClient.LOGGER.warn("Saved collection metadata but could not remove legacy file {}", folder.resolve(filename), failure);
+        }
+    }
+
+    private synchronized ImageBundle imageBundle(Server server, Player player, ImageKind skinKind, ImageKind headKind,
                                     String markerName) throws IOException {
         ImageBundle newest = null;
         for (Path folder : archiveDirectories(server)) {
             Path skin = folder.resolve(player.key() + "." + skinKind.suffix + ".png");
             Path head = folder.resolve(player.key() + "." + headKind.suffix + ".png");
             if (!Files.isRegularFile(skin) || !Files.isRegularFile(head)) continue;
-            Path marker = folder.resolve(player.key() + markerName);
-            if (Files.isRegularFile(marker) && !bundleMarkerMatches(marker, skin, head)) continue;
+            if (!bundleMetadataMatches(folder, player.key() + markerName, skin, head)) continue;
             long modified = Math.max(Files.getLastModifiedTime(skin).toMillis(), Files.getLastModifiedTime(head).toMillis());
             if (newest == null || modified > newest.modified()) newest = new ImageBundle(skin, head, modified);
         }
         return newest;
+    }
+    private boolean bundleMetadataMatches(Path folder, String filename, Path skin, Path head) throws IOException {
+        Path marker = existingMetaPath(folder, filename);
+        if (!Files.isRegularFile(marker) || bundleMarkerMatches(marker, skin, head)) return true;
+        // A copied legacy archive can coexist with stale metadata in meta/. Validate both
+        // against the actual PNGs instead of hiding a valid skin because one marker is old.
+        Path nested = metaPath(folder, filename);
+        Path alternative = marker.equals(nested) ? folder.resolve(filename) : nested;
+        return Files.isRegularFile(alternative) && bundleMarkerMatches(alternative, skin, head);
     }
     private boolean bundleMarkerMatches(Path marker, Path skin, Path head) throws IOException {
         FileStamp mark = FileStamp.of(marker), raw = FileStamp.of(skin), preview = FileStamp.of(head);
@@ -222,14 +356,17 @@ final class CollectedPlayerStore {
         verifiedBundles.put(marker, new BundleCheck(mark, raw, preview, valid));
         return valid;
     }
-    private void saveBundleMarker(Server server, Player player, ImageKind skinKind, ImageKind headKind,
+    private synchronized void saveBundleMarker(Server server, Player player, ImageKind skinKind, ImageKind headKind,
                                   String markerName) throws IOException {
+        Path folder = directory(server);
         Path skin = path(server, player, skinKind);
         Path head = path(server, player, headKind);
         String marker = "v2\n" + fileSignature(skin) + "\n" + fileSignature(head) + "\n";
-        Path markerFile = directory(server).resolve(player.key() + markerName);
-        write(markerFile, marker.getBytes(StandardCharsets.UTF_8));
+        Path markerFile = metaPath(folder, player.key() + markerName);
+        writeMetadata(folder, player.key() + markerName, marker.getBytes(StandardCharsets.UTF_8));
+        Path legacyMarker = folder.resolve(player.key() + markerName);
         verifiedBundles.remove(markerFile);
+        verifiedBundles.remove(legacyMarker);
     }
     private static String fileSignature(Path file) throws IOException {
         long size = Files.size(file);
@@ -239,8 +376,8 @@ final class CollectedPlayerStore {
     byte[] savedHead(Path skin, Player player, ImageKind kind) throws IOException {
         boolean skull = kind == ImageKind.SKULL_SKIN;
         Path head = skin.resolveSibling(player.key() + "." + (skull ? ImageKind.SKULL_HEAD : ImageKind.HEAD).suffix + ".png");
-        Path marker = skin.resolveSibling(player.key() + (skull ? ".skull.checksum" : ".skin.checksum"));
-        if (!Files.isRegularFile(head) || (Files.isRegularFile(marker) && !bundleMarkerMatches(marker, skin, head))) return null;
+        if (!Files.isRegularFile(head) || !bundleMetadataMatches(skin.getParent(),
+                player.key() + (skull ? ".skull.checksum" : ".skin.checksum"), skin, head)) return null;
         try (var input = Files.newInputStream(head)) {
             return CollectedPlayerImages.checkedPreview(input.readNBytes(CollectedPlayerImages.MAX_PNG_BYTES + 1),
                     CollectedPlayerImages.HEAD_SIZE);
@@ -252,17 +389,20 @@ final class CollectedPlayerStore {
         index.refresh();
         loaded.clear();
         verifiedBundles.clear();
+        migratedMetadataDirs.clear();
     }
     void selectServer(Server server) throws IOException {
         index.refresh();
         loaded.clear();
         verifiedBundles.clear();
+        migratedMetadataDirs.clear();
         index.remember(server, true);
     }
     void linkServer(Server collection, Server alias) throws IOException {
         index.link(collection, alias);
         loaded.clear();
         verifiedBundles.clear();
+        migratedMetadataDirs.clear();
     }
 
     Path path(Server server, Player player, ImageKind kind) {
@@ -401,6 +541,18 @@ final class CollectedPlayerStore {
         if (!updated.equals(entry.players())) saveCatalog(new Catalog(entry.server(), updated, entry.motd(), entry.deleted()));
     }
 
+    void setSkinMark(Server server, Player observed, String skinKey, SkinMark mark) throws IOException {
+        if (!isValidSkinMarkKey(skinKey)) throw new IOException("Invalid skin mark key");
+        Catalog entry = catalog(server);
+        Player player = requirePlayer(entry, observed);
+        if (entry.isDeleted(player.key())) return;
+        var updated = new LinkedHashMap<>(entry.players());
+        updated.put(player.key(), player.withSkinMark(skinKey, mark));
+        // Override the merged view without erasing the head's original mark. Unlinking
+        // remains reversible, while CLEARED masks an inherited mark on the merged row.
+        if (!updated.equals(entry.players())) saveCatalog(new Catalog(entry.server(), updated, entry.motd(), entry.deleted()));
+    }
+
     void setHeadLink(Server server, Player observed, String tabKey) throws IOException {
         Catalog entry = catalog(server);
         Player head = requirePlayer(entry, observed);
@@ -490,7 +642,10 @@ final class CollectedPlayerStore {
             if (hidden.contains(raw)) continue;
             Player headOwner = headLinks.get(raw.key());
             Player stamp = stampOwner(raw, headOwner);
-            Player player = raw.withStamp(stamp.stamped(), stamp.stamp()).withIgnored(raw.ignored() || headOwner != null && headOwner.ignored());
+            Map<String, SkinMark> mergedSkinMarks = mergeSkinMarks(raw.skinMarks(), headOwner == null ? null : headOwner.skinMarks());
+            Player player = raw.withStamp(stamp.stamped(), stamp.stamp())
+                    .withIgnored(raw.ignored() || headOwner != null && headOwner.ignored())
+                    .withSkinMarks(mergedSkinMarks);
             if (headOwner != null) headOwner = headOwner.withHeadLink(raw.key());
             Player previewOwner = skullPreviewOwner(entry, player, headOwner);
             ImageBundle playerSkin = imageBundle(server, player, ImageKind.SKIN, ImageKind.HEAD, ".skin.checksum");
@@ -593,7 +748,22 @@ final class CollectedPlayerStore {
     }
 
     PlayerModelType readSkinModel(Path skinFile, Player player, boolean skull) throws IOException {
-        Path file = skinFile.resolveSibling(player.key() + (skull ? ".skull-model" : ".skin-model"));
+        Path folder = skinFile.getParent();
+        String filename = player.key() + (skull ? ".skull-model" : ".skin-model");
+        Path file = existingMetaPath(folder, filename);
+        Path nested = metaPath(folder, filename), legacy = folder.resolve(filename);
+        Path head = folder.resolve(player.key() + (skull ? ".skull.head.png" : ".head.png"));
+        if (Files.isRegularFile(nested) && Files.isRegularFile(legacy) && Files.isRegularFile(head)) {
+            String markerName = player.key() + (skull ? ".skull.checksum" : ".skin.checksum");
+            Path nestedMarker = metaPath(folder, markerName), legacyMarker = folder.resolve(markerName);
+            if (Files.isRegularFile(nestedMarker) && Files.isRegularFile(legacyMarker)) {
+                boolean nestedMatches = bundleMarkerMatches(nestedMarker, skinFile, head);
+                boolean legacyMatches = bundleMarkerMatches(legacyMarker, skinFile, head);
+                // When only one side belongs to the current PNG pair, use that side's model
+                // even if a folder copy preserved an older timestamp on its metadata.
+                if (nestedMatches != legacyMatches) file = nestedMatches ? nested : legacy;
+            }
+        }
         if (!Files.isRegularFile(file)) return null;
         return switch (Files.readString(file, StandardCharsets.UTF_8).trim()) {
             case "slim" -> PlayerModelType.SLIM;
@@ -619,9 +789,10 @@ final class CollectedPlayerStore {
 
     void saveSkin(Server server, Player player, byte[] skin, byte[] head, PlayerModelType model) throws IOException {
         history.replace(this, server, player, ImageKind.SKIN, skin, head, model);
+        Path folder = directory(server);
         writeIfChanged(path(server, player, ImageKind.SKIN), skin);
         writeIfChanged(path(server, player, ImageKind.HEAD), head);
-        writeIfChanged(path(server, player, ImageKind.SKIN).resolveSibling(player.key() + ".skin-model"),
+        writeMetadata(folder, player.key() + ".skin-model",
                 (model == PlayerModelType.SLIM ? "slim\n" : "wide\n").getBytes(StandardCharsets.UTF_8));
         saveBundleMarker(server, player, ImageKind.SKIN, ImageKind.HEAD, ".skin.checksum");
     }
@@ -648,9 +819,10 @@ final class CollectedPlayerStore {
         if (player == null) return;
         if (skin != null && head != null) {
             history.replace(this, server, player, ImageKind.SKULL_SKIN, skin, head, model);
+            Path folder = directory(server);
             writeIfChanged(path(server, player, ImageKind.SKULL_SKIN), skin);
             writeIfChanged(path(server, player, ImageKind.SKULL_HEAD), head);
-            writeIfChanged(path(server, player, ImageKind.SKULL_SKIN).resolveSibling(player.key() + ".skull-model"),
+            writeMetadata(folder, player.key() + ".skull-model",
                     (model == PlayerModelType.SLIM ? "slim\n" : "wide\n").getBytes(StandardCharsets.UTF_8));
             saveBundleMarker(server, player, ImageKind.SKULL_SKIN, ImageKind.SKULL_HEAD, ".skull.checksum");
         } else if (face != null) {
@@ -685,6 +857,7 @@ final class CollectedPlayerStore {
         if (cached != null) return cached;
         var files = new ArrayList<CatalogFile>();
         for (Path folder : index.directories(server)) {
+            migrateLegacyMetadata(folder);
             Path file = folder.resolve(CATALOG);
             if (!Files.isRegularFile(file)) continue;
             Catalog catalog = read(file);
@@ -732,7 +905,16 @@ final class CollectedPlayerStore {
                 decision.stamp() == null && !current.stamped() && !fallback.stamped()
                         ? (current.stamp() == null ? fallback.stamp() : current.stamp()) : decision.stamp(),
                 current.headLink() == null && !current.separate() ? fallback.headLink() : current.headLink(), current.separate(),
-                current.containerFound() || fallback.containerFound());
+                current.containerFound() || fallback.containerFound(),
+                mergeSkinMarks(current.skinMarks(), fallback.skinMarks()));
+    }
+
+    private static Map<String, SkinMark> mergeSkinMarks(Map<String, SkinMark> primary, Map<String, SkinMark> fallback) {
+        if ((primary == null || primary.isEmpty()) && (fallback == null || fallback.isEmpty())) return null;
+        var merged = new LinkedHashMap<String, SkinMark>();
+        if (fallback != null) merged.putAll(fallback);
+        if (primary != null) merged.putAll(primary);
+        return normalizeSkinMarks(merged);
     }
 
     private static long stampDecision(Player player) {

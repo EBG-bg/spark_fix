@@ -790,6 +790,11 @@ final class CollectPlayers {
         updatePlayer(client, serverKey, player.key(), server -> store.setIgnored(server, player, ignored));
     }
 
+    void setSkinMark(Minecraft client, String serverKey, CollectedPlayerStore.Player player,
+                     String skinKey, CollectedPlayerStore.SkinMark mark) {
+        updatePlayer(client, serverKey, player.key(), server -> store.setSkinMark(server, player, skinKey, mark));
+    }
+
     void setHeadLink(Minecraft client, String serverKey, CollectedPlayerStore.Player nameOnly, String tabKeyOrNull) {
         updatePlayer(client, serverKey, nameOnly.key(), server -> store.setHeadLink(server, nameOnly, tabKeyOrNull));
     }
