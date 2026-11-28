@@ -1,6 +1,21 @@
 # 2.1.10 前后端交接
 
-本分支已合入 2026-11-28 桌面交付的 P1–P3 前端修改，并保留本地完成的 8 项后端修复。2.1.10 正在准备发布，README 与 CHANGELOG 文案待维护者修改确认，尚未发布。
+本分支已合入 2026-11-28 桌面 `spark_fix.zip` 的单皮肤标记、历史选择和元数据整理，并保留此前 P1–P3 前端成果与 8 项本地后端修复。首次下载 SHA256 前缀为 `61be69a78ef1bb824`，重新下载为 `7b34814eb92696d1`；已逐字节核对全部 198 个项目文件，内容完全一致。2.1.10 尚未发布，文案和功能继续完善。
+
+## 本轮新功能接口（2026-11-28）
+
+1. `src/client/java/dev/codex/spark_fix/CollectPlayers.java`：`setSkinMark(Minecraft, String serverKey, Player, String skinKey, SkinMark) -> void`；传 `STAMPED` / `IGNORED` 设置标记，传 `null` 取消。
+2. `CollectedSkinHistory.java` 的 `Entry.markKey() -> String` 提供稳定图片键；`CollectedPlayerStore.Player.skinMark(String) -> SkinMark|null` 提供显示状态，前端不要直接枚举持久化 map。
+3. `CollectedPlayerStore.java` 的 `skinMarks` 保存在 `players.json`；内部 `CLEARED` 保留取消决定，查询仍返回 `null`。旧档案无需转换；备份需保留索引、`history/`、`meta/` 与冲突时留下的旧元数据。
+4. 写入继续走单线程磁盘队列：`stampPending(serverKey, playerKey)` 禁用重复操作，成功后由 `revision()/views()` 刷新，失败使用 `stampFailed(playerKey)`，保留已提交旧值并允许重试。
+5. 合并行标记覆盖显示但保留原头颅标记，解除关联后恢复各自记录；单皮肤标记不改变玩家主列表集邮/忽略状态。历史缺少原图时 `Entry.skin()` 返回 `null`，同皮肤有完整副本时优先使用完整副本。
+6. 新按钮与中英文 key 沿用本轮前端交付，无需新增入口；请补齐独立历史页的标记保存失败提示，以及详情页历史读取失败与真正空态的区分，重试可重新调用原接口。
+
+## 本轮审查与构建
+
+- 已修复：取消标记被旧目录重新合入、合并行修改导致原头颅标记丢失、元数据同名冲突直接删旧文件、整理失败被永久记为已完成，以及不完整历史副本遮住完整皮肤。
+- 元数据整理先复制校验后删源；内容冲突保留两份并警告。PNG 校验读取兼容两种位置，模型冲突优先匹配图片。元数据迁移与后台图片校验使用同一同步边界；可选清理失败不会中断新的校验文件提交。
+- 本轮仅使用 JDK 25 与项目 Gradle Wrapper 执行 `jar --console=plain`，构建成功；未运行自动化测试，未启动游戏或服务器，未打标签或发布。目标 Minecraft 26.2 Fabric，产物 `build/libs/spark_fix-2.1.10.jar`（1,563,668 字节，SHA256 `6aaf832d71026ace56f4da9bfa85888e51b0254ebf29e245d2ca7da1b68147c2`）；游戏内效果待用户实测。
 
 ## 已对接的接口
 
@@ -30,7 +45,7 @@
 - GUI 物品图集使用线程独立的嵌套深度计数，绘制退出时在 finally 中清理。
 - Xaero 路径点和聊天提示使用本地化结构名；查重、删除和清理兼容已有中英文名称。
 
-## 构建状态
+## 上一轮验证记录（本轮未重复执行）
 
 使用 JDK 25 和项目 Gradle Wrapper 执行 `gradlew.bat build --console=plain`，构建成功；Gradle `test` 任务为 `NO-SOURCE`。
 安装包为 `build/libs/spark_fix-2.1.10.jar`，目标 Minecraft 26.2 Fabric。

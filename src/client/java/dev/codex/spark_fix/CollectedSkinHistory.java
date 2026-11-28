@@ -14,6 +14,7 @@ final class CollectedSkinHistory {
     private static final Pattern PREVIEW = Pattern.compile("([0-9]{1,16})-([0-9a-f]{64})[.](head|face|stamp)[.]png");
     record Entry(long firstSeen, String hash, Preview preview, String kind, Path skin, PlayerModelType model) {
         int size() { return kind.equals("face") ? CollectedPlayerImages.FACE_SIZE : CollectedPlayerImages.HEAD_SIZE; }
+        String markKey() { return CollectedPlayerStore.skinMarkKey(kind, hash); }
     }
 
     void replace(CollectedPlayerStore store, Server s, Player p, ImageKind kind, byte[] raw, byte[] head,
@@ -52,16 +53,21 @@ final class CollectedSkinHistory {
             }
             for (Path archive : store.archiveDirectories(s)) {
                 Path archiveDir = archive.resolve("history").resolve(owner.key());
-                if (Files.isDirectory(archiveDir)) try (var files = Files.newDirectoryStream(archiveDir, "*.png")) {
-                    for (Path file : files) {
-                        var m = PREVIEW.matcher(file.getFileName().toString());
-                        if (!m.matches() || !Files.isRegularFile(file)) continue;
-                        long date = Long.parseLong(m.group(1));
-                        String kind = m.group(3), hash = m.group(2);
-                        Path raw = kind.equals("head") ? archiveDir.resolve(date + "-" + hash + ".skin.png") : null;
-                        PlayerModelType model = raw == null ? null : readModel(archiveDir.resolve(date + "-" + hash + ".model"));
-                        Entry e = new Entry(date, hash, new Preview(file, Files.getLastModifiedTime(file).toMillis()), kind, raw, model);
-                        unique.merge(kind + hash, e, (a,b) -> a.firstSeen <= b.firstSeen ? a : b);
+                if (Files.isDirectory(archiveDir)) {
+                    migrateLegacyModels(archiveDir);
+                    try (var files = Files.newDirectoryStream(archiveDir, "*.png")) {
+                        for (Path file : files) {
+                            var m = PREVIEW.matcher(file.getFileName().toString());
+                            if (!m.matches() || !Files.isRegularFile(file)) continue;
+                            long date = Long.parseLong(m.group(1));
+                            String kind = m.group(3), hash = m.group(2);
+                            Path raw = kind.equals("head") ? archiveDir.resolve(date + "-" + hash + ".skin.png") : null;
+                            if (raw != null && !Files.isRegularFile(raw)) raw = null;
+                            PlayerModelType model = raw == null ? null : readModel(
+                                    CollectedPlayerStore.existingMetaPath(archiveDir, date + "-" + hash + ".model"));
+                            Entry e = new Entry(date, hash, new Preview(file, Files.getLastModifiedTime(file).toMillis()), kind, raw, model);
+                            unique.merge(kind + hash, e, CollectedSkinHistory::mergeEntry);
+                        }
                     }
                 }
             }
@@ -79,6 +85,14 @@ final class CollectedSkinHistory {
             }
         }
         return unique.values().stream().sorted(Comparator.comparingLong(Entry::firstSeen).reversed().thenComparing(Entry::hash)).toList();
+    }
+    private static Entry mergeEntry(Entry a, Entry b) {
+        Entry earlier = a.firstSeen() <= b.firstSeen() ? a : b;
+        Entry other = earlier == a ? b : a;
+        // A copied preview-only record must not hide the full skin in another linked archive.
+        Entry complete = earlier.skin() == null && other.skin() != null ? other : earlier;
+        PlayerModelType model = complete.model() == null ? other.model() : complete.model();
+        return new Entry(earlier.firstSeen(), earlier.hash(), complete.preview(), earlier.kind(), complete.skin(), model);
     }
     private static Path directory(CollectedPlayerStore store, Server server, Player player) {
         return store.directory(server).resolve("history").resolve(player.key());
@@ -110,8 +124,20 @@ final class CollectedSkinHistory {
         if (full) {
             if (!Files.isRegularFile(dir.resolve(stem + ".head.png")))
                 CollectedPlayerStore.write(dir.resolve(stem + ".head.png"), head == null ? CollectedPlayerImages.head(raw) : head);
-            if (model != null) CollectedPlayerStore.writeIfChanged(dir.resolve(stem + ".model"),
-                    (model == PlayerModelType.SLIM ? "slim\n" : "wide\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            if (model != null) {
+                CollectedPlayerStore.writeMetadata(dir, stem + ".model",
+                        (model == PlayerModelType.SLIM ? "slim\n" : "wide\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+        }
+    }
+    private static void migrateLegacyModels(Path archiveDir) {
+        Path metaDir = archiveDir.resolve(CollectedPlayerStore.META_DIR);
+        try (var models = Files.newDirectoryStream(archiveDir, "*.model")) {
+            for (Path modelFile : models) {
+                if (Files.isRegularFile(modelFile)) CollectedPlayerStore.moveToMetaDir(modelFile, metaDir);
+            }
+        } catch (IOException | DirectoryIteratorException failure) {
+            SparkFixClient.LOGGER.warn("Could not tidy legacy skin history models in {}; keeping legacy files", archiveDir, failure);
         }
     }
     private static PlayerModelType readModel(Path file) throws IOException {

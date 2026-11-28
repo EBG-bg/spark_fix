@@ -20,13 +20,16 @@ final class CollectSkinHistoryScreen extends Screen {
     private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm").withZone(ZoneId.systemDefault());
     private final Screen parent;
     private final String server;
-    private final CollectedPlayerStore.Player player;
+    private final CollectPlayers collector = CollectPlayers.get();
+    private CollectedPlayerStore.Player player;
+    private boolean deleted;
+    private long lastRevision = Long.MIN_VALUE;
     private CollectedPlayerTextures textures;
     private CollectedPlayerModelPreview modelPreview;
     private List<CollectedSkinHistory.Entry> entries = List.of();
-    private Button prev, viewButton, next;
+    private Button prev, viewButton, next, stampButton, ignoreButton;
     private int current;
-    private int panelLeft, panelWidth, imageSize, imageTop, footerY;
+    private int panelLeft, panelWidth, imageSize, imageTop, footerY, markRowY;
     private static boolean prefer3dView;
     private boolean loading, failed, rawView = true, rotatingPreview;
     private int request;
@@ -49,8 +52,19 @@ final class CollectSkinHistoryScreen extends Screen {
         panelWidth = Math.max(1, Math.min(500, width - 32));
         panelLeft = (width - panelWidth) / 2;
         footerY = height - 29;
-        imageSize = Math.max(1, Math.min(160, Math.min(panelWidth - 32, height - 132)));
-        imageTop = Math.max(38, (height - imageSize - 32) / 2 - 2);
+        markRowY = footerY - 26;
+        imageSize = Math.max(1, Math.min(148, Math.min(panelWidth - 32, height - 160)));
+        imageTop = Math.max(38, (markRowY - 38 - imageSize - 28) / 2 + 38);
+        int markGap = 6;
+        int markWidth = Math.max(1, Math.min(130, (panelWidth - markGap) / 2));
+        int markLeft = width / 2 - markWidth - markGap / 2;
+        stampButton = addRenderableWidget(new SettingsButton(markLeft, markRowY, markWidth, 18,
+                text("skin_mark_stamp_btn"), () -> toggleSkinMark(CollectedPlayerStore.SkinMark.STAMPED)));
+        stampButton.setTooltip(Tooltip.create(text("skin_mark_stamp_hint")));
+        ignoreButton = addRenderableWidget(new SettingsButton(markLeft + markWidth + markGap, markRowY, markWidth, 18,
+                text("skin_mark_ignore_btn"), () -> toggleSkinMark(CollectedPlayerStore.SkinMark.IGNORED)));
+        ignoreButton.setTooltip(Tooltip.create(text("skin_mark_ignore_hint")));
+
         int gap = panelWidth >= 200 ? 4 : 2;
         int buttonWidth = Math.max(1, (panelWidth - gap * 3) / 4);
         boolean compact = buttonWidth < Math.max(font.width(text("history_prev")), font.width(text("history_next"))) + 12;
@@ -67,10 +81,11 @@ final class CollectSkinHistoryScreen extends Screen {
         int doneWidth = Math.max(1, panelWidth - 3 * (buttonWidth + gap));
         addRenderableWidget(new SettingsButton(doneX, footerY, doneWidth, 20,
                 CommonComponents.GUI_DONE, this::onClose));
+        syncPlayerFromCollector();
         int generation = ++request;
         loading = true;
         update();
-        CollectPlayers.get().history(server, player).whenComplete((list, error) -> minecraft.execute(() -> {
+        collector.history(server, player).whenComplete((list, error) -> minecraft.execute(() -> {
             if (request != generation) return;
             loading = false; failed = error != null;
             if (error != null) SparkFixClient.LOGGER.warn("Could not open collected skin history for {}", player.key(), error);
@@ -81,6 +96,17 @@ final class CollectSkinHistoryScreen extends Screen {
             loadModelPreview();
         }));
     }
+    private void syncPlayerFromCollector() {
+        lastRevision = collector.revision();
+        var target = collector.target();
+        if (target == null || !server.equals(target.key())) return;
+        var latest = collector.views().stream()
+                .filter(row -> player.key().equals(row.player().key())).findFirst().orElse(null);
+        if (latest != null) {
+            player = latest.player();
+            deleted = latest.deleted();
+        }
+    }
     private void move(int delta) {
         current = Math.clamp(current + delta, 0, Math.max(0, entries.size() - 1));
         rawView = resolveRawView(currentSkin() != null, prefer3dView, SparkFixConfig.collectPlayersShowOriginalSkin());
@@ -88,12 +114,21 @@ final class CollectSkinHistoryScreen extends Screen {
         loadModelPreview();
     }
     private java.nio.file.Path currentSkin() { return entries.isEmpty() ? null : entries.get(current).skin(); }
+    private CollectedSkinHistory.Entry currentEntry() { return entries.isEmpty() ? null : entries.get(current); }
     private void toggleView() {
         if (currentSkin() == null || !SparkFixConfig.collectPlayersShowOriginalSkin()) return;
         prefer3dView = !prefer3dView;
         rawView = resolveRawView(true, prefer3dView, true);
         update();
         loadModelPreview();
+    }
+    private void toggleSkinMark(CollectedPlayerStore.SkinMark targetMark) {
+        var entry = currentEntry();
+        if (entry == null || deleted || collector.stampPending(server, player.key())) return;
+        var existing = player.skinMark(entry.markKey());
+        var next = existing == targetMark ? null : targetMark;
+        collector.setSkinMark(minecraft, server, player, entry.markKey(), next);
+        update();
     }
     private void update() {
         boolean allowOriginal = SparkFixConfig.collectPlayersShowOriginalSkin();
@@ -102,8 +137,23 @@ final class CollectSkinHistoryScreen extends Screen {
         viewButton.active = !loading && allowOriginal && currentSkin() != null;
         viewButton.setMessage(text(rawView ? "history_view_3d" : "history_view_original"));
         viewButton.setTooltip(Tooltip.create(text(allowOriginal ? "history_view_toggle" : "history_view_original_disabled")));
+        var entry = currentEntry();
+        boolean hasEntry = !loading && !failed && entry != null;
+        boolean canMark = hasEntry && !deleted && !collector.stampPending(server, player.key());
+        var mark = entry == null ? null : player.skinMark(entry.markKey());
+        stampButton.visible = ignoreButton.visible = hasEntry;
+        stampButton.active = ignoreButton.active = canMark;
+        stampButton.setMessage(text(mark == CollectedPlayerStore.SkinMark.STAMPED ? "skin_mark_stamped_btn" : "skin_mark_stamp_btn"));
+        ignoreButton.setMessage(text(mark == CollectedPlayerStore.SkinMark.IGNORED ? "skin_mark_ignored_btn" : "skin_mark_ignore_btn"));
     }
-    @Override public void tick() { if (modelPreview != null) modelPreview.tick(); }
+    @Override public void tick() {
+        collector.refreshViews(minecraft);
+        if (lastRevision != collector.revision()) {
+            syncPlayerFromCollector();
+            update();
+        }
+        if (modelPreview != null) modelPreview.tick();
+    }
     @Override public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
         if (!rawView && modelPreview != null && event.button() == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
             int x = (width - imageSize) / 2, y = imageTop;
@@ -162,11 +212,18 @@ final class CollectSkinHistoryScreen extends Screen {
                 }
             }
         }
+        var mark = player.skinMark(e.markKey());
+        if (mark != null) {
+            CollectPlayerDetailsScreen.drawSkinMarkBadge(g, x + imageSize - 3, y + imageSize - 3, mark);
+        }
         int labelY = y + imageSize + 8;
         String kind = IntegrationSettingsStyle.fit(font,
                 text("history_" + e.kind(), current + 1, entries.size()).getString(), panelWidth - 24);
+        String markKey = mark == CollectedPlayerStore.SkinMark.STAMPED ? "skin_mark_stamped"
+                : mark == CollectedPlayerStore.SkinMark.IGNORED ? "skin_mark_ignored" : "skin_mark_none";
         String date = IntegrationSettingsStyle.fit(font,
-                text("history_date", DATE.format(Instant.ofEpochMilli(e.firstSeen()))).getString(), panelWidth - 24);
+                text("history_date", DATE.format(Instant.ofEpochMilli(e.firstSeen()))).getString()
+                        + "  ·  " + text("skin_mark_status_line", text(markKey)).getString(), panelWidth - 24);
         g.centeredText(font, kind, width / 2, labelY, IntegrationSettingsStyle.TITLE);
         g.centeredText(font, date, width / 2, labelY + font.lineHeight + 3, IntegrationSettingsStyle.SECONDARY);
     }
