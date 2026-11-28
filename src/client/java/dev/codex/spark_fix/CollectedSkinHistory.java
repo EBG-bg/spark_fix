@@ -130,6 +130,29 @@ final class CollectedSkinHistory {
             }
         }
     }
+    boolean ownsSkin(CollectedPlayerStore store, Server server, Player owner, String skinKey) throws IOException {
+        if (owner == null || !isValidSkinMarkKey(skinKey)) return false;
+        int colon = skinKey.indexOf(':');
+        String kind = skinKey.substring(0, colon);
+        String hash = skinKey.substring(colon + 1);
+        String suffix = "." + kind + ".png";
+        for (Path archive : store.archiveDirectories(server)) {
+            if (kind.equals("stamp")) {
+                Path stamp = archive.resolve(owner.key() + "." + ImageKind.STAMP.suffix + ".png");
+                if (Files.isRegularFile(stamp) && hash.equals(pixelHash(read(stamp, ImageKind.STAMP)))) return true;
+                continue;
+            }
+            Path archiveDir = archive.resolve("history").resolve(owner.key());
+            if (!Files.isDirectory(archiveDir)) continue;
+            try (var matches = Files.newDirectoryStream(archiveDir, "*-" + hash + suffix)) {
+                for (Path match : matches) {
+                    if (PREVIEW.matcher(match.getFileName().toString()).matches() && Files.isRegularFile(match)) return true;
+                }
+            }
+        }
+        return false;
+    }
+
     private static void migrateLegacyModels(Path archiveDir) {
         Path metaDir = archiveDir.resolve(CollectedPlayerStore.META_DIR);
         try (var models = Files.newDirectoryStream(archiveDir, "*.model")) {

@@ -263,6 +263,26 @@ final class CollectedPlayerStore {
             complete = false;
             SparkFixClient.LOGGER.warn("Could not tidy legacy collection metadata in {}; keeping legacy files", folder, failure);
         }
+        Path historyRoot = folder.resolve("history");
+        if (Files.isDirectory(historyRoot)) {
+            try (var playerDirs = Files.newDirectoryStream(historyRoot)) {
+                for (Path playerDir : playerDirs) {
+                    if (!Files.isDirectory(playerDir)) continue;
+                    Path historyMeta = playerDir.resolve(META_DIR);
+                    try (var models = Files.newDirectoryStream(playerDir, "*.model")) {
+                        for (Path modelFile : models) {
+                            if (Files.isRegularFile(modelFile) && !moveToMetaDir(modelFile, historyMeta)) complete = false;
+                        }
+                    } catch (IOException | java.nio.file.DirectoryIteratorException failure) {
+                        complete = false;
+                        SparkFixClient.LOGGER.warn("Could not tidy legacy history models in {}; keeping legacy files", playerDir, failure);
+                    }
+                }
+            } catch (IOException | java.nio.file.DirectoryIteratorException failure) {
+                complete = false;
+                SparkFixClient.LOGGER.warn("Could not scan history directory {}", historyRoot, failure);
+            }
+        }
         if (complete) migratedMetadataDirs.add(folder);
     }
 
@@ -546,10 +566,16 @@ final class CollectedPlayerStore {
         Catalog entry = catalog(server);
         Player player = requirePlayer(entry, observed);
         if (entry.isDeleted(player.key())) return;
+        Player head = headLinks(entry).get(player.key());
+        boolean headOwns = head != null && history.ownsSkin(this, entry.server(), head, skinKey);
         var updated = new LinkedHashMap<>(entry.players());
         updated.put(player.key(), player.withSkinMark(skinKey, mark));
-        // Override the merged view without erasing the head's original mark. Unlinking
-        // remains reversible, while CLEARED masks an inherited mark on the merged row.
+        // Persist the same decision on the actual head owner so it survives unlinking.
+        // Keep a decision on the account too: CLEARED must not mask a newly stamped head,
+        // and cancelling must continue to mask marks imported from older linked archives.
+        if (head != null && (headOwns || (mark == null || mark == SkinMark.CLEARED) && head.skinMark(skinKey) != null)) {
+            updated.put(head.key(), head.withSkinMark(skinKey, mark));
+        }
         if (!updated.equals(entry.players())) saveCatalog(new Catalog(entry.server(), updated, entry.motd(), entry.deleted()));
     }
 

@@ -3,8 +3,7 @@
   <h1>spark_fix</h1>
   <p>面向 <strong>Minecraft 26.2 Fabric 客户端</strong> 的兼容修复与实用工具整合模组</p>
   <p>
-    <a href="https://github.com/EBG-bg/spark_fix/releases/tag/v2.1.9"><img src="https://img.shields.io/badge/Release-v2.1.9-38bdf8?style=flat-square" alt="Release v2.1.9" /></a>
-    <img src="https://img.shields.io/badge/Dev-2.1.10-a78bfa?style=flat-square" alt="Dev 2.1.10" />
+    <a href="https://github.com/EBG-bg/spark_fix/releases/tag/v2.1.10"><img src="https://img.shields.io/badge/Release-v2.1.10-38bdf8?style=flat-square" alt="Release v2.1.10" /></a>
     <img src="https://img.shields.io/badge/Minecraft-26.2%20Fabric-22c55e?style=flat-square" alt="Minecraft 26.2 Fabric" />
     <img src="https://img.shields.io/badge/Java-25-f59e0b?style=flat-square" alt="Java 25" />
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-CC0--1.0-64748b?style=flat-square" alt="License CC0-1.0" /></a>
@@ -20,7 +19,7 @@
 </div>
 
 > [!NOTE]
-> 本模组源自 `warmaislandfix`，最初用于 [沃玛岛服务器](https://www.warma.fans/mc)。未触发目标问题时尽量保持原版与原模组行为；当前公开版本为 **2.1.9**，源码分支为 **2.1.10 测试构建**。
+> 本模组源自 `warmaislandfix`，最初用于 [沃玛岛服务器](https://www.warma.fans/mc)。未触发目标问题时尽量保持原版与原模组行为。本页说明 **2.1.10**，公开下载以 GitHub Releases 为准。
 > 本项目为纯 AI 制作（README 仅做轻度人工调整），作者：**DianBing、Codex**。
 
 <a id="features"></a>
@@ -44,7 +43,7 @@
 | 模块 | 说明 | 入口与特色 |
 | --- | --- | --- |
 | 🎵 **adofaigo** | 在暂停菜单快速启动 `adofai` | 右键短按精确输入 0–60 秒延迟；**右键长按并横向拖动**快速调节延迟，物品栏上方显示倒计时与窗口检测。 |
-| 📖 **REI Recipe Bridge** | 向 REI 补充原版与服务器已解锁配方 | 独立开关控制原版配方 / 自动捕获；缓存分段压缩、后台异步恢复，支持「缓存整理」清理无用旧分段。 |
+| 📖 **REI Recipe Bridge** | 向 REI 补充原版与服务器已解锁配方 | 独立开关控制原版配方 / 自动捕获；已启用桥接时，局内切换自动捕获即时生效，恢复历史无需重连；缓存分段压缩、后台异步恢复，支持「缓存整理」清理无用旧分段。 |
 | 📐 **投影设置** | 整合 Litematica 及附属配置面板 | 每行 1–5 张自适应卡片、右键收藏、拖拽排序、多关键词与自定义别名搜索、自制调色板与独立滚轮速度（最高 4×）。 |
 | 🧭 **Structure Finder** | 无需种子查找已加载地形中的原版结构 | 暂停菜单入口、50%–100% 相似度、暂停/继续与附近 9×9 补扫、失败区块自动重试、右下角进度条与 Xaero 路径点联动。 |
 | 🗂️ **Collect Players** | 收集指定服务器玩家皮肤与头颅（2.1.10） | 支持运行时 3D 模型预览（含双层帽层、ETF/EMF 兼容）、单张皮肤独立集邮/忽略标记、拖入图片导入合影、回收站与多服切换。 |
@@ -52,9 +51,9 @@
 <details>
 <summary><strong>🗂️ 展开查看 Collect Players 详细用法与目录结构</strong></summary>
 
-1. **选服与收集**：启用后立即生效，可从设置页或暂停菜单（Structure Finder 旁头像按钮）打开。顶部切换列表支持查看多服历史档案（离线可看，不切换当前连接）；选服自动拉取公开样本，进服后自动记录 TAB 名单与玩家头颅。
+1. **选服与收集**：启用后立即生效，可从暂停菜单（Structure Finder 旁头像按钮）打开。顶部切换列表支持查看多服历史档案（离线可看，不切换当前连接）；选服自动拉取公开样本，进服后自动记录 TAB 名单与玩家头颅。
 2. **头颅自动关联与解绑**：背包、容器与准星指向的带归属头颅会自动建档；UUID 一致时上线补齐，仅有名称且本服 TAB 存在唯一同名账号时自动关联。在详情页手动「解除关联」后两份档案各自独立保留，列表不再提示「待确认」，但仍可在详情页手动重连。容器首次出现未集邮头颅时会弹窗询问是否全部标记。
-3. **3D 预览与单皮肤标记**：详情页与皮肤历史采用运行时 3D 玩家模型预览（可拖动旋转，检测 ETF 特性时优先 ETF，否则允许 EMF / FA+ 动画）。可在设置中关闭「显示皮肤原图（扩展图文件）」仅保留 3D 与纪念头像。在详情页与皮肤历史中可对**每张独立历史皮肤**单独标记「已集邮」或「已忽略」（带角标提示），**仅记录在档案/历史内，不影响主界面玩家的集邮进度与筛选结果**。
+3. **3D 预览与单皮肤标记**：详情页与皮肤历史采用运行时 3D 玩家模型预览（可拖动旋转，检测 ETF 特性时优先 ETF，否则允许 EMF / FA+ 动画）。详情页可点击历史入口或按 **H** 查看换肤记录；设置中可关闭「显示皮肤原图（扩展图文件）」仅保留 3D 与纪念头像。在详情页与皮肤历史中可对**每张独立历史皮肤**单独标记「已集邮」或「已忽略」（带角标提示），**不影响主界面玩家的集邮进度与筛选结果**。合并档案中的标记同步到对应皮肤所属的头颅档案，解除关联后保留；取消决定也会保存，合入旧目录不会重新勾回。
 4. **备注、合影与回收站**：勾选集邮会冻结当时的纪念头像与日期；支持保存备注、选取 `screenshots/` 截图，或直接向详情页 / 合影选择页**拖入本地图片**自动导入为 PNG。移入回收站后不会在重遇时自动恢复，可随时从回收站还原。
 5. **目录结构（`config/spark_fix/collected/`）**：
    - `servers.json`：服务器地址、目录映射、地址别名与上次选择（支持整目录复制迁移与链条按钮重连旧档案）。
@@ -84,7 +83,7 @@
 
 - 收藏项与其他设置可独立搜索、按分类筛选并各自切换「只看已修改」；宽屏显示分类标签，窄屏自动折叠为下拉菜单。
 - 数字输入框在按 Enter、失焦或切回滑条后校验生效，无效值自动恢复原值并提示允许范围；关闭设置页或切换子页时保存，失败时列出未保存项并提供重试。
-- 打印机设置按模组来源自动分分支保存至 `config/spark_fix/printer-settings.json`（当前生效值仍写入 `config/litematica-printer.json`）。
+- 打印机设置按模组来源分支保存至 `config/spark_fix/printer-settings.json`（当前生效值仍写入 `config/litematica-printer.json`）；归档写入失败时保留原主配置，修复目录后可重试。
 - 个人别名保存在 `config/spark_fix/常用别名_自定义.json`；可将 [常用别名_默认_蓝图.json](_artifacts/config-presets/2026-09-27/常用别名_默认_蓝图.json) 放入 `config/spark_fix/` 追加搜索词，自制格式见 [别名包说明](_artifacts/config-presets/README.md)。
 
 </details>
@@ -92,11 +91,14 @@
 <details>
 <summary><strong>📝 展开查看 2.1.10 / 2.1.9 更新要点</strong></summary>
 
-**2.1.10 测试构建**
+**2.1.10**
 - 划船允许使用物品（含烟花）及方块/实体交互；修复 Iris 1.11.2 GUI 物品图集深度冲突；修复 REI 26.2.820 本地回退/重载后已解锁配方打不开的问题。
 - Structure Finder 暂停状态跨重启保留，补齐结果与打印机配置写入中断保护。
 - Adofai 按钮支持右键短按精确输入、长按拖动快速调延迟；统一设置页、档案页、皮肤历史与投影编辑器的视觉与保存失败回滚保护。
-- Collect Players 升级为运行时 3D 玩家模型预览（含帽层、ETF/EMF 兼容），新增「显示皮肤原图」开关、拖入图片导入合影、单张皮肤独立集邮/忽略标记，以及 `meta/` 元数据子目录自动整理；容器发现未集邮头颅改为弹窗询问。
+- Collect Players 新增运行时 3D 玩家模型预览（含帽层、ETF/EMF 兼容）、「显示皮肤原图」开关、拖入图片导入合影、单张皮肤独立集邮/忽略标记，以及 `meta/` 元数据子目录自动整理；容器发现未集邮头颅先弹窗询问。
+- 详情页增加 H 快捷键查看皮肤历史，历史页保存失败可重试；完善 ETF 预览纹理释放、HD 头像采样、档案合并和元数据冲突保护。
+
+完整记录见 [CHANGELOG.md](CHANGELOG.md)。
 
 **2.1.9 公开版**
 - 新增「补丁监视」与一键复制诊断；Structure Finder 新增暂停/继续、附近补扫与单区块自动重试。
@@ -107,13 +109,13 @@
 <a id="install"></a>
 ## ⬇️ 下载与安装
 
-- **公开版下载**：[spark_fix-2.1.9.jar](https://github.com/EBG-bg/spark_fix/releases/download/v2.1.9/spark_fix-2.1.9.jar) · [GitHub Releases](https://github.com/EBG-bg/spark_fix/releases)
+- **公开版下载**：[spark_fix-2.1.10.jar](https://github.com/EBG-bg/spark_fix/releases/download/v2.1.10/spark_fix-2.1.10.jar) · [GitHub Releases](https://github.com/EBG-bg/spark_fix/releases)
 - **环境要求**：**Java 25** · **Minecraft 26.2** · **Fabric Loader `>= 0.19.3`** · 对应版本 **Fabric API**
 
 1. 将 `spark_fix` JAR 放入客户端 `mods/` 目录。
 2. 停用旧版 `warmaislandfix`、独立版 `adofaigo` 和 `REI Recipe Bridge`。
 3. 按需安装 Mod Menu、REI、Xaero、Litematica / MaLiLib 等目标模组；`owo-lib 0.13.1+26.2` 为可选界面美化依赖，未安装也可使用全部功能。
-4. 升级时直接替换 JAR，保留实例 `config/` 目录即可。
+4. 升级时直接替换 JAR，保留实例 `config/`。跨实例迁移 Collect Players 时复制完整 `config/spark_fix/collected/`；合影还需保留 `screenshots/` 中被引用的图片。
 
 <a id="storage"></a>
 ## 📁 配置文件一览

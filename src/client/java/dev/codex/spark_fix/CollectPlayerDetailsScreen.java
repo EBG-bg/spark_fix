@@ -60,7 +60,7 @@ final class CollectPlayerDetailsScreen extends Screen {
     private CollectedPlayerStore.Player linkTarget;
     private boolean present;
     private int left, panelWidth, footer, portraitColumn, portraitSize;
-    private Button portraitButton, copyUuidButton, linkButton, skinStampButton, skinIgnoreButton;
+    private Button portraitButton, copyUuidButton, linkButton, skinStampButton, skinIgnoreButton, historyButton;
     private Button photosButton, openPhotoButton, removePhotoButton, saveButton;
     private EditBox noteField;
     private String note;
@@ -124,6 +124,9 @@ final class CollectPlayerDetailsScreen extends Screen {
                 Math.max(1, identityWidth - identityButtonWidth - 4), 18,
                 text("skin_mark_ignore_btn"), () -> toggleSkinMark(CollectedPlayerStore.SkinMark.IGNORED)));
         skinIgnoreButton.setTooltip(Tooltip.create(text("skin_mark_ignore_hint")));
+        historyButton = addRenderableWidget(new SettingsButton(identityX, 98, identityWidth, 18,
+                text("history_open"), this::openSkinHistory));
+        historyButton.setTooltip(Tooltip.create(text("history_open")));
 
         noteField = addRenderableWidget(new SettingsSearchBox(font, left, footer - 60, panelWidth, 20,
                 text("detail_note"), text("detail_note_hint")));
@@ -267,6 +270,12 @@ final class CollectPlayerDetailsScreen extends Screen {
                 text(skinMark == CollectedPlayerStore.SkinMark.STAMPED ? "skin_mark_stamped_btn" : "skin_mark_stamp_btn")));
         skinIgnoreButton.setMessage(fitButton(skinIgnoreButton,
                 text(skinMark == CollectedPlayerStore.SkinMark.IGNORED ? "skin_mark_ignored_btn" : "skin_mark_ignore_btn")));
+        int historyBottomLimit = hasDetails ? footer - 64 : footer - 18;
+        int identityWidth = Math.max(1, panelWidth - portraitColumn - 10);
+        boolean showHistoryFallback = !showSkinPanel && identityWidth >= 48 && 98 + 18 <= historyBottomLimit;
+        historyButton.visible = showHistoryFallback;
+        historyButton.active = showHistoryFallback && present;
+        if (showHistoryFallback) fitAction(historyButton, text("history_open"));
 
         noteField.visible = hasDetails;
         noteField.setEditable(editable && !pending);
@@ -341,6 +350,11 @@ final class CollectPlayerDetailsScreen extends Screen {
         var next = current == targetMark ? null : targetMark;
         collector.setSkinMark(minecraft, serverKey, view.player(), entry.markKey(), next);
         updateControls();
+    }
+
+    private void openSkinHistory() {
+        if (!present) return;
+        minecraft.setScreenAndShow(new CollectSkinHistoryScreen(this, serverKey, view.player()));
     }
 
     private String savedNote() {
@@ -841,6 +855,9 @@ final class CollectPlayerDetailsScreen extends Screen {
                 }
                 if (modelPreview != null && entry.skin() != null
                         && modelPreview.draw(graphics, x, y, portraitSize, mouseX, mouseY, delta)) {
+                    if (!rotatingPortrait && mouseX >= x && mouseX < x + portraitSize && mouseY >= y && mouseY < y + portraitSize) {
+                        graphics.setTooltipForNextFrame(font, text("detail_drag_rotate"), mouseX, mouseY);
+                    }
                     return;
                 }
                 var skinPreview = entry.skin() == null ? null : new CollectedPlayerStore.Preview(entry.skin(), entry.firstSeen());
@@ -873,6 +890,9 @@ final class CollectPlayerDetailsScreen extends Screen {
             if ((portrait.kind() == PortraitKind.LATEST || portrait.kind() == PortraitKind.SKULL)
                     && modelPreview != null
                     && modelPreview.draw(graphics, x, y, portraitSize, mouseX, mouseY, delta)) {
+                if (!rotatingPortrait && mouseX >= x && mouseX < x + portraitSize && mouseY >= y && mouseY < y + portraitSize) {
+                    graphics.setTooltipForNextFrame(font, text("detail_drag_rotate"), mouseX, mouseY);
+                }
                 return;
             }
             if ((portrait.kind() == PortraitKind.LATEST || portrait.kind() == PortraitKind.SKULL)
@@ -1047,6 +1067,14 @@ final class CollectPlayerDetailsScreen extends Screen {
             return true;
         }
         return super.mouseReleased(event);
+    }
+
+    @Override public boolean keyPressed(KeyEvent event) {
+        if (event.key() == GLFW.GLFW_KEY_H && present && (noteField == null || !noteField.isFocused())) {
+            openSkinHistory();
+            return true;
+        }
+        return super.keyPressed(event);
     }
 
     private void line(GuiGraphicsExtractor graphics, Component label, int x, int y, int space, int mouseX, int mouseY, int color) {
