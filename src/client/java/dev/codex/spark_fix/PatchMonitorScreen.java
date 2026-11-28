@@ -62,9 +62,17 @@ final class PatchMonitorScreen extends Screen {
         search.setResponder(value -> { query = value; resetRows(); });
         var filter = Checkbox.builder(filterLabel, font).pos(right - filterWidth, searchY + 1).maxWidth(filterWidth)
                 .selected(attentionOnly).onValueChange((box, value) -> {
+                    boolean previous = attentionOnly;
                     attentionOnly = value;
                     SparkFixConfig.setPatchMonitorAttentionOnly(value);
-                    SettingsSaveFeedback.saveNow();
+                    if (!SettingsSaveFeedback.saveNow()) {
+                        SparkFixConfig.setPatchMonitorAttentionOnly(previous);
+                        attentionOnly = previous;
+                        resetRows();
+                        if (minecraft != null) minecraft.execute(this::rebuildWidgets);
+                        else rebuildWidgets();
+                        return;
+                    }
                     resetRows();
                 }).build();
         filter.setTooltip(Tooltip.create(text("filter_help")));

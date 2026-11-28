@@ -110,9 +110,13 @@ public final class AdofoigoIconButton extends Button {
             if (!longPress) {
                 Minecraft.getInstance().setScreenAndShow(new AdofoigoLaunchDelayScreen(parent));
             } else if (chosenDelay != SparkFixConfig.adofaigoLaunchDelaySeconds()) {
+                int previous = SparkFixConfig.adofaigoLaunchDelaySeconds();
                 SparkFixConfig.setAdofoigoLaunchDelaySeconds(chosenDelay);
-                SettingsSaveFeedback.saveNow();
-                refreshDelayTooltip();
+                if (SettingsSaveFeedback.saveNow()) {
+                    refreshDelayTooltip();
+                } else {
+                    SparkFixConfig.setAdofoigoLaunchDelaySeconds(previous);
+                }
             }
             return false;
         });
@@ -147,8 +151,6 @@ public final class AdofoigoIconButton extends Button {
         if (System.nanoTime() - rightPressStarted < LONG_PRESS_NANOS) return false;
         if (!dragActive) {
             dragActive = true;
-            dragAnchorX = mouseX;
-            dragStartDelay = previewDelay;
             bubble = createAlignedBubble(screen, dragAnchorX, dragStartDelay);
         } else if (bubble == null && screen != null) {
             bubble = createAlignedBubble(screen, dragAnchorX, dragStartDelay);

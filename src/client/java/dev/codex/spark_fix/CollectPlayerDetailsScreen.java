@@ -16,6 +16,8 @@ import net.minecraft.util.Util;
 import org.lwjgl.glfw.GLFW;
 
 import javax.imageio.ImageIO;
+import javax.imageio.ImageReader;
+import javax.imageio.stream.ImageInputStream;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.nio.file.AtomicMoveNotSupportedException;
@@ -29,6 +31,7 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -63,6 +66,8 @@ final class CollectPlayerDetailsScreen extends Screen {
     private String photo;
     private static final long MAX_IMPORT_SOURCE_BYTES = 24L * 1024L * 1024L;
     private static final long MAX_IMPORT_PNG_BYTES = 16L * 1024L * 1024L;
+    private static final int MAX_IMPORT_IMAGE_DIMENSION = 8192;
+    private static final long MAX_IMPORT_IMAGE_PIXELS = 33_554_432L;
     private DetailsDraft submission;
     private boolean photoMissing;
     private boolean photoImporting;
@@ -82,6 +87,7 @@ final class CollectPlayerDetailsScreen extends Screen {
     }
 
     @Override protected void init() {
+        clearDropStatus();
         if (textures == null) textures = new CollectedPlayerTextures(minecraft);
         panelWidth = Math.max(1, Math.min(460, width - 32));
         left = (width - panelWidth) / 2;
@@ -106,7 +112,7 @@ final class CollectPlayerDetailsScreen extends Screen {
                 text("detail_note"), text("detail_note_hint")));
         noteField.setMaxLength(CollectedPlayerStore.MAX_STAMP_NOTE);
         noteField.setValue(note);
-        noteField.setResponder(value -> { note = value; updateControls(); });
+        noteField.setResponder(value -> { note = value; clearDropStatus(); updateControls(); });
         int photoColumn = Math.max(1, (panelWidth - 8) / 3);
         int removePhotoWidth = Math.max(1, panelWidth - 2 * (photoColumn + 4));
         photosButton = addRenderableWidget(new SettingsButton(left, footer - 26, photoColumn, 18,
@@ -238,11 +244,15 @@ final class CollectPlayerDetailsScreen extends Screen {
         return !new DetailsDraft(note.strip(), photo).equals(acknowledged ? submission : savedDetails());
     }
 
+    private void clearDropStatus() {
+        dropStatus = null;
+        dropStatusError = false;
+    }
+
     private void choosePhoto(String filename) {
         photo = filename;
         photoMissing = false;
-        dropStatus = null;
-        dropStatusError = false;
+        clearDropStatus();
         if (textures != null) textures.invalidatePhoto(safePhotoPath(filename));
         updateControls();
     }
@@ -296,9 +306,13 @@ final class CollectPlayerDetailsScreen extends Screen {
         for (Path file : files) {
             if (file == null || !Files.isRegularFile(file)) continue;
             if (firstRegular == null) firstRegular = file;
-            String lower = file.getFileName() == null ? "" : file.getFileName().toString().toLowerCase(Locale.ROOT);
-            if (lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg")
-                    || lower.endsWith(".bmp") || lower.endsWith(".gif") || lower.endsWith(".webp")) {
+            String name = file.getFileName() == null ? "" : file.getFileName().toString();
+            int dot = name.lastIndexOf('.');
+            if (dot < 0 || dot == name.length() - 1) continue;
+            String ext = name.substring(dot + 1).toLowerCase(Locale.ROOT);
+            if (ext.equals("png") || ext.equals("jpg") || ext.equals("jpeg")
+                    || ext.equals("bmp") || ext.equals("gif")
+                    || ImageIO.getImageReadersBySuffix(ext).hasNext()) {
                 return file;
             }
         }
@@ -319,19 +333,12 @@ final class CollectPlayerDetailsScreen extends Screen {
 
         boolean isPngFile = isPngHeader(normalizedSource);
         String sourceName = normalizedSource.getFileName() == null ? "" : normalizedSource.getFileName().toString();
+        BufferedImage decoded = readVerifiedImage(normalizedSource);
         if (isPngFile && size <= MAX_IMPORT_PNG_BYTES && normalizedDir.equals(normalizedSource.getParent())
                 && CollectedPlayerStore.screenshotName(sourceName)) {
-            BufferedImage verified = ImageIO.read(normalizedSource.toFile());
-            if (verified == null || verified.getWidth() <= 0 || verified.getHeight() <= 0) {
-                throw new IOException("Invalid PNG image");
-            }
             return sourceName;
         }
 
-        BufferedImage decoded = ImageIO.read(normalizedSource.toFile());
-        if (decoded == null || decoded.getWidth() <= 0 || decoded.getHeight() <= 0) {
-            throw new IOException("Unsupported or corrupted image file");
-        }
         Files.createDirectories(normalizedDir);
         String stem = sanitizePhotoStem(sourceName);
         Path target = allocateUniquePngTarget(normalizedDir, stem);
@@ -358,6 +365,32 @@ final class CollectPlayerDetailsScreen extends Screen {
             return filename;
         } finally {
             Files.deleteIfExists(temp);
+        }
+    }
+
+    private static BufferedImage readVerifiedImage(Path source) throws IOException {
+        try (ImageInputStream stream = ImageIO.createImageInputStream(source.toFile())) {
+            if (stream == null) throw new IOException("Could not open image stream");
+            Iterator<ImageReader> readers = ImageIO.getImageReaders(stream);
+            if (!readers.hasNext()) throw new IOException("Unsupported or corrupted image file");
+            ImageReader reader = readers.next();
+            try {
+                reader.setInput(stream, true, true);
+                int width = reader.getWidth(0);
+                int height = reader.getHeight(0);
+                if (width <= 0 || height <= 0 || width > MAX_IMPORT_IMAGE_DIMENSION
+                        || height > MAX_IMPORT_IMAGE_DIMENSION
+                        || (long) width * height > MAX_IMPORT_IMAGE_PIXELS) {
+                    throw new IOException("Image dimensions exceed safety limit");
+                }
+                BufferedImage decoded = reader.read(0);
+                if (decoded == null || decoded.getWidth() <= 0 || decoded.getHeight() <= 0) {
+                    throw new IOException("Unsupported or corrupted image file");
+                }
+                return decoded;
+            } finally {
+                reader.dispose();
+            }
         }
     }
 
@@ -418,6 +451,7 @@ final class CollectPlayerDetailsScreen extends Screen {
 
     private void saveDetails() {
         if (!saveButton.active || !dirty()) return;
+        clearDropStatus();
         noteField.setValue(note.strip());
         submission = new DetailsDraft(note, photo);
         collector.setStampDetails(minecraft, serverKey, view.player(), note, photo);
@@ -426,6 +460,7 @@ final class CollectPlayerDetailsScreen extends Screen {
 
     private void toggleHeadLink() {
         if (!linkButton.active) return;
+        clearDropStatus();
         collector.setHeadLink(minecraft, serverKey, linkRecord, linkTarget == null ? null : linkTarget.key());
         updateControls();
     }
@@ -876,7 +911,10 @@ final class CollectPlayerDetailsScreen extends Screen {
             handleDroppedPhotos(droppedFiles, true);
         }
 
-        @Override public void onClose() { minecraft.setScreenAndShow(CollectPlayerDetailsScreen.this); }
+        @Override public void onClose() {
+            clearDropStatus();
+            minecraft.setScreenAndShow(CollectPlayerDetailsScreen.this);
+        }
         @Override public boolean isPauseScreen() { return false; }
         @Override protected void repositionElements() { rebuildWidgets(); }
         @Override public void removed() { request++; loading = false; }

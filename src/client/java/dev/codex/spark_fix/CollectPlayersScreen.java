@@ -499,7 +499,7 @@ final class CollectPlayersScreen extends Screen {
 
         Row(CollectedPlayerStore.View data) {
             this.data = data;
-            awaitingHeadReview = player().headLink() == null && collector.headLinkTarget(player()) != null;
+            awaitingHeadReview = collector.needsHeadLinkReview(player());
             var styled = player().tabStyle();
             name = player().name().isEmpty() ? text("unknown_head_owner")
                     : styled != null && player().tabName() == null ? styled.component() : Component.literal(player().name());
