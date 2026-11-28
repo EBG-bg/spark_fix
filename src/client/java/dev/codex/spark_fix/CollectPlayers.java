@@ -208,7 +208,18 @@ final class CollectPlayers {
     boolean stampFailed() { return failedStamp != null; }
     boolean stampFailed(String key) { return Objects.equals(failedStamp, key); }
 
+    /** List-only hint. Explicitly separated heads remain eligible for a manual link in details. */
+    boolean needsHeadLinkReview(CollectedPlayerStore.Player head) {
+        if (head == null || head.separate() || head.headLink() != null) return false;
+        var target = headLinkTarget(head);
+        if (target == null) return false;
+        var row = findView(target.key());
+        return row != null && row.headOwner() == null;
+    }
+
+    /** Manual relink candidate; deliberately includes heads the user previously separated. */
     CollectedPlayerStore.Player headLinkTarget(CollectedPlayerStore.Player head) {
+        if (head == null) return null;
         if (head.uuid() != null || head.source() != CollectedPlayerStore.Source.HEAD || recycled.contains(head.key())) return null;
         CollectedPlayerStore.Player match = null;
         for (var row : views) {

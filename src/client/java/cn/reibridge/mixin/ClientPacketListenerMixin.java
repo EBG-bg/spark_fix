@@ -40,5 +40,13 @@ public abstract class ClientPacketListenerMixin {
             return;
         }
         RecipeCaptureStore.remove((ClientPacketListener) (Object) this, packet);
+        RecipeCaptureStore.snapshotUnlockedRecipeBook((ClientPacketListener) (Object) this);
+    }
+
+    @Inject(method = "handleRecipeBookAdd", at = @At("TAIL"))
+    private void reiRecipeBridge$snapshotUnlockedRecipes(ClientboundRecipeBookAddPacket packet, CallbackInfo callbackInfo) {
+        if (SparkFixConfig.reiRecipeBridgeEnabledAtStartup()) {
+            RecipeCaptureStore.snapshotUnlockedRecipeBook((ClientPacketListener) (Object) this);
+        }
     }
 }

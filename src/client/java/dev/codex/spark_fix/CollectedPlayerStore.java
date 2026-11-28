@@ -305,7 +305,7 @@ final class CollectedPlayerStore {
             Player head = links.get(key);
             if (player == null || player.stamped() || player.ignored()
                     || head != null && (head.stamped() || head.ignored())) continue;
-            updated.put(key, player.withStamp(true, newStamp(entry, player, null)));
+            updated.put(key, player.withStamp(true, newStamp(entry, player, head, null)));
             changed = true;
         }
         if (changed) saveCatalog(new Catalog(entry.server(), updated, entry.motd(), entry.deleted()));
@@ -351,7 +351,7 @@ final class CollectedPlayerStore {
         Player head = headLinks(entry).get(player.key());
         if (stamped == (player.stamped() || head != null && head.stamped())) return;
         var updated = new LinkedHashMap<>(entry.players());
-        if (stamped) updated.put(player.key(), player.withStamp(true, newStamp(entry, player, livePortrait)));
+        if (stamped) updated.put(player.key(), player.withStamp(true, newStamp(entry, player, head, livePortrait)));
         else {
             if (player.stamped()) updated.put(player.key(), clearStamp(player));
             if (head != null && head.stamped()) updated.put(head.key(), clearStamp(head));
@@ -359,8 +359,10 @@ final class CollectedPlayerStore {
         saveCatalog(new Catalog(entry.server(), updated, entry.motd(), entry.deleted()));
     }
 
-    private Stamp newStamp(Catalog entry, Player p, byte[] portrait) throws IOException {
-        Stamp old = p.stamp();
+    private Stamp newStamp(Catalog entry, Player p, Player head, byte[] portrait) throws IOException {
+        // Inherit the details visible on the merged row, including an un-stamped head.
+        // Keep its original record intact so unlinking remains reversible.
+        Stamp old = stampOwner(p, head).stamp();
         return new Stamp(System.currentTimeMillis(), old == null ? null : old.note(), old == null ? null : old.photo(),
                 saveStampPortrait(entry, p, portrait));
     }

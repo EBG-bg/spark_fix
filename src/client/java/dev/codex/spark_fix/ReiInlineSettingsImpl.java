@@ -3,9 +3,7 @@ package dev.codex.spark_fix;
 import cn.reibridge.config.BridgeConfig;
 import cn.reibridge.gui.RecipeDiagnostics;
 import cn.reibridge.recipe.RecipeCaptureStore;
-import me.shedaniel.rei.api.client.REIRuntime;
 import me.shedaniel.rei.api.client.config.ConfigObject;
-import me.shedaniel.rei.api.client.overlay.ScreenOverlay;
 import net.minecraft.network.chat.Component;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.Screen;
@@ -45,7 +43,7 @@ final class ReiInlineSettingsImpl implements ReiInlineSettings {
     public void toggleCapture() {
         BridgeConfig.get().captureUnlockedRecipes = !captureUnlocked();
         BridgeConfig.trySave();
-        refresh();
+        applyCaptureState();
     }
 
     @Override
@@ -70,8 +68,7 @@ final class ReiInlineSettingsImpl implements ReiInlineSettings {
         refreshFailed = false;
         try {
             if (canRefresh() && SparkFixConfig.reiRecipeBridgeEnabledAtStartup()) {
-                RecipeCaptureStore.captureCurrentRecipeBook();
-                REIRuntime.getInstance().getOverlay().ifPresent(ScreenOverlay::queueReloadSearch);
+                RecipeCaptureStore.refreshCaptureState();
             }
         } catch (RuntimeException | LinkageError exception) {
             refreshFailed = true;

@@ -13,6 +13,7 @@ public final class REIRecipeBridgePlugin implements REIClientPlugin {
         if (!SparkFixConfig.reiRecipeBridgeEnabledAtStartup()) {
             return;
         }
+        // Capture can be enabled later in this session, so its generator must always be installed.
         RecipeCaptureStore.registerCachedDisplays(registry);
     }
 

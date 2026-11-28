@@ -1,6 +1,7 @@
 package cn.reibridge.recipe;
 
 import cn.reibridge.config.BridgeConfig;
+import dev.codex.spark_fix.SparkFixConfig;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
@@ -10,6 +11,9 @@ import com.mojang.serialization.JsonOps;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 import me.shedaniel.rei.api.client.registry.display.DisplayRegistry;
 import me.shedaniel.rei.api.client.registry.display.DynamicDisplayGenerator;
+import me.shedaniel.rei.api.client.REIRuntime;
+import me.shedaniel.rei.api.client.overlay.ScreenOverlay;
+import me.shedaniel.rei.api.common.plugins.PluginManager;
 import me.shedaniel.rei.api.client.view.ViewSearchBuilder;
 import me.shedaniel.rei.api.common.display.Display;
 import me.shedaniel.rei.api.common.entry.EntryStack;
@@ -116,6 +120,21 @@ public final class RecipeCaptureStore {
     private static final Set<String> displayQueue = new java.util.LinkedHashSet<>();
     private static DisplayRegistry displayRegistry;
     private static boolean displayRegistryReady;
+    private static boolean searchRefreshPending;
+    // Published on the client thread even when persistent recipe capture is disabled.
+    private static ClientPacketListener recipeBookConnection;
+    private static List<RecipeDisplayEntry> unlockedServerRecipes = List.of();
+    private static final DynamicDisplayGenerator<Display> HISTORICAL_GENERATOR = new DynamicDisplayGenerator<>() {
+        @Override public Optional<List<Display>> getRecipeFor(EntryStack<?> stack) {
+            return Optional.of(dynamicDisplays(stack, false, null));
+        }
+        @Override public Optional<List<Display>> getUsageFor(EntryStack<?> stack) {
+            return Optional.of(dynamicDisplays(stack, true, null));
+        }
+        @Override public Optional<List<Display>> generate(ViewSearchBuilder builder) {
+            return Optional.of(dynamicDisplays(null, false, builder));
+        }
+    };
 
     private record SnapshotData(Map<String, byte[]> recipes, Set<String> removed, boolean backup) {
         SnapshotData(Map<String, byte[]> recipes, Set<String> removed) { this(recipes, removed, false); }
@@ -208,11 +227,40 @@ public final class RecipeCaptureStore {
         }
     }
 
+    /** Publish a snapshot after vanilla finishes mutating the book; reload workers only read this copy. */
+    public static synchronized void snapshotUnlockedRecipeBook(ClientPacketListener connection) {
+        Minecraft client = Minecraft.getInstance();
+        if (!client.isSameThread()) {
+            client.execute(() -> snapshotUnlockedRecipeBook(connection));
+            return;
+        }
+        if (client.getConnection() != connection) return;
+        recipeBookConnection = connection;
+        if (client.player == null || client.isLocalServer()) {
+            unlockedServerRecipes = List.of();
+            return;
+        }
+        List<RecipeDisplayEntry> snapshot = new ArrayList<>();
+        for (RecipeCollection collection : client.player.getRecipeBook().getCollections()) {
+            snapshot.addAll(collection.getRecipes());
+        }
+        unlockedServerRecipes = List.copyOf(snapshot);
+    }
+
+    /** Safe to consume from REI's reload thread; never touches the live ClientRecipeBook. */
+    public static synchronized List<RecipeDisplayEntry> unlockedServerRecipes() {
+        return unlockedServerRecipes;
+    }
+
     public static synchronized void captureCurrentRecipeBook() {
+        Minecraft minecraft = Minecraft.getInstance();
+        if (!minecraft.isSameThread()) {
+            minecraft.execute(RecipeCaptureStore::captureCurrentRecipeBook);
+            return;
+        }
         if (!BridgeConfig.get().captureUnlockedRecipes) {
             return;
         }
-        Minecraft minecraft = Minecraft.getInstance();
         ClientPacketListener connection = minecraft.getConnection();
         if (connection == null || minecraft.player == null || !load(connection)) {
             return;
@@ -236,25 +284,16 @@ public final class RecipeCaptureStore {
     }
 
     public static synchronized void registerCachedDisplays(DisplayRegistry registry) {
-        if (!BridgeConfig.get().captureUnlockedRecipes) {
-            return;
-        }
         displayRegistry = registry;
         displayRegistryReady = false;
         historicalDisplays.clear();
         historicalIndex.clear();
+        lastRegisteredCount = 0;
         displayQueue.addAll(entries.keySet());
-        registry.registerGlobalDisplayGenerator(new DynamicDisplayGenerator<Display>() {
-            @Override public Optional<List<Display>> getRecipeFor(EntryStack<?> stack) {
-                return Optional.of(dynamicDisplays(stack, false, null));
-            }
-            @Override public Optional<List<Display>> getUsageFor(EntryStack<?> stack) {
-                return Optional.of(dynamicDisplays(stack, true, null));
-            }
-            @Override public Optional<List<Display>> generate(ViewSearchBuilder builder) {
-                return Optional.of(dynamicDisplays(null, false, builder));
-            }
-        });
+        // REI 26.2.820 retains global generators across reloads. Keep exactly one instance.
+        if (!registry.getGlobalDisplayGenerators().contains(HISTORICAL_GENERATOR)) {
+            registry.registerGlobalDisplayGenerator(HISTORICAL_GENERATOR);
+        }
     }
 
     public static synchronized void finishDisplayRegistration() {
@@ -262,10 +301,38 @@ public final class RecipeCaptureStore {
         historicalDisplays.clear();
         historicalIndex.clear();
         displayQueue.addAll(entries.keySet());
+        searchRefreshPending = true;
+    }
+
+    /** Apply an in-session capture toggle without reloading plugins or reconnecting. */
+    public static void refreshCaptureState() {
+        Minecraft client = Minecraft.getInstance();
+        if (!client.isSameThread()) {
+            client.execute(RecipeCaptureStore::refreshCaptureState);
+            return;
+        }
+        if (!SparkFixConfig.reiRecipeBridgeEnabledAtStartup()) return;
+        synchronized (RecipeCaptureStore.class) {
+            if (BridgeConfig.get().captureUnlockedRecipes) {
+                // Packets received while capture was off must not leave stale session IDs active.
+                currentIndexes.clear();
+                entries.replaceAll((key, entry) -> historical(entry));
+                captureCurrentRecipeBook();
+            } else {
+                flushSnapshot();
+            }
+            historicalDisplays.clear();
+            historicalIndex.clear();
+            lastRegisteredCount = 0;
+            displayQueue.clear();
+            if (BridgeConfig.get().captureUnlockedRecipes) displayQueue.addAll(entries.keySet());
+            searchRefreshPending = true;
+        }
     }
 
     private static synchronized List<Display> dynamicDisplays(EntryStack<?> stack, boolean input, ViewSearchBuilder builder) {
-        if (!BridgeConfig.get().captureUnlockedRecipes) return List.of();
+        if (!BridgeConfig.get().captureUnlockedRecipes || !displayRegistryReady
+                || PluginManager.areAnyReloading()) return List.of();
         if (stack == null && builder == null) return List.of();
         List<Display> result = new ArrayList<>();
         for (String key : historicalIndex.candidates(stack, input, builder)) {
@@ -289,7 +356,8 @@ public final class RecipeCaptureStore {
     }
 
     private static void fillHistoricalDisplays(long deadline) {
-        if (displayRegistry == null || !displayRegistryReady || displayQueue.isEmpty()) return;
+        if (displayRegistry == null || !displayRegistryReady || displayQueue.isEmpty()
+                || PluginManager.areAnyReloading()) return;
         if (System.nanoTime() - deadline >= 0) return;
         int batch = 0;
         while (!displayQueue.isEmpty() && batch++ < RESTORE_BATCH) {
@@ -309,6 +377,7 @@ public final class RecipeCaptureStore {
             if (System.nanoTime() - deadline >= 0) break;
         }
         lastRegisteredCount = historicalDisplays.size();
+        if (displayQueue.isEmpty()) searchRefreshPending = true;
     }
 
     private static void removeHistoricalDisplays(String key) {
@@ -458,8 +527,11 @@ public final class RecipeCaptureStore {
     }
 
     public static synchronized LoadingProgress loadingProgress() {
-        return loading == null ? new LoadingProgress(false, 0, 0)
-                : new LoadingProgress(true, loading.restored, loading.result == null ? -1 : loading.result.records().size());
+        if (!BridgeConfig.get().captureUnlockedRecipes) return new LoadingProgress(false, 0, 0);
+        if (loading != null) return new LoadingProgress(true, loading.restored,
+                loading.result == null ? -1 : loading.result.records().size());
+        return displayQueue.isEmpty() ? new LoadingProgress(false, 0, 0)
+                : new LoadingProgress(true, Math.max(0, entries.size() - displayQueue.size()), entries.size());
     }
 
     /** Runs cache inspection/cleanup on the same queue as reads and atomic writes. */
@@ -470,8 +542,14 @@ public final class RecipeCaptureStore {
 
     public static synchronized void tick() {
         long restoreDeadline = System.nanoTime() + RESTORE_BUDGET_NANOS;
-        restorePendingRecipes(restoreDeadline);
-        fillHistoricalDisplays(restoreDeadline);
+        if (BridgeConfig.get().captureUnlockedRecipes) {
+            restorePendingRecipes(restoreDeadline);
+            fillHistoricalDisplays(restoreDeadline);
+        }
+        if (searchRefreshPending && displayRegistryReady && !PluginManager.areAnyReloading()) {
+            REIRuntime.getInstance().getOverlay().ifPresent(ScreenOverlay::queueReloadSearch);
+            searchRefreshPending = false;
+        }
         if (dirty && System.nanoTime() - saveAfterNanos >= 0) {
             flushSnapshot();
         }
@@ -479,6 +557,10 @@ public final class RecipeCaptureStore {
     }
 
     public static synchronized void disconnect(ClientPacketListener connection) {
+        if (recipeBookConnection == connection) {
+            recipeBookConnection = null;
+            unlockedServerRecipes = List.of();
+        }
         if (loadedConnection != connection) {
             return;
         }
@@ -490,6 +572,8 @@ public final class RecipeCaptureStore {
         synchronized (RecipeCaptureStore.class) {
             flushSnapshot();
             clearSession();
+            recipeBookConnection = null;
+            unlockedServerRecipes = List.of();
         }
         WRITER.shutdown();
     }
@@ -511,6 +595,7 @@ public final class RecipeCaptureStore {
         historicalDisplays.clear();
         historicalIndex.clear();
         displayQueue.clear();
+        searchRefreshPending = false;
         loading = null;
         lastReceivedCount = 0;
         lastMergedCount = 0;
@@ -601,6 +686,7 @@ public final class RecipeCaptureStore {
         }
         if (state.restored == state.result.records().size() && (displayRegistry == null || displayQueue.isEmpty())) {
             loading = null;
+            searchRefreshPending = true;
             if (state.result.migrated() || !state.result.snapshot().removed().isEmpty()
                     || !discardedRawKeys.isEmpty()) markDirty();
             LOGGER.info("Restored {} cached recipe records for {}", state.restored, loadedServer);

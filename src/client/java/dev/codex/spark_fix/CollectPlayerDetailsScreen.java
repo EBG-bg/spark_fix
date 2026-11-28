@@ -15,17 +15,22 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.util.Util;
 import org.lwjgl.glfw.GLFW;
 
+import javax.imageio.ImageIO;
+import java.awt.image.BufferedImage;
 import java.io.IOException;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -56,8 +61,14 @@ final class CollectPlayerDetailsScreen extends Screen {
     private EditBox noteField;
     private String note;
     private String photo;
+    private static final long MAX_IMPORT_SOURCE_BYTES = 24L * 1024L * 1024L;
+    private static final long MAX_IMPORT_PNG_BYTES = 16L * 1024L * 1024L;
     private DetailsDraft submission;
     private boolean photoMissing;
+    private boolean photoImporting;
+    private Component dropStatus;
+    private boolean dropStatusError;
+    private int photoDropRequest;
     private boolean rotatingPortrait;
 
     CollectPlayerDetailsScreen(Screen parent, String serverKey, CollectedPlayerStore.View view) {
@@ -137,18 +148,18 @@ final class CollectPlayerDetailsScreen extends Screen {
         var linked = present ? collector.headLinkedView(view.player()) : null;
         var skin = linked == null || linked.deleted() ? view : linked;
         skinView = skin;
+        boolean showOriginalSkin = SparkFixConfig.collectPlayersShowOriginalSkin();
         var available = new ArrayList<Portrait>(6);
-        if (skin.skin() != null) available.add(new Portrait(PortraitKind.RAW_SKIN, skin.skin(), 0));
         if (skin.head() != null) available.add(new Portrait(PortraitKind.LATEST, skin.head(), CollectedPlayerImages.HEAD_SIZE));
         else if (skin.tab() != null) available.add(new Portrait(PortraitKind.LATEST, skin.tab(), CollectedPlayerImages.FACE_SIZE));
-        if (view.skullSkin() != null) available.add(new Portrait(PortraitKind.RAW_SKULL, view.skullSkin(), 0));
+        if (showOriginalSkin && skin.skin() != null) available.add(new Portrait(PortraitKind.RAW_SKIN, skin.skin(), 0));
         if (view.skullHead() != null) available.add(new Portrait(PortraitKind.SKULL, view.skullHead(), CollectedPlayerImages.HEAD_SIZE));
         else if (view.skullFace() != null) available.add(new Portrait(PortraitKind.SKULL, view.skullFace(), CollectedPlayerImages.FACE_SIZE));
+        if (showOriginalSkin && view.skullSkin() != null) available.add(new Portrait(PortraitKind.RAW_SKULL, view.skullSkin(), 0));
         if (view.stampPortrait() != null) available.add(new Portrait(PortraitKind.STAMP, view.stampPortrait(), CollectedPlayerImages.HEAD_SIZE));
         portraits = List.copyOf(available);
         if (portraits.stream().noneMatch(portrait -> portrait.kind() == selectedPortrait)) {
-            selectedPortrait = portraits.stream().anyMatch(portrait -> portrait.kind() == PortraitKind.RAW_SKIN)
-                    ? PortraitKind.RAW_SKIN : portraits.isEmpty() ? null : portraits.getFirst().kind();
+            selectedPortrait = portraits.isEmpty() ? null : portraits.getFirst().kind();
         }
         requestModelPreview();
         linkRecord = view.player().uuid() == null && view.player().source() == CollectedPlayerStore.Source.HEAD
@@ -230,7 +241,163 @@ final class CollectPlayerDetailsScreen extends Screen {
     private void choosePhoto(String filename) {
         photo = filename;
         photoMissing = false;
+        dropStatus = null;
+        dropStatusError = false;
+        if (textures != null) textures.invalidatePhoto(safePhotoPath(filename));
         updateControls();
+    }
+
+    @Override public void onFilesDrop(List<Path> files) {
+        handleDroppedPhotos(files, false);
+    }
+
+    private void handleDroppedPhotos(List<Path> files, boolean closePickerOnSuccess) {
+        if (files == null || files.isEmpty()) return;
+        boolean canEditPhoto = photosButton != null && photosButton.visible && photosButton.active;
+        if (!canEditPhoto) {
+            dropStatus = text("detail_photo_drop_unstamped");
+            dropStatusError = true;
+            return;
+        }
+        Path candidate = pickDroppedImage(files);
+        if (candidate == null) {
+            dropStatus = text("detail_photo_drop_failed");
+            dropStatusError = true;
+            return;
+        }
+        Path screenshotsDir = screenshots();
+        int generation = ++photoDropRequest;
+        photoImporting = true;
+        dropStatus = text("detail_photo_importing");
+        dropStatusError = false;
+        CompletableFuture.supplyAsync(() -> {
+            try { return importDroppedPhoto(candidate, screenshotsDir); }
+            catch (IOException failure) { throw new CompletionException(failure); }
+        }, Util.nonCriticalIoPool()).whenComplete((imported, error) -> minecraft.execute(() -> {
+            if (generation != photoDropRequest) return;
+            photoImporting = false;
+            if (minecraft.gui.screen() != CollectPlayerDetailsScreen.this
+                    && !(minecraft.gui.screen() instanceof PhotoPicker)) return;
+            if (error != null || !CollectedPlayerStore.screenshotName(imported)) {
+                dropStatus = text("detail_photo_drop_failed");
+                dropStatusError = true;
+                SparkFixClient.LOGGER.debug("Could not import dropped photo {}", candidate, error);
+                return;
+            }
+            choosePhoto(imported);
+            if (closePickerOnSuccess && minecraft.gui.screen() instanceof PhotoPicker) {
+                minecraft.setScreenAndShow(CollectPlayerDetailsScreen.this);
+            }
+        }));
+    }
+
+    private static Path pickDroppedImage(List<Path> files) {
+        Path firstRegular = null;
+        for (Path file : files) {
+            if (file == null || !Files.isRegularFile(file)) continue;
+            if (firstRegular == null) firstRegular = file;
+            String lower = file.getFileName() == null ? "" : file.getFileName().toString().toLowerCase(Locale.ROOT);
+            if (lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg")
+                    || lower.endsWith(".bmp") || lower.endsWith(".gif") || lower.endsWith(".webp")) {
+                return file;
+            }
+        }
+        return firstRegular;
+    }
+
+    /**
+     * Validates a dropped image file and ensures a readable PNG copy exists inside screenshotsDir.
+     * Reuses the original filename directly when the file is already a valid PNG inside screenshotsDir.
+     */
+    static String importDroppedPhoto(Path source, Path screenshotsDir) throws IOException {
+        if (source == null || screenshotsDir == null) throw new IOException("Missing path");
+        Path normalizedSource = source.toAbsolutePath().normalize();
+        Path normalizedDir = screenshotsDir.toAbsolutePath().normalize();
+        if (!Files.isRegularFile(normalizedSource)) throw new IOException("Not a regular file");
+        long size = Files.size(normalizedSource);
+        if (size <= 0 || size > MAX_IMPORT_SOURCE_BYTES) throw new IOException("Image file size out of bounds");
+
+        boolean isPngFile = isPngHeader(normalizedSource);
+        String sourceName = normalizedSource.getFileName() == null ? "" : normalizedSource.getFileName().toString();
+        if (isPngFile && size <= MAX_IMPORT_PNG_BYTES && normalizedDir.equals(normalizedSource.getParent())
+                && CollectedPlayerStore.screenshotName(sourceName)) {
+            BufferedImage verified = ImageIO.read(normalizedSource.toFile());
+            if (verified == null || verified.getWidth() <= 0 || verified.getHeight() <= 0) {
+                throw new IOException("Invalid PNG image");
+            }
+            return sourceName;
+        }
+
+        BufferedImage decoded = ImageIO.read(normalizedSource.toFile());
+        if (decoded == null || decoded.getWidth() <= 0 || decoded.getHeight() <= 0) {
+            throw new IOException("Unsupported or corrupted image file");
+        }
+        Files.createDirectories(normalizedDir);
+        String stem = sanitizePhotoStem(sourceName);
+        Path target = allocateUniquePngTarget(normalizedDir, stem);
+        Path temp = Files.createTempFile(normalizedDir, "spark_fix_photo_", ".tmp");
+        try {
+            if (isPngFile && size <= MAX_IMPORT_PNG_BYTES) {
+                Files.copy(normalizedSource, temp, StandardCopyOption.REPLACE_EXISTING);
+            } else if (!ImageIO.write(decoded, "png", temp.toFile())) {
+                throw new IOException("No PNG writer available");
+            }
+            long written = Files.size(temp);
+            if (written <= 0 || written > MAX_IMPORT_PNG_BYTES) {
+                throw new IOException("Converted PNG exceeds 16 MB limit");
+            }
+            try {
+                Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException ignored) {
+                Files.move(temp, target);
+            }
+            String filename = target.getFileName().toString();
+            if (!CollectedPlayerStore.screenshotName(filename)) {
+                throw new IOException("Generated screenshot filename is invalid");
+            }
+            return filename;
+        } finally {
+            Files.deleteIfExists(temp);
+        }
+    }
+
+    private static boolean isPngHeader(Path path) throws IOException {
+        byte[] header = new byte[8];
+        try (var input = Files.newInputStream(path)) {
+            if (input.readNBytes(header, 0, 8) < 8) return false;
+        }
+        return (header[0] & 0xFF) == 0x89 && header[1] == 0x50 && header[2] == 0x4E && header[3] == 0x47
+                && header[4] == 0x0D && header[5] == 0x0A && header[6] == 0x1A && header[7] == 0x0A;
+    }
+
+    private static String sanitizePhotoStem(String filename) {
+        String base = filename == null ? "" : filename.strip();
+        int dot = base.lastIndexOf('.');
+        if (dot > 0) base = base.substring(0, dot);
+        var clean = new StringBuilder(base.length());
+        for (int i = 0; i < base.length(); i++) {
+            char c = base.charAt(i);
+            if (Character.isISOControl(c) || c == '/' || c == '\\' || c == ':'
+                    || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') {
+                clean.append('_');
+            } else {
+                clean.append(c);
+            }
+        }
+        String stem = clean.toString().strip();
+        if (stem.isEmpty() || stem.equals(".") || stem.equals("..")) stem = "photo";
+        if (stem.length() > 180) stem = stem.substring(0, 180);
+        return stem;
+    }
+
+    private static Path allocateUniquePngTarget(Path directory, String stem) throws IOException {
+        Path direct = directory.resolve(stem + ".png");
+        if (!Files.exists(direct, LinkOption.NOFOLLOW_LINKS)) return direct;
+        for (int index = 1; index <= 9999; index++) {
+            Path candidate = directory.resolve(stem + "-" + index + ".png");
+            if (!Files.exists(candidate, LinkOption.NOFOLLOW_LINKS)) return candidate;
+        }
+        throw new IOException("Too many screenshot files with the same name");
     }
 
     private void openPhoto() {
@@ -299,19 +466,24 @@ final class CollectPlayerDetailsScreen extends Screen {
         Component detailLine = null;
         int detailColor = IntegrationSettingsStyle.SECONDARY;
         if (pending()) detailLine = text("stamp_saving");
+        else if (photoImporting) detailLine = text("detail_photo_importing");
         else if (collector.stampFailed(playerKey) || (linkRecord != null && collector.stampFailed(linkRecord.key()))) {
             detailLine = text("detail_save_failed");
             detailColor = IntegrationSettingsStyle.CONTROL_ERROR;
+        } else if (dropStatus != null) {
+            detailLine = dropStatus;
+            detailColor = dropStatusError ? IntegrationSettingsStyle.CONTROL_ERROR : IntegrationSettingsStyle.SECONDARY;
         } else if (photoMissing) {
             detailLine = text("detail_photo_missing");
             detailColor = IntegrationSettingsStyle.CONTROL_ERROR;
         } else if (!noteField.visible && !showedShowcase) detailLine = text("detail_unstamped_hint");
-        if (!photo.isEmpty() && !photoMissing) {
+        if (noteField.visible && !photo.isEmpty() && !photoMissing) {
             line(graphics, text("detail_photo_attached", photo), left, footer - 37, panelWidth, mouseX, mouseY,
                     IntegrationSettingsStyle.SECONDARY);
         }
         if (detailLine != null) {
-            line(graphics, detailLine, left, footer - 71, panelWidth, mouseX, mouseY, detailColor);
+            int detailY = noteField.visible ? footer - 71 : footer - 16;
+            line(graphics, detailLine, left, detailY, panelWidth, mouseX, mouseY, detailColor);
         }
     }
 
@@ -338,7 +510,7 @@ final class CollectPlayerDetailsScreen extends Screen {
     private int showcaseTop() { return 53 + portraitSize + 8; }
 
     private int showcaseBottom() {
-        return noteField != null && noteField.visible ? footer - 76 : footer - 18;
+        return noteField != null && noteField.visible ? footer - 76 : footer - 22;
     }
 
     private boolean hasPhotoShowcase() { return showcaseBottom() - showcaseTop() >= 48; }
@@ -604,6 +776,8 @@ final class CollectPlayerDetailsScreen extends Screen {
     @Override public boolean isPauseScreen() { return false; }
     @Override protected void repositionElements() { rebuildWidgets(); }
     @Override public void removed() {
+        photoDropRequest++;
+        photoImporting = false;
         if (textures != null) textures.clear();
         clearModelPreview();
     }
@@ -684,9 +858,22 @@ final class CollectPlayerDetailsScreen extends Screen {
 
         @Override public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
             super.extractRenderState(graphics, mouseX, mouseY, delta);
-            String status = loading ? "detail_photo_loading" : failed ? "detail_photo_failed" : files.isEmpty()
-                    ? "detail_photo_empty" : "detail_photo_hint";
-            line(graphics, text(status), pickerLeft, 29, pickerWidth, mouseX, mouseY, IntegrationSettingsStyle.SECONDARY);
+            Component status;
+            int statusColor = IntegrationSettingsStyle.SECONDARY;
+            if (photoImporting) status = text("detail_photo_importing");
+            else if (dropStatus != null && dropStatusError) {
+                status = dropStatus;
+                statusColor = IntegrationSettingsStyle.CONTROL_ERROR;
+            } else {
+                String key = loading ? "detail_photo_loading" : failed ? "detail_photo_failed" : files.isEmpty()
+                        ? "detail_photo_empty" : "detail_photo_hint";
+                status = text(key);
+            }
+            line(graphics, status, pickerLeft, 29, pickerWidth, mouseX, mouseY, statusColor);
+        }
+
+        @Override public void onFilesDrop(List<Path> droppedFiles) {
+            handleDroppedPhotos(droppedFiles, true);
         }
 
         @Override public void onClose() { minecraft.setScreenAndShow(CollectPlayerDetailsScreen.this); }

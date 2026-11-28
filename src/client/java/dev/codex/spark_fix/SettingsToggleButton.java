@@ -28,3 +28,4 @@ final class SettingsToggleButton extends Button {
                 hoverFade.sample(isHoveredOrFocused() && active));
     }
 }
+

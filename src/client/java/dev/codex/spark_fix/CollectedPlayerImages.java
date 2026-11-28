@@ -198,11 +198,18 @@ final class CollectedPlayerImages {
     }
 
     static byte[] tabFace(int[] skin, int width, boolean showHat) throws IOException {
+        // TAB readbacks are cropped to 48x16; full skins keep their native HD resolution.
+        int scale = width >= 64 ? width / 64 : 1;
+        if (width < 48 || width >= 64 && width % 64 != 0
+                || skin == null || skin.length < (long) width * 16 * scale) {
+            throw new IOException("Invalid skin pixels for a TAB face");
+        }
         BufferedImage face = new BufferedImage(FACE_SIZE, FACE_SIZE, BufferedImage.TYPE_INT_ARGB);
         for (int y = 0; y < FACE_SIZE; y++) {
             for (int x = 0; x < FACE_SIZE; x++) {
-                int pixel = skin[(8 + y) * width + 8 + x];
-                if (showHat) pixel = overlay(pixel, skin[(8 + y) * width + 40 + x]);
+                int row = ((8 + y) * scale + scale / 2) * width;
+                int pixel = skin[row + (8 + x) * scale + scale / 2];
+                if (showHat) pixel = overlay(pixel, skin[row + (40 + x) * scale + scale / 2]);
                 face.setRGB(x, y, pixel);
             }
         }
@@ -265,15 +272,16 @@ final class CollectedPlayerImages {
         // Upgrade legacy W x (W/2) skins to W x W so PlayerModel 2nd-layer hat UVs align cleanly.
         BufferedImage normalized = new BufferedImage(width, width, BufferedImage.TYPE_INT_ARGB);
         int half = width / 2;
+        int quarter = width / 4;
         boolean opaqueHat = true;
-        for (int y = 0; y < half && opaqueHat; y++) {
+        for (int y = 0; y < quarter && opaqueHat; y++) {
             for (int x = half; x < width; x++) {
                 if ((skin.getRGB(x, y) >>> 24) < 128) { opaqueHat = false; break; }
             }
         }
         for (int y = 0; y < half; y++) {
             for (int x = 0; x < width; x++) {
-                if (opaqueHat && x >= half) continue;
+                if (opaqueHat && x >= half && y < quarter) continue;
                 normalized.setRGB(x, y, skin.getRGB(x, y));
             }
         }
@@ -285,18 +293,24 @@ final class CollectedPlayerImages {
         if (skin == null) throw new IOException("Could not decode Minecraft skin PNG");
         int width = skin.getWidth();
         if (skin.getHeight() == width / 2) {
-            // Vanilla treats the old hat region as unused when its legacy
-            // transparency area is fully opaque (e.g. old skins filled with black).
+            // Vanilla treats the legacy hat rectangle (x: W/2..W, y: 0..W/4) as unused
+            // when fully opaque (e.g. old skins filled with solid black).
             int half = width / 2;
+            int quarter = width / 4;
             boolean opaque = true;
-            for (int y = 0; y < half && opaque; y++) {
+            for (int y = 0; y < quarter && opaque; y++) {
                 for (int x = half; x < width; x++) {
                     if ((skin.getRGB(x, y) >>> 24) < 128) { opaque = false; break; }
                 }
             }
             if (opaque) {
                 BufferedImage alpha = new BufferedImage(width, half, BufferedImage.TYPE_INT_ARGB);
-                alpha.setRGB(0, 0, half, half, skin.getRGB(0, 0, half, half, null, 0, half), 0, half);
+                for (int y = 0; y < half; y++) {
+                    for (int x = 0; x < width; x++) {
+                        if (x >= half && y < quarter) continue;
+                        alpha.setRGB(x, y, skin.getRGB(x, y));
+                    }
+                }
                 return alpha;
             }
         }

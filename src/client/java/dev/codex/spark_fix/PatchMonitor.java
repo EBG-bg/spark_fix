@@ -23,7 +23,13 @@ final class PatchMonitor {
         String key() { return "gui.spark_fix.patch_monitor.state." + name().toLowerCase(java.util.Locale.ROOT); }
     }
 
-    record Hook(String mixin, List<String> methods) { }
+    record Hook(String mixin, List<String> methods, String optionalMod, String optionalVersion) {
+        Hook(String mixin, List<String> methods) { this(mixin, methods, "", ""); }
+        boolean applies(Map<String, String> mods) {
+            return optionalMod.isEmpty() || mods.containsKey(optionalMod)
+                    && (optionalVersion.isEmpty() || optionalVersion.equals(mods.get(optionalMod)));
+        }
+    }
     record Patch(String id, String mod, String version, String integration, List<Hook> hooks) {
         String titleKey() { return "gui.spark_fix.patch_monitor." + id + ".title"; }
         String descriptionKey() { return "gui.spark_fix.patch_monitor." + id + ".description"; }
@@ -44,7 +50,8 @@ final class PatchMonitor {
             new Patch("iris_gui_items", "iris", "1.11.2+mc26.2", "", List.of(
                     hook("IrisGuiItemAtlasMixin", "sparkFix$clearItemAtlas", "sparkFix$drawItemSlot"),
                     hook("IrisGuiDepthQueryMixin", "sparkFix$useAtlasDepth"),
-                    hook("ImmediatelyFastAnimatedAtlasMixin", "sparkFix$clearAnimatedItemAtlas"))),
+                    new Hook(CLIENT + "ImmediatelyFastAnimatedAtlasMixin", List.of("sparkFix$clearAnimatedItemAtlas"),
+                            "immediatelyfast", "1.16.5+26.2"))),
             patch("singleplayer_exit", "", hook("IntegratedServerThreadFixMixin", "sparkFix$refreshChatOnRenderThread")),
             patch("tabtps_exit", "tabtps-fabric"),
             patch("ali_wait", "ali", hook("AliJeiClientCompatibilityMixin", "sparkFix$skipUnavailableServerWait")),
@@ -74,7 +81,8 @@ final class PatchMonitor {
             patch("xaero_cleanup", "xaerominimap", hook("XaeroGuiWaypointsMixin", "sparkFix$addDeathpointButton",
                     "sparkFix$updateDeathpointButton", "sparkFix$refreshDeleteButtons", "sparkFix$clickDeleteButton")),
             new Patch("rei_history", "roughlyenoughitems", "", "rei", List.of(
-                    bridge("ClientPacketListenerMixin", "reiRecipeBridge$mergeCapturedRecipes", "reiRecipeBridge$removeCapturedRecipes"),
+                    bridge("ClientPacketListenerMixin", "reiRecipeBridge$mergeCapturedRecipes", "reiRecipeBridge$removeCapturedRecipes",
+                            "reiRecipeBridge$snapshotUnlockedRecipes"),
                     bridge("REIConfigObjectMixin", "reiRecipeBridge$provideLocalRecipes"))),
             new Patch("rei_menus", "roughlyenoughitems", "", "rei", List.of(
                     bridge("REIFreshScissorStackMixin", "reiRecipeBridge$useFullGuiScissorRoot"),
@@ -124,7 +132,8 @@ final class PatchMonitor {
 
     static Report evaluate(Patch patch, Map<String, String> mods, boolean enabled,
                            Map<String, Set<String>> observations, boolean runtimeReady) {
-        int expected = patch.hooks().stream().mapToInt(hook -> hook.methods().size()).sum();
+        List<Hook> hooks = patch.hooks().stream().filter(hook -> hook.applies(mods)).toList();
+        int expected = hooks.stream().mapToInt(hook -> hook.methods().size()).sum();
         String target = patch.mod().isEmpty() ? "Minecraft " + mods.getOrDefault("minecraft", "")
                 : patch.mod() + (mods.containsKey(patch.mod()) ? " " + mods.get(patch.mod()) : "");
         if (!patch.mod().isEmpty() && !mods.containsKey(patch.mod())) return new Report(patch, State.ABSENT, 0, expected, target);
@@ -132,10 +141,10 @@ final class PatchMonitor {
             return new Report(patch, State.UNSUPPORTED, 0, expected, target);
         }
         if (!enabled) return new Report(patch, State.DISABLED, 0, expected, target);
-        if (patch.hooks().isEmpty()) return new Report(patch, runtimeReady ? State.READY : State.WAITING, 0, 0, target);
+        if (hooks.isEmpty()) return new Report(patch, runtimeReady ? State.READY : State.WAITING, 0, 0, target);
         int found = 0;
         boolean waiting = false;
-        for (Hook hook : patch.hooks()) {
+        for (Hook hook : hooks) {
             Set<String> calls = observations.get(hook.mixin());
             if (calls == null) { waiting = true; continue; }
             for (String method : hook.methods()) if (calls.contains(method)) found++;

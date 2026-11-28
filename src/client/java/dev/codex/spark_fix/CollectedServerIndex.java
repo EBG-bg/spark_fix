@@ -115,7 +115,8 @@ final class CollectedServerIndex {
     }
 
     private List<Discovered> discoverArchives() throws IOException {
-        if (!Files.isDirectory(root)) return List.of();
+        if (Files.notExists(root)) return new ArrayList<>();
+        if (!Files.isDirectory(root)) throw new IOException("Collection root is not an accessible directory: " + root);
         var files = new LinkedHashMap<Path, Path>();
         var links = new ArrayList<Path>();
         walk(root, false, files, links);
@@ -165,8 +166,13 @@ final class CollectedServerIndex {
             }
 
             @Override public FileVisitResult visitFileFailed(Path file, IOException failure) throws IOException {
-                if (failure instanceof FileSystemLoopException) return FileVisitResult.CONTINUE;
-                throw failure;
+                if (file.toAbsolutePath().normalize().equals(root.toAbsolutePath().normalize())) throw failure;
+                SparkFixClient.LOGGER.warn("Skipping unreadable collected archive path {}", file, failure);
+                return FileVisitResult.CONTINUE;
+            }
+
+            @Override public FileVisitResult postVisitDirectory(Path file, IOException failure) throws IOException {
+                return failure == null ? FileVisitResult.CONTINUE : visitFileFailed(file, failure);
             }
         });
     }

@@ -209,6 +209,12 @@ final class OwoIntegrationSettingsScreen extends BaseOwoScreen<FlowLayout> {
                 }));
         if (state.collectPlayers() && collectPlayersExpanded) {
             FlowLayout details = details();
+            ActionComponent showOriginal = addDetailToggle(details, "config.spark_fix.collect_players_show_original_skin",
+                    state.collectPlayersShowOriginalSkin(), () -> {
+                        state.collectPlayersShowOriginalSkin(!state.collectPlayersShowOriginalSkin());
+                        queueRebuild();
+                    });
+            showOriginal.tooltip(Component.translatable("config.spark_fix.collect_players_show_original_skin_hint"));
             details.child(label(Component.translatable("config.spark_fix.collect_players_help"), IntegrationSettingsStyle.MUTED));
             content.child(details);
         }
@@ -418,6 +424,10 @@ final class OwoIntegrationSettingsScreen extends BaseOwoScreen<FlowLayout> {
     }
 
     private void addReiToggle(FlowLayout details, String key, boolean value, Runnable callback) {
+        addDetailToggle(details, key, value, callback);
+    }
+
+    private ActionComponent addDetailToggle(FlowLayout details, String key, boolean value, Runnable callback) {
         Component text = Component.translatable(key);
         int height = Math.max(28, font.wordWrapHeight(text, panelWidth - 96) + 12);
         ActionComponent button = action(text, callback, panelWidth - 48, height);
@@ -426,6 +436,7 @@ final class OwoIntegrationSettingsScreen extends BaseOwoScreen<FlowLayout> {
         button.tooltip(text.copy().append(": ").append(Component.translatable(
                 value ? "config.spark_fix.on" : "config.spark_fix.off")));
         details.child(button);
+        return button;
     }
 
     private ActionComponent addReiButton(FlowLayout details, Component text, Runnable callback) {
@@ -509,11 +520,8 @@ final class OwoIntegrationSettingsScreen extends BaseOwoScreen<FlowLayout> {
         }
     }
 
-    /** Pack-aware buttons and rounded switches; scrolling never activates a control. */
+    /** Frosted glass buttons and rounded switches; scrolling never activates a control. */
     private static final class ActionComponent extends BaseUIComponent {
-        private static final Identifier BUTTON = Identifier.withDefaultNamespace("widget/button");
-        private static final Identifier HOVERED = Identifier.withDefaultNamespace("widget/button_highlighted");
-        private static final Identifier DISABLED = Identifier.withDefaultNamespace("widget/button_disabled");
         private final Component message;
         private final Runnable callback;
         private Boolean selected;
@@ -554,17 +562,29 @@ final class OwoIntegrationSettingsScreen extends BaseOwoScreen<FlowLayout> {
                 return;
             }
             if (selected == null) {
-                graphics.blitSprite(RenderPipelines.GUI_TEXTURED, !enabled ? DISABLED : hovered ? HOVERED : BUTTON,
-                        x(), y(), width(), height());
+                float hover = hoverFade.sample(hovered && enabled);
+                int border = enabled
+                        ? IntegrationSettingsStyle.blend(IntegrationSettingsStyle.CONTROL_BORDER_REST,
+                                IntegrationSettingsStyle.CONTROL_BORDER, hover)
+                        : IntegrationSettingsStyle.CONTROL_DISABLED;
+                int background = enabled
+                        ? IntegrationSettingsStyle.blend(IntegrationSettingsStyle.CONTROL_NORMAL,
+                                IntegrationSettingsStyle.CONTROL_HOVER, hover)
+                        : IntegrationSettingsStyle.CONTROL_DISABLED;
+                IntegrationSettingsStyle.roundedRect(graphics, x(), y(), width(), height(), 6, border);
+                IntegrationSettingsStyle.roundedRect(graphics, x() + 1, y() + 1,
+                        Math.max(0, width() - 2), Math.max(0, height() - 2), 5, background);
+                int textColor = enabled ? IntegrationSettingsStyle.TITLE : IntegrationSettingsStyle.DISABLED;
                 if (wrapText) {
                     var lines = font.split(message, Math.max(1, width() - 16));
                     int textY = y() + (height() - lines.size() * font.lineHeight) / 2;
                     for (var line : lines) {
-                        graphics.centeredText(font, line, x() + width() / 2, textY, enabled ? 0xFFFFFFFF : 0xFFA0A0A0);
+                        graphics.centeredText(font, line, x() + width() / 2, textY, textColor);
                         textY += font.lineHeight;
                     }
                 } else {
-                    graphics.centeredText(font, message, x() + width() / 2, y() + (height() - 8) / 2, 0xFFFFFFFF);
+                    var fitted = Component.literal(IntegrationSettingsStyle.fit(font, message.getString(), Math.max(1, width() - 12)));
+                    graphics.centeredText(font, fitted, x() + width() / 2, y() + (height() - font.lineHeight) / 2, textColor);
                 }
                 return;
             }

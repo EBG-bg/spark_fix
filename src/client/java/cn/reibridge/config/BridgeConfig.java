@@ -20,13 +20,13 @@ public final class BridgeConfig {
     private static final Logger LOGGER = LoggerFactory.getLogger("REI Recipe Bridge/config");
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static final Path PATH = FabricLoader.getInstance().getConfigDir().resolve("rei_recipe_bridge.json");
-    private static BridgeConfig instance = new BridgeConfig();
+    private static volatile BridgeConfig instance = new BridgeConfig();
     private static boolean loadFailed;
     private static boolean saveFailed;
     private static String lastError;
 
-    public boolean provideVanillaRecipes = true;
-    public boolean captureUnlockedRecipes = false;
+    public volatile boolean provideVanillaRecipes = true;
+    public volatile boolean captureUnlockedRecipes = false;
 
     private BridgeConfig() {
     }
