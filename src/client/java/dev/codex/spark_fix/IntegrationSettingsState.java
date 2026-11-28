@@ -17,6 +17,7 @@ final class IntegrationSettingsState {
     private boolean litematica;
     private boolean structureFinder;
     private boolean collectPlayers;
+    private boolean collectPlayersShowOriginalSkin;
     private ReiInlineSettings reiSettings;
     private boolean reiSettingsLoaded;
     private List<Component> saveFailures = List.of();
@@ -27,6 +28,7 @@ final class IntegrationSettingsState {
         this.litematica = SparkFixConfig.litematicaEnabled();
         this.structureFinder = SparkFixConfig.structureFinderEnabled();
         this.collectPlayers = SparkFixConfig.collectPlayersEnabled();
+        this.collectPlayersShowOriginalSkin = SparkFixConfig.collectPlayersShowOriginalSkin();
     }
 
     boolean adofaigo() {
@@ -81,6 +83,10 @@ final class IntegrationSettingsState {
 
     void collectPlayers(boolean value) { collectPlayers = value; }
 
+    boolean collectPlayersShowOriginalSkin() { return collectPlayersShowOriginalSkin; }
+
+    void collectPlayersShowOriginalSkin(boolean value) { collectPlayersShowOriginalSkin = value; }
+
     boolean anyEnabled() { return adofaigo || reiRecipeBridge || litematica || structureFinder || collectPlayers; }
 
     boolean structureFinderPendingRestart() {
@@ -109,15 +115,26 @@ final class IntegrationSettingsState {
     }
 
     boolean trySave() {
+        boolean previousAdofaigo = SparkFixConfig.adofaigoEnabled();
+        boolean previousRei = SparkFixConfig.reiRecipeBridgeEnabled();
+        boolean previousLitematica = SparkFixConfig.litematicaEnabled();
+        boolean previousStructureFinder = SparkFixConfig.structureFinderEnabled();
+        boolean previousCollectPlayers = SparkFixConfig.collectPlayersEnabled();
+        boolean previousShowOriginalSkin = SparkFixConfig.collectPlayersShowOriginalSkin();
         SparkFixConfig.setAdofoigoEnabled(this.adofaigo);
         SparkFixConfig.setReiRecipeBridgeEnabled(this.reiRecipeBridge);
         SparkFixConfig.setLitematicaEnabled(this.litematica);
         SparkFixConfig.setStructureFinderEnabled(this.structureFinder);
-        List<Component> failed = new ArrayList<>();
-        boolean previousCollectPlayers = SparkFixConfig.collectPlayersEnabled();
         SparkFixConfig.setCollectPlayersEnabled(this.collectPlayers);
+        SparkFixConfig.setCollectPlayersShowOriginalSkin(this.collectPlayersShowOriginalSkin);
+        List<Component> failed = new ArrayList<>();
         if (!SparkFixConfig.trySave()) {
+            SparkFixConfig.setAdofoigoEnabled(previousAdofaigo);
+            SparkFixConfig.setReiRecipeBridgeEnabled(previousRei);
+            SparkFixConfig.setLitematicaEnabled(previousLitematica);
+            SparkFixConfig.setStructureFinderEnabled(previousStructureFinder);
             SparkFixConfig.setCollectPlayersEnabled(previousCollectPlayers);
+            SparkFixConfig.setCollectPlayersShowOriginalSkin(previousShowOriginalSkin);
             failed.add(Component.translatable("config.spark_fix.title"));
         }
         if (reiSettings != null && reiSettings.saveFailed() && !reiSettings.trySave()) {

@@ -308,3 +308,4 @@ final class IntegrationSettingsStyle {
         graphics.blitSprite(RenderPipelines.GUI_TEXTURED, texture, x, y, width, height, color);
     }
 }
+

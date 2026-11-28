@@ -130,6 +130,10 @@ public final class StructureFinderCatalog {
             return Component.translatableWithFallback("structure_finder.structure." + id, enName);
         }
 
+        public boolean matchesWaypointName(String value) {
+            return zhName.equals(value) || enName.equals(value) || name().getString().equals(value);
+        }
+
         public boolean matches(String query) {
             if (query == null || query.isBlank()) return true;
             String needle = normalize(query);

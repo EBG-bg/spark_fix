@@ -33,7 +33,11 @@ final class CollectSkinHistoryScreen extends Screen {
     private int modelRequest;
 
     static boolean resolveRawView(boolean hasSkin, boolean prefer3d) {
-        return hasSkin && !prefer3d;
+        return resolveRawView(hasSkin, prefer3d, true);
+    }
+
+    static boolean resolveRawView(boolean hasSkin, boolean prefer3d, boolean allowOriginalSkin) {
+        return allowOriginalSkin && hasSkin && !prefer3d;
     }
 
     CollectSkinHistoryScreen(Screen parent, String server, CollectedPlayerStore.Player player) {
@@ -72,30 +76,32 @@ final class CollectSkinHistoryScreen extends Screen {
             if (error != null) SparkFixClient.LOGGER.warn("Could not open collected skin history for {}", player.key(), error);
             entries = list == null ? List.of() : list;
             current = Math.min(current, Math.max(0, entries.size() - 1));
-            rawView = resolveRawView(currentSkin() != null, prefer3dView);
+            rawView = resolveRawView(currentSkin() != null, prefer3dView, SparkFixConfig.collectPlayersShowOriginalSkin());
             update();
             loadModelPreview();
         }));
     }
     private void move(int delta) {
         current = Math.clamp(current + delta, 0, Math.max(0, entries.size() - 1));
-        rawView = resolveRawView(currentSkin() != null, prefer3dView);
+        rawView = resolveRawView(currentSkin() != null, prefer3dView, SparkFixConfig.collectPlayersShowOriginalSkin());
         update();
         loadModelPreview();
     }
     private java.nio.file.Path currentSkin() { return entries.isEmpty() ? null : entries.get(current).skin(); }
     private void toggleView() {
-        if (currentSkin() == null) return;
+        if (currentSkin() == null || !SparkFixConfig.collectPlayersShowOriginalSkin()) return;
         prefer3dView = !prefer3dView;
-        rawView = resolveRawView(true, prefer3dView);
+        rawView = resolveRawView(true, prefer3dView, true);
         update();
         loadModelPreview();
     }
     private void update() {
+        boolean allowOriginal = SparkFixConfig.collectPlayersShowOriginalSkin();
         prev.active = !loading && current > 0;
         next.active = !loading && current + 1 < entries.size();
-        viewButton.active = !loading && currentSkin() != null;
+        viewButton.active = !loading && allowOriginal && currentSkin() != null;
         viewButton.setMessage(text(rawView ? "history_view_3d" : "history_view_original"));
+        viewButton.setTooltip(Tooltip.create(text(allowOriginal ? "history_view_toggle" : "history_view_original_disabled")));
     }
     @Override public void tick() { if (modelPreview != null) modelPreview.tick(); }
     @Override public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {

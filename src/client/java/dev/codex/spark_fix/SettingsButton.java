@@ -33,3 +33,4 @@ final class SettingsButton extends Button {
                 getY() + (getHeight() - font.lineHeight) / 2, textColor);
     }
 }
+

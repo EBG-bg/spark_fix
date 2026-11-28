@@ -155,6 +155,12 @@ final class CollectedPlayerTextures {
         return picture != null && picture.failed;
     }
 
+    void invalidatePhoto(Path photoPath) {
+        if (photoPath == null) return;
+        SkinPicture removed = photos.remove(photoPath);
+        if (removed != null) release(removed);
+    }
+
     private SkinPicture getPhoto(Path photoPath) {
         if (photoPath == null) return null;
         SkinPicture previous = photos.get(photoPath);

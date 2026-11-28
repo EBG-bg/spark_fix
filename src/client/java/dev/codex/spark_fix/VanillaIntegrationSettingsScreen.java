@@ -198,6 +198,12 @@ class VanillaIntegrationSettingsScreen extends Screen {
 
     private int collectPlayersDetails(int y) {
         int h = 10;
+        h += detailToggle("config.spark_fix.collect_players_show_original_skin",
+                "config.spark_fix.collect_players_show_original_skin_hint",
+                state.collectPlayersShowOriginalSkin(), y + h, () -> {
+                    state.collectPlayersShowOriginalSkin(!state.collectPlayersShowOriginalSkin());
+                    rebuildRequested = true;
+                });
         h += text(Component.translatable("config.spark_fix.collect_players_help"), left + 24, y + h,
                 panelWidth - 48, IntegrationSettingsStyle.MUTED) + 8;
         cards.add(new Card(y, h, IntegrationSettingsStyle.SETTINGS_PANEL, null, null, null, null, false));
@@ -323,9 +329,14 @@ class VanillaIntegrationSettingsScreen extends Screen {
     }
 
     private int reiToggle(String key, boolean selected, int y, Runnable action) {
+        return detailToggle(key, null, selected, y, action);
+    }
+
+    private int detailToggle(String key, String tooltipKey, boolean selected, int y, Runnable action) {
         Component message = Component.translatable(key);
         int height = Math.max(28, font.wordWrapHeight(message, panelWidth - 96) + 12);
         Button toggle = new ToggleButton(left + 24, y, panelWidth - 48, height, message, selected, action);
+        if (tooltipKey != null) toggle.setTooltip(Tooltip.create(Component.translatable(tooltipKey)));
         contentWidgets.add(toggle);
         addRenderableWidget(toggle);
         return height + 8;

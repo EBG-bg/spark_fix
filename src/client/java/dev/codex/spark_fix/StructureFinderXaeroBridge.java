@@ -299,8 +299,11 @@ public final class StructureFinderXaeroBridge {
 
     private static boolean matchesWaypoint(Object waypoint, String name, int x, int y, int z)
             throws ReflectiveOperationException {
+        String actualName = stringValue(waypoint, "getName");
+        boolean sameName = name.equals(actualName) || StructureFinderCatalog.entries().stream()
+                .anyMatch(entry -> entry.matchesWaypointName(name) && entry.matchesWaypointName(actualName));
         if (intValue(waypoint, "getX") != x || intValue(waypoint, "getY") != y
-                || intValue(waypoint, "getZ") != z || !name.equals(stringValue(waypoint, "getName"))
+                || intValue(waypoint, "getZ") != z || !sameName
                 || !XaeroStructureWaypointCleaner.INITIALS.equalsIgnoreCase(stringValue(waypoint, "getSymbol"))
                 || Boolean.TRUE.equals(invoke(waypoint, "isThirdParty"))) return false;
         Object purpose = invoke(waypoint, "getPurpose");
@@ -394,7 +397,7 @@ public final class StructureFinderXaeroBridge {
                            ResourceKey<?> dimension, Object waypointSet) {
         private String name() {
             return StructureFinderCatalog.entries().stream().filter(entry -> entry.id().equals(detection.type()))
-                    .findFirst().map(StructureFinderCatalog.Entry::zhName).orElse(detection.type());
+                    .findFirst().map(entry -> entry.name().getString()).orElse(detection.type());
         }
     }
 }

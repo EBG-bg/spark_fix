@@ -46,6 +46,7 @@ public final class SparkFixConfig {
     private static final String LITEMATICA_ENABLED_KEY = "litematica.enabled";
     private static final String STRUCTURE_FINDER_ENABLED_KEY = "structure_finder.enabled";
     private static final String COLLECT_PLAYERS_ENABLED_KEY = "collect_players.enabled";
+    private static final String COLLECT_PLAYERS_SHOW_ORIGINAL_SKIN_KEY = "collect_players.show_original_skin";
     private static final String COLLECT_PLAYERS_SERVER_KEY = "collect_players.server";
     private static final String COLLECT_PLAYERS_SERVER_NAME_KEY = "collect_players.server_name";
     private static final String STRUCTURE_FINDER_TYPES_KEY = "structure_finder.selected_types";
@@ -81,6 +82,7 @@ public final class SparkFixConfig {
     private static boolean litematicaEnabled;
     private static boolean structureFinderEnabled;
     private static boolean collectPlayersEnabled;
+    private static boolean collectPlayersShowOriginalSkin = true;
     private static String collectPlayersServer = "";
     private static String collectPlayersServerName = "";
     private static boolean structureFinderEnabledAtStartup;
@@ -163,6 +165,8 @@ public final class SparkFixConfig {
             );
             structureFinderEnabled = Boolean.parseBoolean(properties.getProperty(STRUCTURE_FINDER_ENABLED_KEY, "false"));
             collectPlayersEnabled = Boolean.parseBoolean(properties.getProperty(COLLECT_PLAYERS_ENABLED_KEY, "false"));
+            collectPlayersShowOriginalSkin = Boolean.parseBoolean(
+                    properties.getProperty(COLLECT_PLAYERS_SHOW_ORIGINAL_SKIN_KEY, "true"));
             collectPlayersServer = properties.getProperty(COLLECT_PLAYERS_SERVER_KEY, "");
             collectPlayersServerName = properties.getProperty(COLLECT_PLAYERS_SERVER_NAME_KEY, "");
             List<String> structureTypes = readStringList(properties, STRUCTURE_FINDER_TYPES_KEY);
@@ -246,6 +250,7 @@ public final class SparkFixConfig {
         properties.setProperty(LITEMATICA_ENABLED_KEY, Boolean.toString(litematicaEnabled));
         properties.setProperty(STRUCTURE_FINDER_ENABLED_KEY, Boolean.toString(structureFinderEnabled));
         properties.setProperty(COLLECT_PLAYERS_ENABLED_KEY, Boolean.toString(collectPlayersEnabled));
+        properties.setProperty(COLLECT_PLAYERS_SHOW_ORIGINAL_SKIN_KEY, Boolean.toString(collectPlayersShowOriginalSkin));
         if (!collectPlayersServer.isEmpty()) {
             properties.setProperty(COLLECT_PLAYERS_SERVER_KEY, collectPlayersServer);
             properties.setProperty(COLLECT_PLAYERS_SERVER_NAME_KEY, collectPlayersServerName);
@@ -383,6 +388,13 @@ public final class SparkFixConfig {
     static synchronized boolean collectPlayersEnabled() { load(); return collectPlayersEnabled; }
 
     static synchronized void setCollectPlayersEnabled(boolean value) { load(); collectPlayersEnabled = value; }
+
+    static synchronized boolean collectPlayersShowOriginalSkin() { load(); return collectPlayersShowOriginalSkin; }
+
+    static synchronized void setCollectPlayersShowOriginalSkin(boolean value) {
+        load();
+        collectPlayersShowOriginalSkin = value;
+    }
 
     static synchronized String collectPlayersServer() { load(); return collectPlayersServer; }
 

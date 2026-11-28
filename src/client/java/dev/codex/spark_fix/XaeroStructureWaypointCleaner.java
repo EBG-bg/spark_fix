@@ -61,7 +61,7 @@ public final class XaeroStructureWaypointCleaner {
         if (!INITIALS.equalsIgnoreCase(waypoint.getSymbol())) return false;
         String name = waypoint.getName();
         return StructureFinderCatalog.entries().stream()
-                .anyMatch(entry -> entry.zhName().equals(name) || entry.enName().equals(name));
+                .anyMatch(entry -> entry.matchesWaypointName(name));
     }
 
     private record SetSnapshot(WaypointSet set, List<Waypoint> before, List<Waypoint> remove) {

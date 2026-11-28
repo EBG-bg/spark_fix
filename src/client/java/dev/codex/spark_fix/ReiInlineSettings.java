@@ -10,6 +10,8 @@ interface ReiInlineSettings {
     boolean captureUnlocked();
     void toggleVanilla();
     void toggleCapture();
+    /** Apply the current capture setting and refresh information; no plugin reload or reconnect is required. */
+    default void applyCaptureState() { refresh(); }
     void refresh();
     boolean canRefresh();
     boolean saveFailed();

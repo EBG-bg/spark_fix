@@ -1,9 +1,8 @@
 package cn.reibridge.mixin;
 
 import dev.codex.spark_fix.SparkFixConfig;
+import cn.reibridge.recipe.RecipeCaptureStore;
 import me.shedaniel.rei.impl.client.registry.display.DisplayRegistryImpl;
-import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.screens.recipebook.RecipeCollection;
 import net.minecraft.world.item.crafting.display.RecipeDisplayEntry;
 import net.minecraft.world.item.crafting.display.RecipeDisplayId;
 import org.spongepowered.asm.mixin.Mixin;
@@ -12,7 +11,6 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -47,16 +45,10 @@ public abstract class DisplayRegistryImplMixin {
         if (!SparkFixConfig.reiRecipeBridgeEnabledAtStartup()) {
             return;
         }
-        Minecraft client = Minecraft.getInstance();
-        if (client == null || client.player == null || client.getConnection() == null || client.isLocalServer()) {
-            return;
-        }
-        List<RecipeDisplayEntry> live = new ArrayList<>();
-        for (RecipeCollection collection : client.player.getRecipeBook().getCollections()) {
-            live.addAll(collection.getRecipes());
-        }
+        List<RecipeDisplayEntry> live = RecipeCaptureStore.unlockedServerRecipes();
         if (!live.isEmpty()) {
             addRecipes(live);
         }
     }
 }
+
