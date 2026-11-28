@@ -76,8 +76,11 @@ final class SparkFixConfigScreen extends Screen {
                 top + gap * 2 + 40, contentWidth, 20,
                 Component.translatable("config.spark_fix.litematica_filter_favorites"),
                 SparkFixConfig::litematicaFilterFavorites, () -> {
-                    SparkFixConfig.setLitematicaFilterFavorites(!SparkFixConfig.litematicaFilterFavorites());
-                    SettingsSaveFeedback.saveNow();
+                    boolean previous = SparkFixConfig.litematicaFilterFavorites();
+                    SparkFixConfig.setLitematicaFilterFavorites(!previous);
+                    if (!SettingsSaveFeedback.saveNow()) {
+                        SparkFixConfig.setLitematicaFilterFavorites(previous);
+                    }
                 }));
         filterFavorites.setTooltip(Tooltip.create(Component.translatable("config.spark_fix.litematica_filter_favorites_hint")));
         this.addRenderableWidget(new SettingsButton(left + contentWidth - 90, panelTop + panelHeight - 29, 90, 20,

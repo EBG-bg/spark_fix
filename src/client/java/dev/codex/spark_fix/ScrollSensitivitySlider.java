@@ -52,12 +52,17 @@ final class ScrollSensitivitySlider extends AbstractSliderButton {
 
     @Override
     protected void applyValue() {
+        double previous = configuredSensitivity(scope);
         double next = sensitivity();
-        if (Double.compare(next, configuredSensitivity(scope)) == 0) return;
+        if (Double.compare(next, previous) == 0) return;
         if (scope == Scope.LITEMATICA) SparkFixConfig.setLitematicaScrollSensitivity(next);
         else {
             SparkFixConfig.setScrollSensitivity(next);
-            SettingsSaveFeedback.saveNow();
+            if (!SettingsSaveFeedback.saveNow()) {
+                SparkFixConfig.setScrollSensitivity(previous);
+                this.value = normalize(previous, scope);
+                updateMessage();
+            }
         }
     }
 

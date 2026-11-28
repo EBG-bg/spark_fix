@@ -1,15 +1,23 @@
 # 2.1.10 前后端交接
 
-本分支包含 2026-11-28 桌面交付的前端改动，以及随后完成的 8 项后端修复。版本仍为开发版，未发布。
+本分支已合入 2026-11-28 桌面交付的 P1–P3 前端修改，并保留本地完成的 8 项后端修复。2.1.10 正在准备发布，README 与 CHANGELOG 文案待维护者修改确认，尚未发布。
 
-## 待前端对接
+## 已对接的接口
 
-1. `src/client/java/dev/codex/spark_fix/CollectPlayers.java` 新增 `needsHeadLinkReview(CollectedPlayerStore.Player) -> boolean`；`CollectPlayersScreen.Row` 的 `awaitingHeadReview` 应使用此查询。显式 `separate=true`、已关联、自动合并、回收或没有唯一候选时返回 false。当前列表仍使用旧表达式，这一步尚未接线。
+1. `src/client/java/dev/codex/spark_fix/CollectPlayers.java` 提供 `needsHeadLinkReview(CollectedPlayerStore.Player) -> boolean`；`CollectPlayersScreen.Row.awaitingHeadReview` 已使用此查询。显式 `separate=true`、已关联、自动合并、回收或没有唯一候选时返回 false。保留本地后端实现，未覆盖为云端编译用的临时补充版本。
 2. 同文件 `headLinkTarget(Player) -> Player|null` 保留详情页手动重连语义，显式解除关联后仍能返回候选。详情页不要改用列表查询判断能否重连。
 3. `src/client/java/dev/codex/spark_fix/ReiInlineSettings.java` 新增 `applyCaptureState() -> void`，默认调用 `refresh()`；`ReiInlineSettingsImpl.toggleCapture()` 已接通，新入口可复用此契约。
 4. `src/client/java/cn/reibridge/recipe/RecipeCaptureStore.java` 新增 `refreshCaptureState() -> void`，非客户端线程调用会排队转交主线程。开启后捕获当前配方书并生成历史显示；关闭后隐藏历史显示、暂停恢复并保留磁盘资料，不需要重连或重载插件。
 5. 状态沿用 `loadingProgress()` 的 `loading/restored/total`，读取文件时 `total=-1`，显示生成队列也计入加载状态；无连接时不激活。配置错误使用 `saveFailed()/trySave()`，缓存错误使用 `cacheReadFailed()/cacheWriteFailed()`；`refresh()` 可重新请求显示刷新。
-6. 无新增翻译 key、配置或备份字段；前端需同步 README 的关联说明：同服唯一 TAB 同名自动关联，手动解除后仅由用户重新关联。沿用已有加载、错误和空态提示；修改提示时同步项目各语言。
+6. 本轮对接无新增翻译 key、配置或备份字段；README 已统一说明：同服唯一 TAB 同名自动关联，手动解除后仅由用户重新关联。沿用已有加载、错误和空态提示；修改提示时同步项目各语言。
+
+## 本轮前端交付
+
+- 头颅待确认列表接入独立查询，详情页继续允许手动重连。
+- 主设置收藏筛选、全局滚动速度、补丁监视筛选与 adofaigo 长按调节延迟，保存失败时恢复原值。
+- adofaigo 长按转拖动保留最初按下的位置和延迟，避免起点跳位。
+- 合影导入按实际图像读取器判断格式，在解码前限制单边与总像素，并清理过期的导入状态；失败时保留原合影。
+- README 统一关联语义、原图显示、合影导入及 REI 局内开关说明。
 
 ## 已完成的后端修复
 
@@ -24,6 +32,7 @@
 
 ## 构建状态
 
-使用 JDK 25 和项目 Gradle Wrapper 执行 `gradlew.bat jar --console=plain`，构建成功。
+使用 JDK 25 和项目 Gradle Wrapper 执行 `gradlew.bat build --console=plain`，构建成功；Gradle `test` 任务为 `NO-SOURCE`。
 安装包为 `build/libs/spark_fix-2.1.10.jar`，目标 Minecraft 26.2 Fabric。
-未运行自动化测试，未启动游戏或本地服务器；前端列表标签待完成上述接线。
+另行完成 184 项离线回归断言：49 项 REI 配置读写、69 项配方缓存、5 项配方摆放映射、27 项设置保存恢复，以及 34 项线程绘制状态、HD 头像、合影导入和集邮持久化检查。旧回归脚本已按当前控件与 REI 生命周期更新，检查仅使用隔离目录和模拟宿主。
+未启动游戏或本地服务器；不将离线回归视为服务器资源包、光影或实际鼠标操作的实测结果。
