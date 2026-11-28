@@ -17,7 +17,10 @@ import org.joml.Vector3f;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -164,7 +167,7 @@ final class CollectedPlayerModelPreview {
         if (closed) return;
         closed = true;
         if (emfLocked) invokeEmf(EMF_UNLOCK, entity);
-        clearEtfPlayerTexture(previewUuid, skinTexture);
+        clearEtfPlayerTexture(client, previewUuid, skinTexture);
         client.getTextureManager().release(skinTexture);
     }
 
@@ -220,19 +223,63 @@ final class CollectedPlayerModelPreview {
         }
     }
 
-    private static void clearEtfPlayerTexture(UUID uuid, Identifier skinId) {
+    private static void clearEtfPlayerTexture(Minecraft client, UUID uuid, Identifier skinId) {
         if (!FabricLoader.getInstance().isModLoaded("entity_texture_features")) return;
         try {
             Class<?> managerType = Class.forName("traben.entity_texture_features.features.ETFManager");
             Object manager = managerType.getMethod("getInstance").invoke(null);
             Object textures = managerType.getField("PLAYER_TEXTURE_MAP").get(manager);
-            if (textures instanceof Map<?, ?> cache) cache.remove(uuid);
+            Object removed = textures instanceof Map<?, ?> cache ? cache.remove(uuid) : null;
+            if (removed != null) {
+                releaseEtfResources(client, removed, uuid);
+            }
             try {
                 Object etfCache = managerType.getField("ETF_TEXTURE_CACHE").get(manager);
                 if (etfCache instanceof Map<?, ?> cache) cache.remove(skinId);
             } catch (NoSuchFieldException ignored) { }
         } catch (ReflectiveOperationException | LinkageError | RuntimeException failure) {
             SparkFixClient.LOGGER.debug("Could not clear ETF player texture cache for preview", failure);
+        }
+    }
+
+    private static void releaseEtfResources(Minecraft client, Object etfPlayerTexture, UUID uuid) {
+        try {
+            Field originalSkinField = etfPlayerTexture.getClass().getDeclaredField("originalSkin");
+            originalSkinField.setAccessible(true);
+            Object original = originalSkinField.get(etfPlayerTexture);
+            if (original instanceof NativeImage image) {
+                originalSkinField.set(etfPlayerTexture, null);
+                image.close();
+            }
+        } catch (ReflectiveOperationException | RuntimeException failure) {
+            SparkFixClient.LOGGER.debug("Could not release the ETF preview skin image", failure);
+        }
+        try {
+            // ETF 7.2.7 generates skins under etf_skin, including blink/emissive
+            // identifiers stored on the final base texture rather than the player object.
+            String namespace = (String) etfPlayerTexture.getClass().getField("SKIN_NAMESPACE").get(null);
+            Set<Identifier> textures = new HashSet<>();
+            collectEtfIdentifiers(etfPlayerTexture, namespace, uuid.toString(), textures);
+            Object base = etfPlayerTexture.getClass().getField("etfTextureOfFinalBaseSkin").get(etfPlayerTexture);
+            if (base != null) collectEtfIdentifiers(base, namespace, uuid.toString(), textures);
+            for (Identifier id : textures) {
+                client.getTextureManager().release(id);
+            }
+        } catch (ReflectiveOperationException | RuntimeException failure) {
+            SparkFixClient.LOGGER.debug("Could not release generated ETF preview textures", failure);
+        }
+    }
+
+    private static void collectEtfIdentifiers(Object source, String namespace, String owner, Set<Identifier> textures)
+            throws ReflectiveOperationException {
+        for (Field field : source.getClass().getDeclaredFields()) {
+            if (field.getType() != Identifier.class || Modifier.isStatic(field.getModifiers())) continue;
+            field.setAccessible(true);
+            if (field.get(source) instanceof Identifier id
+                    && (namespace.equals(id.getNamespace()) || ("etf_patched_" + namespace).equals(id.getNamespace()))
+                    && (id.getPath().equals(owner + ".png") || id.getPath().startsWith(owner + "_"))) {
+                textures.add(id);
+            }
         }
     }
 

@@ -1,5 +1,31 @@
 # 2.1.10 前后端交接
 
+## 2.1.10 发布交接（2026-11-28）
+
+- 已基于下方最新桌面交付完成发布候选构建；本轮新增的生产修复仅为 `PrinterConfigPersistence.save(...)` 先保存归档、再替换主配置，归档写入失败时原主文件保持不变，接口签名不变。
+- JDK 25 / Gradle Wrapper `build --console=plain` 成功；Gradle `test` 为 `NO-SOURCE`。另行通过 **2,875 项离线回归断言**、结构模板目录检查与 **36 项安装包检查**。本轮未启动游戏或本地服务器；下方“未运行自动化测试”仅描述之前的桌面构建。
+- 当前 JAR：`build/libs/spark_fix-2.1.10.jar`，1,566,860 字节，SHA256 `81b85b9cb880bc8ae3101facbd97ebbb1f53ec8117c66a3e4eaad9b729acea51`。
+- 用户已确认直接发布；`README.md`、`CHANGELOG.md` 和 `RELEASE_NOTES.md` 已整理为 2.1.10 正式版文案，发布标签为 `v2.1.10`，同时保留以下待办与验证范围说明。
+- 前端仍待补齐：`CollectPlayerDetailsScreen.requestSkinHistory()` 读取失败时目前按空历史显示，应区分错误与空态并提供重试。后端 `history(...)` 已通过异常完成返回错误；独立历史页已有失败状态。当前按钮实际位于暂停菜单，文档已统一此入口。
+- 完整验收证据：`_analysis/release-2.1.10-2026-11-28/PREPARATION.md`。目标服资源包、光影重载、ETF / FA+ 动画和真实鼠标操作仍需用户在目标实例确认。
+
+## 最新桌面交付构建（2026-11-28，压缩包修改时间 20:07）
+
+- 来源：桌面 `spark_fix.zip`，SHA256 `3f73625ff6642b5041926500c1ffa258eab290f19fce490f607fe837d9bbeaf2`。只合入相对上一份交付新增的 7 个文件改动，保留本地已修复的 REI、HD 采样和档案完整性逻辑。
+- 已合入：紧凑详情页历史入口与 H 快捷键、3D 旋转提示、历史标记绘制层与保存失败提示、主设置保存失败回滚、历史元数据批量整理、标记按皮肤归属同步及 ETF 预览释放。
+- 合并修正：继续持久化取消决定，保持元数据冲突双份保留与失败可重试；归属读取失败上报保存失败，不当成无归属。ETF 按目标 7.2.7 JAR 的 `etf_skin` 命名空间释放本预览 UUID 的纹理，同时覆盖眨眼/发光纹理。
+- 构建：JDK 25，`gradlew.bat jar --console=plain` 成功。产物 `build/libs/spark_fix-2.1.10.jar`，1,566,861 字节，SHA256 `038dc6cdd95930593a6e174700467d927b95337f42ed5e0a9503ad9a3a173b53`。未运行自动化测试、未启动游戏或服务器、未推送或发布。
+
+本轮接口交接：
+
+1. `src/client/java/dev/codex/spark_fix/CollectPlayers.java` 的 `setSkinMark(Minecraft, String, Player, String, SkinMark) -> void` 签名不变，`null` 仍表示取消。
+2. `CollectedPlayerStore.java` 将合并行选中皮肤的决定同步到持有该皮肤的原头颅档案，解除关联后保留此次决定；其它皮肤标记不变。此项取代下方上一轮“只覆盖合并行”的语义。
+3. `CollectedSkinHistory.ownsSkin(Store, Server, Player, String) -> boolean throws IOException` 仅供磁盘队列内部调用，扫描所有关联目录；读取失败不提交标记。
+4. 前端沿用 `stampPending/stampFailed/revision`，失败保留旧值，可点击重试；没有历史时仍为空列表。独立历史页已补失败提示，详情页历史读取错误与空态的区分仍待前端处理。
+5. 无新增文案键或备份字段；保留 `players.json` 的 `CLEARED` 决定及现有 `history/`、`meta/`、冲突旧元数据。
+
+以下为上一轮交付与审查记录。
+
 本分支已合入 2026-11-28 桌面 `spark_fix.zip` 的单皮肤标记、历史选择和元数据整理，并保留此前 P1–P3 前端成果与 8 项本地后端修复。首次下载 SHA256 前缀为 `61be69a78ef1bb824`，重新下载为 `7b34814eb92696d1`；已逐字节核对全部 198 个项目文件，内容完全一致。2.1.10 尚未发布，文案和功能继续完善。
 
 ## 本轮新功能接口（2026-11-28）

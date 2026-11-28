@@ -132,9 +132,15 @@ final class SparkFixConfigScreen extends Screen {
             setFocused(maxClicksField);
             return;
         }
+        int previousMaxClicks = SparkFixConfig.maxReiClicks();
+        boolean previousScanAll = SparkFixConfig.scanAllTranslations();
         SparkFixConfig.setMaxReiClicks(Integer.parseInt(this.maxClicksDraft.trim()));
         SparkFixConfig.setScanAllTranslations(this.scanAllTranslations);
         if (SparkFixConfig.trySave()) next.run();
-        else SettingsSaveFeedback.showFailure(this, () -> saveThen(next));
+        else {
+            SparkFixConfig.setMaxReiClicks(previousMaxClicks);
+            SparkFixConfig.setScanAllTranslations(previousScanAll);
+            SettingsSaveFeedback.showFailure(this, () -> saveThen(next));
+        }
     }
 }

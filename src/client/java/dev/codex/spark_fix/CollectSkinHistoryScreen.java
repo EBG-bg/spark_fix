@@ -195,6 +195,7 @@ final class CollectSkinHistoryScreen extends Screen {
         int x = (width - imageSize) / 2, y = imageTop;
         IntegrationSettingsStyle.roundedRect(g, x - 8, y - 8, imageSize + 16, imageSize + 16, 8,
                 IntegrationSettingsStyle.MODULE_CARD);
+        boolean drew3dModel = false;
         if (rawView && e.skin() != null) {
             var raw = new CollectedPlayerStore.Preview(e.skin(), e.firstSeen());
             if (!textures.drawSkin(g, raw, x, y, imageSize, imageSize)) {
@@ -202,7 +203,12 @@ final class CollectSkinHistoryScreen extends Screen {
                 g.centeredText(font, text(status), width / 2, y + imageSize / 2,
                         IntegrationSettingsStyle.SECONDARY);
             }
-        } else if (modelPreview == null || e.skin() == null || !modelPreview.draw(g, x, y, imageSize, mx, my, delta)) {
+        } else if (modelPreview != null && e.skin() != null && modelPreview.draw(g, x, y, imageSize, mx, my, delta)) {
+            drew3dModel = true;
+            if (!rotatingPreview && mx >= x && mx < x + imageSize && my >= y && my < y + imageSize) {
+                g.setTooltipForNextFrame(font, text("detail_drag_rotate"), mx, my);
+            }
+        } else {
             var skinPreview = e.skin() == null ? null : new CollectedPlayerStore.Preview(e.skin(), e.firstSeen());
             if (!textures.drawLayeredHead(g, new CollectPlayers.ModulePortrait(skinPreview, e.preview()), x, y, imageSize)) {
                 var picture = textures.get(e.preview(), e.size());
@@ -214,6 +220,7 @@ final class CollectSkinHistoryScreen extends Screen {
         }
         var mark = player.skinMark(e.markKey());
         if (mark != null) {
+            if (drew3dModel) g.nextStratum();
             CollectPlayerDetailsScreen.drawSkinMarkBadge(g, x + imageSize - 3, y + imageSize - 3, mark);
         }
         int labelY = y + imageSize + 8;
@@ -221,11 +228,20 @@ final class CollectSkinHistoryScreen extends Screen {
                 text("history_" + e.kind(), current + 1, entries.size()).getString(), panelWidth - 24);
         String markKey = mark == CollectedPlayerStore.SkinMark.STAMPED ? "skin_mark_stamped"
                 : mark == CollectedPlayerStore.SkinMark.IGNORED ? "skin_mark_ignored" : "skin_mark_none";
-        String date = IntegrationSettingsStyle.fit(font,
-                text("history_date", DATE.format(Instant.ofEpochMilli(e.firstSeen()))).getString()
-                        + "  ·  " + text("skin_mark_status_line", text(markKey)).getString(), panelWidth - 24);
+        Component statusLine;
+        int statusColor = IntegrationSettingsStyle.SECONDARY;
+        if (collector.stampPending(server, player.key())) {
+            statusLine = text("stamp_saving");
+        } else if (collector.stampFailed(player.key())) {
+            statusLine = text("detail_save_failed");
+            statusColor = IntegrationSettingsStyle.CONTROL_ERROR;
+        } else {
+            statusLine = Component.literal(text("history_date", DATE.format(Instant.ofEpochMilli(e.firstSeen()))).getString()
+                    + "  ·  " + text("skin_mark_status_line", text(markKey)).getString());
+        }
         g.centeredText(font, kind, width / 2, labelY, IntegrationSettingsStyle.TITLE);
-        g.centeredText(font, date, width / 2, labelY + font.lineHeight + 3, IntegrationSettingsStyle.SECONDARY);
+        g.centeredText(font, IntegrationSettingsStyle.fit(font, statusLine.getString(), panelWidth - 24),
+                width / 2, labelY + font.lineHeight + 3, statusColor);
     }
 
     @Override public void extractBackground(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
