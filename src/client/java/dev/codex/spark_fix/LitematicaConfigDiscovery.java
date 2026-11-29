@@ -251,6 +251,7 @@ final class LitematicaConfigDiscovery {
     static void save(List<DiscoveredGroup> groups) { trySave(groups); }
 
     static List<String> trySave(List<DiscoveredGroup> groups) {
+        long request = BackendOperations.begin("settings.litematica.save");
         List<String> failed = new ArrayList<>();
         for (DiscoveredGroup group : groups) {
             if (!invokeNoArg(group.handler(), "save")) {
@@ -258,6 +259,8 @@ final class LitematicaConfigDiscovery {
                 failed.add(group.id());
             }
         }
+        BackendOperations.finish("settings.litematica.save", request, groups.isEmpty(),
+                failed.isEmpty() ? null : new CollectionOperationException("LITEMATICA_SAVE_FAILED"));
         return List.copyOf(failed);
     }
 

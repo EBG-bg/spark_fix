@@ -14,7 +14,12 @@ import net.minecraft.world.level.block.entity.SkullBlockEntity;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 
-import java.util.UUID;
+import java.util.*;
+import net.fabricmc.fabric.api.event.player.UseBlockCallback;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.InteractionResult;
+import net.minecraft.world.inventory.AbstractContainerMenu;
+import static dev.codex.spark_fix.CollectedHeadLocations.*;
 
 
 /** Read ownership metadata already received by the client; never infer an owner from item text or pixels. */
@@ -25,41 +30,110 @@ final class CollectPlayersHeadOwners {
 
     @FunctionalInterface interface Observer { void accept(Owner owner, ResolvableProfile profile, boolean inContainer); }
 
+    record Found(Owner owner, ResolvableProfile profile, boolean owned, Place place) { }
+    record Scan(List<Found> heads, Set<String> scopes) { }
+    private record Attempt(Object level, BlockPos pos, long at, AbstractContainerMenu previous) { }
+    private static Attempt attempt;
+    private static AbstractContainerMenu boundMenu;
+    private static Place menuPlace;
+    private static final LinkedHashSet<String> observedBlocks = new LinkedHashSet<>();
+    private static final class Budget {
+        int remaining = 4096;
+        final Set<String> incomplete = new HashSet<>();
+    }
+
+    static void register() {
+        UseBlockCallback.EVENT.register((player, level, hand, hit) -> {
+            var client = Minecraft.getInstance();
+            if (player == client.player && level == client.level) {
+                var entity = level.getBlockEntity(hit.getBlockPos());
+                attempt = entity instanceof net.minecraft.world.Container
+                        || entity instanceof net.minecraft.world.level.block.entity.EnderChestBlockEntity
+                        ? new Attempt(level, hit.getBlockPos().immutable(), System.nanoTime(), player.containerMenu) : null;
+            }
+            return InteractionResult.PASS;
+        });
+    }
+
+    static void reset() { attempt = null; boundMenu = null; menuPlace = null; observedBlocks.clear(); }
+
     static void scan(Minecraft client, Observer accept) {
-        if (client.player == null || client.level == null) return;
+        for (var head : scanDetailed(client).heads()) accept.accept(head.owner(), head.profile(), head.owned()
+                && (head.place().kind() == Kind.CONTAINER || head.place().kind() == Kind.UNKNOWN_CONTAINER));
+    }
+
+    static Scan scanDetailed(Minecraft client) {
+        if (client.player == null || client.level == null) return new Scan(List.of(), Set.of());
+        var found = new ArrayList<Found>(); var scopes = new LinkedHashSet<String>();
+        var budget = new Budget();
+        String dimension = client.level.dimension().identifier().toString();
+        String ownScope = "inventory:" + client.player.getUUID();
+        scopes.add(ownScope);
         var inventory = client.player.getInventory();
-        for (int i = 0; i < inventory.getContainerSize(); i++) inspect(inventory.getItem(i), false, accept);
+        for (int i = 0; i < inventory.getContainerSize(); i++) inspect(inventory.getItem(i), true,
+                new Place(ownScope, Kind.INVENTORY, dimension, null, null, null, "", Integer.toString(i),
+                        Math.max(1, inventory.getItem(i).getCount()), false), 0, budget, found);
         if (client.gui.screen() instanceof AbstractContainerScreen<?> screen && screen.getMenu() == client.player.containerMenu
                 && screen.getMenu() != client.player.inventoryMenu) {
+            if (boundMenu != screen.getMenu()) {
+                boundMenu = screen.getMenu();
+                boolean hint = attempt != null && attempt.level() == client.level && attempt.previous() != boundMenu
+                        && System.nanoTime() - attempt.at() < 3_000_000_000L
+                        && (boundMenu instanceof net.minecraft.world.inventory.ChestMenu
+                        || boundMenu instanceof net.minecraft.world.inventory.ShulkerBoxMenu
+                        || boundMenu instanceof net.minecraft.world.inventory.HopperMenu
+                        || boundMenu instanceof net.minecraft.world.inventory.DispenserMenu);
+                BlockPos pos = hint ? attempt.pos() : null;
+                String scope = pos == null ? "unknown:" + UUID.randomUUID() : "container:" + dimension + ":" + pos.asLong();
+                menuPlace = new Place(scope, hint ? Kind.CONTAINER : Kind.UNKNOWN_CONTAINER, dimension,
+                        pos == null ? null : pos.getX(), pos == null ? null : pos.getY(), pos == null ? null : pos.getZ(),
+                        screen.getTitle().getString(), "", 1, hint);
+                attempt = null;
+            }
+            scopes.add(menuPlace.scope());
             for (var slot : screen.getMenu().slots) if (slot.container != inventory) {
                 // Recipe/merchant output is only a preview, not a head in storage.
                 boolean stored = !(slot instanceof net.minecraft.world.inventory.ResultSlot)
                         && !(slot instanceof net.minecraft.world.inventory.MerchantResultSlot)
                         && !(slot.container instanceof net.minecraft.world.inventory.ResultContainer);
-                inspect(slot.getItem(), stored, accept);
+                if (stored && !slot.isFake()) inspect(slot.getItem(), true, menuPlace.nested(slot.index, Math.max(1, slot.getItem().getCount())), 0, budget, found);
             }
-            inspect(screen.getMenu().getCarried(), false, accept);
+            inspect(screen.getMenu().getCarried(), true, new Place(ownScope, Kind.INVENTORY, dimension,
+                    null, null, null, "", "carried", Math.max(1, screen.getMenu().getCarried().getCount()), false), 0, budget, found);
+        } else { boundMenu = null; menuPlace = null; }
+        if (client.hitResult instanceof BlockHitResult hit && hit.getType() == HitResult.Type.BLOCK) {
+            BlockPos pos = hit.getBlockPos();
+            String scope = "block:" + dimension + ":" + pos.asLong();
+            if (client.level.getBlockEntity(pos) instanceof SkullBlockEntity skull
+                    && (skull.getBlockState().is(Blocks.PLAYER_HEAD) || skull.getBlockState().is(Blocks.PLAYER_WALL_HEAD))) {
+                scopes.add(scope); observedBlocks.remove(scope); observedBlocks.add(scope);
+                while (observedBlocks.size() > 256) observedBlocks.removeFirst();
+                inspect(skull.getOwnerProfile(), false, new Place(scope, Kind.BLOCK, dimension, pos.getX(), pos.getY(), pos.getZ(), "", "0", 1, false), found);
+            } else if (observedBlocks.remove(scope)) scopes.add(scope);
         }
-        if (client.hitResult instanceof BlockHitResult hit && hit.getType() == HitResult.Type.BLOCK
-                && client.level.getBlockEntity(hit.getBlockPos()) instanceof SkullBlockEntity skull) {
-            var state = skull.getBlockState();
-            if (state.is(Blocks.PLAYER_HEAD) || state.is(Blocks.PLAYER_WALL_HEAD)) inspect(skull.getOwnerProfile(), false, accept);
-        }
+        scopes.removeAll(budget.incomplete);
+        return new Scan(List.copyOf(found), Set.copyOf(scopes));
     }
 
-    private static void inspect(ItemStack stack, boolean stored, Observer accept) {
-        if (stack.is(Items.PLAYER_HEAD)) inspect(stack.get(DataComponents.PROFILE), stored, accept);
+    private static void inspect(ItemStack stack, boolean stored, Place place, int depth, Budget budget, List<Found> found) {
+        if (--budget.remaining < 0) { budget.incomplete.add(place.scope()); return; }
+        if (stack.is(Items.PLAYER_HEAD)) inspect(stack.get(DataComponents.PROFILE), stored, place, found);
         var contents = stack.get(DataComponents.CONTAINER);
-        if (contents != null) for (var nested : contents.nonEmptyItems()) {
-            if (nested.is(Items.PLAYER_HEAD)) inspect(nested.get(DataComponents.PROFILE), false, accept);
+        if (contents != null) {
+            if (depth >= 4) { budget.incomplete.add(place.scope()); return; }
+            int i = 0;
+            for (var nested : contents.allItemsCopyStream().limit(256).toList()) {
+                if (!nested.isEmpty()) inspect(nested, stored, place.nested(i, Math.max(1, nested.getCount())), depth + 1, budget, found);
+                i++;
+            }
         }
     }
 
-    private static void inspect(ResolvableProfile profile, boolean stored, Observer accept) {
+    private static void inspect(ResolvableProfile profile, boolean stored, Place place, List<Found> found) {
         if (profile == null) return;
         var partial = profile.partialProfile();
         var owner = owner(profile, partial.id(), profile.name().orElse(""), partial.properties().isEmpty());
-        if (owner != null) accept.accept(owner, profile, stored);
+        if (owner != null) found.add(new Found(owner, profile, stored, place));
     }
 
     private static Owner owner(ResolvableProfile profile, UUID id, String name, boolean noProperties) {

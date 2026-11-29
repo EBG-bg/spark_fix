@@ -27,6 +27,7 @@ import java.util.concurrent.CompletionException;
 final class CollectedPlayerTextures {
     private static final int ICON_SIZE = CollectedPlayerStore.SERVER_ICON_SIZE;
     private static final Identifier UNKNOWN_SERVER = Identifier.withDefaultNamespace("textures/misc/unknown_server.png");
+    private static final Identifier SKIN_CHECKERBOARD = Identifier.fromNamespaceAndPath("spark_fix", "skin_checkerboard");
     private static final Set<CollectedPlayerTextures> INSTANCES = Collections.newSetFromMap(new WeakHashMap<>());
     private static int nextTexture;
     private static boolean reloadListenerRegistered;
@@ -48,7 +49,10 @@ final class CollectedPlayerTextures {
                 Identifier.fromNamespaceAndPath("spark_fix", "collected_player_textures"),
                 new SimpleReloadListener<Void>() {
                     @Override protected Void prepare(SharedState sharedState) { return null; }
-                    @Override protected void apply(Void ignored, SharedState sharedState) { clearAll(); }
+                    @Override protected void apply(Void ignored, SharedState sharedState) {
+                        clearAll();
+                        CollectPlayers.resourcesReloaded();
+                    }
                 });
         reloadListenerRegistered = true;
     }
@@ -57,6 +61,23 @@ final class CollectedPlayerTextures {
         synchronized (INSTANCES) {
             for (var textures : INSTANCES) textures.clear();
         }
+    }
+
+    /** Client-thread counters only; no texture readback or cache traversal per frame. */
+    static void updateMetrics() {
+        int previews = 0, originals = 0, photoCount = 0, pending = 0;
+        synchronized (INSTANCES) {
+            for (var textures : INSTANCES) {
+                previews += textures.pictures.size() + textures.layeredHeads.size();
+                originals += textures.skins.size();
+                photoCount += textures.photos.size();
+                pending += textures.loading;
+            }
+        }
+        RuntimeMetrics.gauge("collection.cached_previews", previews);
+        RuntimeMetrics.gauge("collection.cached_originals", originals);
+        RuntimeMetrics.gauge("collection.cached_photos", photoCount);
+        RuntimeMetrics.gauge("collection.texture_loads", pending);
     }
 
     void drawIcon(GuiGraphicsExtractor graphics, CollectedPlayerStore.Preview icon, int x, int y, int size) {
@@ -113,13 +134,7 @@ final class CollectedPlayerTextures {
         int height = Math.max(1, Math.round(picture.height * scale));
         int left = x + (maxWidth - width) / 2;
         int top = y + (maxHeight - height) / 2;
-        for (int row = 0; row < height; row += 8) {
-            for (int column = 0; column < width; column += 8) {
-                int color = ((row / 8 + column / 8) & 1) == 0 ? 0x554E6078 : 0x556A7F9B;
-                graphics.fill(left + column, top + row, Math.min(left + width, left + column + 8),
-                        Math.min(top + height, top + row + 8), color);
-            }
-        }
+        graphics.blitSprite(RenderPipelines.GUI_TEXTURED, SKIN_CHECKERBOARD, left, top, width, height);
         graphics.blit(RenderPipelines.GUI_TEXTURED, picture.id, left, top, 0, 0, width, height,
                 picture.width, picture.height, picture.width, picture.height);
         return true;

@@ -62,7 +62,11 @@ public final class PrinterConfigPersistence {
     }
 
     public static synchronized boolean save(JsonElement current, Path file, Profile profile) {
-        if (BLOCKED_WRITES.contains(file.toAbsolutePath().normalize())) return false;
+        long request = BackendOperations.begin("settings.printer.save");
+        if (BLOCKED_WRITES.contains(file.toAbsolutePath().normalize())) {
+            BackendOperations.finish("settings.printer.save", request, false, new CollectionOperationException("PRINTER_SOURCE_UNREADABLE"));
+            return false;
+        }
         try {
             JsonObject previous = readObject(file);
             JsonObject archive = readArchive(file);
@@ -73,8 +77,10 @@ public final class PrinterConfigPersistence {
             writeAtomically(archivePath(file), archive);
             mark(merged, profile);
             writeAtomically(file, merged);
+            BackendOperations.finish("settings.printer.save", request, false, null);
             return true;
         } catch (IOException | RuntimeException exception) {
+            BackendOperations.finish("settings.printer.save", request, false, exception);
             LOGGER.warn("Could not save printer settings; preserving the existing file {}", file, exception);
             return false;
         }

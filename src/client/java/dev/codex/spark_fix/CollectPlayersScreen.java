@@ -21,6 +21,7 @@ import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
+import net.minecraft.util.FormattedCharSequence;
 import net.minecraft.util.Util;
 import org.lwjgl.glfw.GLFW;
 
@@ -51,6 +52,7 @@ final class CollectPlayersScreen extends Screen {
     private Button join;
     private Button refresh;
     private Button folder;
+    private Button undoButton;
     private EditBox search;
     private Button stampFilterButton;
     private Button recycleButton;
@@ -117,7 +119,7 @@ final class CollectPlayersScreen extends Screen {
         left = (width - panelWidth) / 2;
         boolean compactToolbar = panelWidth < 240;
         listTop = compactToolbar ? LIST_TOP + 24 : LIST_TOP;
-        int column = Math.max(1, (panelWidth - 12) / 4);
+        int column = Math.max(1, (panelWidth - 16) / 5);
         int footer = height - 27;
         serverButton = addRenderableWidget(new ServerButton());
         int filterWidth = Math.min(panelWidth / 3, 14 + Arrays.stream(StampFilter.values())
@@ -148,8 +150,10 @@ final class CollectPlayersScreen extends Screen {
         refresh = addRenderableWidget(footerButton("refresh", "refresh_short", left, footer, column, this::refresh));
         join = addRenderableWidget(footerButton("join", "join_short", left + column + 4, footer, column, this::joinServer));
         folder = addRenderableWidget(footerButton("folder", "folder_short", left + (column + 4) * 2, footer, column, this::openFolder));
-        addRenderableWidget(new SettingsButton(left + (column + 4) * 3, footer,
-                panelWidth - (column + 4) * 3, 20, CommonComponents.GUI_DONE, this::onClose));
+        undoButton = addRenderableWidget(new SettingsButton(left + (column + 4) * 3, footer, column, 20,
+                Component.translatable("config.spark_fix.collect.undo.button"), this::openUndoScreen));
+        addRenderableWidget(new SettingsButton(left + (column + 4) * 4, footer,
+                panelWidth - (column + 4) * 4, 20, CommonComponents.GUI_DONE, this::onClose));
         collector.open(minecraft);
         rebuildRows();
         list.setScrollAmount(scroll);
@@ -200,6 +204,7 @@ final class CollectPlayersScreen extends Screen {
         refresh.setMessage(footerLabel(refreshKey, collector.storageFailed() ? "retry_short" : "refresh_short", refresh.getWidth()));
         refresh.setTooltip(Tooltip.create(text(refreshKey)));
         folder.active = target != null;
+        if (undoButton != null) undoButton.active = target != null;
         if (invalidServer) status = text("invalid_address");
         else if (collector.recycleFailed()) status = text("recycle_failed");
         else if (collector.stampFailed()) status = text("stamp_failed");
@@ -356,6 +361,12 @@ final class CollectPlayersScreen extends Screen {
                 minecraft, ServerAddress.parseString(entry.ip), entry, false, null);
     }
 
+    private void openUndoScreen() {
+        var target = collector.target();
+        if (target == null) return;
+        minecraft.setScreenAndShow(new CollectUndoScreen(this, target.key()));
+    }
+
     private void openFolder() {
         var directory = collector.directory();
         if (directory == null) return;
@@ -495,7 +506,17 @@ final class CollectPlayersScreen extends Screen {
         private final Component name;
         private final Component tabName;
         private final boolean awaitingHeadReview;
+        private final CollectPlayers.ModulePortrait headPortrait;
+        private final CollectPlayers.ModulePortrait skullPortrait;
         private final IntegrationSettingsStyle.HoverFade hoverFade = new IntegrationSettingsStyle.HoverFade();
+        private int cachedAvailable = -1;
+        private boolean cachedOnline;
+        private String cachedPortrait;
+        private FormattedCharSequence cachedAccount;
+        private FormattedCharSequence cachedDisplay;
+        private String cachedDetail = "";
+        private int cachedTooltipWidth = -1;
+        private List<FormattedCharSequence> cachedTooltipLines = List.of();
 
         Row(CollectedPlayerStore.View data) {
             this.data = data;
@@ -504,6 +525,10 @@ final class CollectPlayersScreen extends Screen {
             name = player().name().isEmpty() ? text("unknown_head_owner")
                     : styled != null && player().tabName() == null ? styled.component() : Component.literal(player().name());
             tabName = player().tabName() == null ? null : text("tab_name", styled == null ? player().tabName() : styled.component());
+            headPortrait = (data.skin() != null || data.head() != null)
+                    ? new CollectPlayers.ModulePortrait(data.skin(), data.head()) : null;
+            skullPortrait = (data.skullSkin() != null || data.skullHead() != null)
+                    ? new CollectPlayers.ModulePortrait(data.skullSkin(), data.skullHead()) : null;
         }
 
         private CollectedPlayerStore.Player player() { return data.player(); }
@@ -582,24 +607,32 @@ final class CollectPlayersScreen extends Screen {
             int textX = x + 42;
             int available = Math.max(0, textRight() - textX - 8);
             int nameY = y + (tabName == null ? 7 : 4);
-            var account = CollectedDisplayText.fit(font, name, available);
-            var display = tabName == null ? null : CollectedDisplayText.fit(font, tabName, available);
+            boolean online = collector.isOnline(player().uuid());
+            if (available != cachedAvailable || online != cachedOnline || !Objects.equals(portrait, cachedPortrait)) {
+                cachedAvailable = available;
+                cachedOnline = online;
+                cachedPortrait = portrait;
+                cachedAccount = CollectedDisplayText.fit(font, name, available);
+                cachedDisplay = tabName == null ? null : CollectedDisplayText.fit(font, tabName, available);
+                String source = player().ignored() ? "filter_ignored" : online ? "online" : switch (player().source()) {
+                    case HEAD -> player().headLink() != null ? "head_linked"
+                            : awaitingHeadReview ? "head_review"
+                            : portrait == null ? "seen_head" : "awaiting_tab";
+                    case TAB -> "seen_tab";
+                    case STATUS -> "seen_status";
+                };
+                var detail = text(source).copy().append("  \u00b7  ");
+                if (portrait != null) detail.append(text(portrait));
+                else if (player().name().isEmpty()) detail.append(player().uuid().toString());
+                else detail.append(text(source.equals("seen_head") ? "awaiting_tab" : "name_only"));
+                if (data.deleted() && player().stamped()) detail.append("  \u00b7  ").append(text("filter_stamped"));
+                cachedDetail = IntegrationSettingsStyle.fit(font, detail.getString(), available);
+            }
+            var account = cachedAccount;
+            var display = cachedDisplay;
             graphics.text(font, account, textX, nameY, IntegrationSettingsStyle.TITLE);
             if (display != null) graphics.text(font, display, textX, y + 15, IntegrationSettingsStyle.SECONDARY);
-            boolean online = collector.isOnline(player().uuid());
-            String source = player().ignored() ? "filter_ignored" : online ? "online" : switch (player().source()) {
-                case HEAD -> player().headLink() != null ? "head_linked"
-                        : awaitingHeadReview ? "head_review"
-                        : portrait == null ? "seen_head" : "awaiting_tab";
-                case TAB -> "seen_tab";
-                case STATUS -> "seen_status";
-            };
-            var detail = text(source).copy().append("  \u00b7  ");
-            if (portrait != null) detail.append(text(portrait));
-            else if (player().name().isEmpty()) detail.append(player().uuid().toString());
-            else detail.append(text(source.equals("seen_head") ? "awaiting_tab" : "name_only"));
-            if (data.deleted() && player().stamped()) detail.append("  \u00b7  ").append(text("filter_stamped"));
-            graphics.text(font, IntegrationSettingsStyle.fit(font, detail.getString(), available), textX,
+            graphics.text(font, cachedDetail, textX,
                     y + (tabName == null ? 21 : 27), IntegrationSettingsStyle.MUTED);
 
             boolean ignoreHovered = hasIgnoreAction() && underMouse && overAction(mouseX, mouseY, ignoreX());
@@ -639,23 +672,26 @@ final class CollectPlayersScreen extends Screen {
             } else if (portraitHovered) {
                 graphics.setTooltipForNextFrame(font, text("details_open"), mouseX, mouseY);
             } else if (underMouse && nameHovered) {
-                var info = name.copy();
-                if (tabName != null) info.append("\n").append(tabName);
-                if (player().uuid() != null) info.append("\nUUID: ").append(player().uuid().toString());
-                info.append("\n").append(text(player().name().isEmpty() ? "copy_uuid" : "copy_hint"));
-                graphics.setTooltipForNextFrame(font, font.split(info, Math.min(280, panelWidth)), mouseX, mouseY);
+                int tipWidth = Math.min(280, panelWidth);
+                if (cachedTooltipWidth != tipWidth) {
+                    cachedTooltipWidth = tipWidth;
+                    var info = name.copy();
+                    if (tabName != null) info.append("\n").append(tabName);
+                    if (player().uuid() != null) info.append("\nUUID: ").append(player().uuid().toString());
+                    info.append("\n").append(text(player().name().isEmpty() ? "copy_uuid" : "copy_hint"));
+                    cachedTooltipLines = font.split(info, tipWidth);
+                }
+                graphics.setTooltipForNextFrame(font, cachedTooltipLines, mouseX, mouseY);
             }
         }
 
         private String extractPortrait(GuiGraphicsExtractor graphics, int x, int y) {
             int px = x + 4, py = y + 4;
             int faceSize = CollectedPlayerImages.FACE_SIZE;
-            if ((data.skin() != null || data.head() != null)
-                    && textures.drawLayeredHead(graphics, new CollectPlayers.ModulePortrait(data.skin(), data.head()), px, py, 32)) {
+            if (headPortrait != null && textures.drawLayeredHead(graphics, headPortrait, px, py, 32)) {
                 return "has_head";
             }
-            if ((data.skullSkin() != null || data.skullHead() != null)
-                    && textures.drawLayeredHead(graphics, new CollectPlayers.ModulePortrait(data.skullSkin(), data.skullHead()), px, py, 32)) {
+            if (skullPortrait != null && textures.drawLayeredHead(graphics, skullPortrait, px, py, 32)) {
                 return "has_skull_head";
             }
             if (drawPreview(graphics, data.skullFace(), x + 7, y + 7, 26, faceSize)) return "has_skull_face";

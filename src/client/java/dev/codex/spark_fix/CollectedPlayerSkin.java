@@ -154,25 +154,35 @@ final class CollectedPlayerSkin {
 
     static byte[] fetch(MinecraftSessionService session, Proxy proxy, GameProfile profile, Rendered rendered,
                         CollectedPlayerStore.Player player, boolean alreadySaved) throws IOException {
+        Fetched fetched = fetchWithSource(session, proxy, profile, rendered, player, alreadySaved);
+        return fetched == null ? null : fetched.png();
+    }
+    record Fetched(byte[] png, String url) { }
+    static Fetched fetchWithSource(MinecraftSessionService session, Proxy proxy, GameProfile profile, Rendered rendered,
+                                   CollectedPlayerStore.Player player, boolean alreadySaved) throws IOException {
         if (rendered != null) {
             byte[] raw = readOriginal(rendered);
-            if (raw != null) return raw;
-            if (rendered.pixels() != null) return CollectedPlayerImages.skinPng(rendered.pixels(), rendered.width(), rendered.height());
+            if (raw != null) return new Fetched(raw, rendered.url());
+            if (rendered.pixels() != null) return new Fetched(CollectedPlayerImages.skinPng(rendered.pixels(), rendered.width(), rendered.height()), rendered.url());
         }
         String supplied = profile == null ? null : suppliedUrl(profile);
         String loadedUrl = rendered == null ? null : rendered.url();
         if (loadedUrl != null) {
             byte[] skin = fetchUrl(loadedUrl, proxy);
-            if (skin != null) return skin;
+            if (skin != null) return new Fetched(skin, loadedUrl);
         }
-        if (supplied != null && !supplied.equals(loadedUrl)) return fetchUrl(supplied, proxy);
+        if (supplied != null && !supplied.equals(loadedUrl)) return fetchedUrl(supplied, proxy);
         // A status response only contains an ID and a name. Any public lookup
         // must agree with both; never guess an account for a live/default avatar.
         if (alreadySaved || player.source() != CollectedPlayerStore.Source.STATUS || player.uuid() == null || player.uuid().version() != 4) return null;
         var result = session.fetchProfile(player.uuid(), true);
         if (result == null || !player.uuid().equals(result.profile().id()) || !player.name().equalsIgnoreCase(result.profile().name())) return null;
         var textures = session.getTextures(result.profile());
-        return textures.signatureState() != SignatureState.INVALID && textures.skin() != null ? fetchUrl(textures.skin().getUrl(), proxy) : null;
+        return textures.signatureState() != SignatureState.INVALID && textures.skin() != null ? fetchedUrl(textures.skin().getUrl(), proxy) : null;
+    }
+    private static Fetched fetchedUrl(String url, Proxy proxy) throws IOException {
+        byte[] bytes = fetchUrl(url, proxy);
+        return bytes == null ? null : new Fetched(bytes, url);
     }
 
     static byte[] stampPortrait(Rendered rendered) {
@@ -261,8 +271,7 @@ final class CollectedPlayerSkin {
             connection.setReadTimeout(5000);
             try {
                 int status = connection.getResponseCode();
-                if (status == 404) return null;
-                if (status != 200) throw new IOException("Minecraft skin CDN returned HTTP " + status);
+                if (status != 200) throw SkinFetchException.http(status, connection.getHeaderField("Retry-After"));
                 try (var input = connection.getInputStream()) { return readPng(input); }
             } finally { connection.disconnect(); }
         }

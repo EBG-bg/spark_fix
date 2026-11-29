@@ -59,9 +59,22 @@ final class CollectPlayers {
     private static CollectPlayers instance;
 
     private final CollectedPlayerStore store;
+    private final CollectionArchiveTransfer transfers;
+    private final CollectionIntegrity integrity = new CollectionIntegrity();
+    private String locationsFingerprint = "";
+    private long locationsSavedAt;
+    private volatile CollectedHeadLocations.Sighting selectedHeadLocation;
+    private String wishlistFingerprint = "";
+    private long wishlistCheckedAt;
+    private boolean wishlistPending;
+    private boolean recovered;
+    private boolean importInProgress;
     private final ExecutorService disk = Executors.newSingleThreadExecutor(Thread.ofPlatform().daemon().name("spark-fix-player-files").factory());
     private final ExecutorService skins = Executors.newFixedThreadPool(SKIN_WORKERS, Thread.ofPlatform().daemon().name("spark-fix-player-skin-", 1).factory());
     private final Map<String, Candidate> seen = new HashMap<>();
+    private final Map<String, CompletableFuture<List<CollectedSkinHistory.Entry>>> historyRequests = new HashMap<>();
+    private final Map<String, SkinStatus> skinStates = new HashMap<>();
+    private final java.util.concurrent.atomic.AtomicInteger diskQueued = new java.util.concurrent.atomic.AtomicInteger();
     private Set<UUID> online = Set.of();
     private final Set<StampWrite> stampWrites = new HashSet<>();
     private final Set<CollectPlayersHeadOwners.Owner> observedHeads = new HashSet<>();
@@ -77,7 +90,9 @@ final class CollectPlayers {
     private Set<String> recycled = Set.of();
     private CollectedPlayerStore.Server target;
     private CollectedPlayerStore.ServerView appearance;
-    private long targetVersion;
+    private volatile long targetVersion;
+    private volatile long skinEpoch;
+    private int metricsTicks;
     private ClientPacketListener live;
     private List<CollectedPlayerStore.View> views = List.of();
     private long revision;
@@ -106,6 +121,7 @@ final class CollectPlayers {
 
     private CollectPlayers(Path root) {
         store = new CollectedPlayerStore(root);
+        transfers = new CollectionArchiveTransfer(root, Minecraft.getInstance().gameDirectory.toPath().resolve("screenshots"));
     }
 
     static CollectPlayers get() {
@@ -145,6 +161,7 @@ final class CollectPlayers {
     }
 
     static void register() {
+        CollectPlayersHeadOwners.register();
         CollectedPlayerTextures.registerReloadListener();
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             if (instance == null && SparkFixConfig.collectPlayersEnabled()) get();
@@ -179,11 +196,183 @@ final class CollectPlayers {
     List<CollectedPlayerStore.View> views() { return views; }
     CollectedPlayerStore.ServerView appearance() { return appearance; }
     CompletableFuture<List<CollectedPlayerStore.ServerView>> listServers() { return submit(store::servers); }
+
+    CompletableFuture<List<CollectedSkinHistory.Entry>> mergeSkins(String serverKey, CollectedPlayerStore.Player player,
+                                                                  String keep, List<String> merge) {
+        List<String> keys = List.copyOf(merge);
+        return selectedOperation(serverKey, "collection.skin_merge", server -> {
+            store.mergeSkins(server, player, keep, keys);
+            return store.history(server, player);
+        }, true);
+    }
+
+    CompletableFuture<List<CollectedHeadLocations.Sighting>> headLocations(String serverKey) {
+        return selectedOperation(serverKey, "collection.locations", server -> CollectedHeadLocations.list(store, server));
+    }
+    CompletableFuture<List<CollectedSkinHistory.Entry>> skinMergeMembers(String serverKey, CollectedPlayerStore.Player player, String key) {
+        return selectedOperation(serverKey, "collection.skin_merge_members", server -> store.skinMergeMembers(server, player, key));
+    }
+    CompletableFuture<List<CollectedSkinHistory.Entry>> unmergeSkins(String serverKey, CollectedPlayerStore.Player player, String key) {
+        return selectedOperation(serverKey, "collection.skin_unmerge", server -> {
+            store.unmergeSkins(server, player, key); return store.history(server, player);
+        }, true);
+    }
+
+    CompletableFuture<CollectionWishlist.Snapshot> wishlist(String serverKey) {
+        return selectedOperation(serverKey, "collection.wishlist", server -> CollectionWishlist.snapshot(store, server));
+    }
+    CompletableFuture<CollectionIntegrity.Report> inspectCollection(String serverKey) {
+        Path photos = Minecraft.getInstance().gameDirectory.toPath().resolve("screenshots");
+        return selectedOperation(serverKey, "collection.integrity_scan", server -> integrity.inspect(store, server, photos));
+    }
+    CompletableFuture<CollectionIntegrity.RepairResult> repairCollection(String serverKey, String reportToken,
+                                                                       Set<String> issueIds, boolean allowNetwork) {
+        var server = target; long selection = targetVersion, epoch = skinEpoch;
+        if (server == null || !server.key().equals(serverKey) || importInProgress)
+            return CompletableFuture.failedFuture(new java.util.concurrent.CancellationException("Collection selection changed"));
+        var selected = Set.copyOf(issueIds); var proxy = Minecraft.getInstance().getProxy();
+        long request = BackendOperations.begin("collection.integrity_repair");
+        var future = submit(() -> {
+            checkSkinSelection(selection, epoch); return integrity.plan(reportToken, serverKey, selected);
+        }).thenApplyAsync(plan -> {
+            checkSkinSelection(selection, epoch);
+            try { return CollectionIntegrity.prepare(plan, allowNetwork, proxy); }
+            catch (IOException failure) { throw new java.util.concurrent.CompletionException(failure); }
+        }, skins).thenCompose(prepared -> submit(() -> {
+            checkSkinSelection(selection, epoch);
+            return integrity.apply(store, server, prepared);
+        }));
+        future.whenComplete((result, failure) -> {
+            BackendOperations.finish("collection.integrity_repair", request, result != null && result.repaired() == 0, failure);
+            Minecraft.getInstance().execute(() -> { if (selection == targetVersion) { viewsDirty = true; revision++; } });
+        });
+        return future.copy();
+    }
+    CompletableFuture<CollectionWishlist.Rule> setWish(String serverKey, CollectedPlayerStore.Player player, String skinKey,
+                                                      boolean newSkins, boolean enabled, long mutedUntil, long cooldownMillis) {
+        wishlistFingerprint = "";
+        return selectedOperation(serverKey, "collection.wishlist_save", server ->
+                CollectionWishlist.set(store, server, player, skinKey, newSkins, enabled, mutedUntil, cooldownMillis));
+    }
+    CompletableFuture<Void> removeWish(String serverKey, String id) {
+        return selectedOperation(serverKey, "collection.wishlist_save", server -> { CollectionWishlist.remove(store, server, id); return null; });
+    }
+    CompletableFuture<Void> acknowledgeWish(String serverKey, String noticeId) {
+        return selectedOperation(serverKey, "collection.wishlist_ack", server -> { CollectionWishlist.acknowledge(store, server, noticeId); return null; });
+    }
+
+    CompletableFuture<CollectedHeadLocations.Sighting> selectHeadLocation(String serverKey, String id) {
+        long selection = targetVersion;
+        return selectedOperation(serverKey, "collection.location_select", server -> {
+            var selected = id == null ? null : CollectedHeadLocations.list(store, server).stream()
+                    .filter(entry -> entry.id().equals(id)).findFirst().orElseThrow(() -> new CollectionOperationException("LOCATION_STALE"));
+            return selected;
+        }).thenApply(selected -> { Minecraft.getInstance().execute(() -> {
+            if (selection == targetVersion && target != null && target.key().equals(serverKey)) selectedHeadLocation = selected;
+        }); return selected; });
+    }
+
+    /** UI may render its own highlight; null means unknown position, wrong dimension or cleared selection. */
+    CollectedHeadLocations.Sighting headHighlightTarget() {
+        var selected = selectedHeadLocation;
+        var level = Minecraft.getInstance().level;
+        return selected != null && live != null && level != null && selected.place().x() != null
+                && selected.place().dimension().equals(level.dimension().identifier().toString()) ? selected : null;
+    }
+
+    @FunctionalInterface private interface SelectedAction<T> { T run(CollectedPlayerStore.Server server) throws Exception; }
+    private <T> CompletableFuture<T> selectedOperation(String serverKey, String operation, SelectedAction<T> action) {
+        return selectedOperation(serverKey, operation, action, false);
+    }
+    private <T> CompletableFuture<T> selectedOperation(String serverKey, String operation, SelectedAction<T> action, boolean refresh) {
+        var server = target; long selection = targetVersion;
+        if (server == null || !server.key().equals(serverKey) || importInProgress)
+            return CompletableFuture.failedFuture(new java.util.concurrent.CancellationException("Collection selection changed"));
+        return tracked(operation, () -> {
+            if (selection != targetVersion) throw new java.util.concurrent.CancellationException("Collection selection changed");
+            T result = action.run(server);
+            if (refresh) Minecraft.getInstance().execute(() -> { if (selection == targetVersion) { viewsDirty = true; revision++; } });
+            return result;
+        }).thenApply(result -> {
+            if (selection != targetVersion) throw new java.util.concurrent.CancellationException("Collection selection changed");
+            return result;
+        });
+    }
     CompletableFuture<List<CollectedSkinHistory.Entry>> history(String serverKey, CollectedPlayerStore.Player player) {
+        return history(serverKey, player, false);
+    }
+    private CompletableFuture<List<CollectedSkinHistory.Entry>> history(String serverKey, CollectedPlayerStore.Player player, boolean refresh) {
         var server = target;
         if (server == null || !store.sameServer(server,
-                new CollectedPlayerStore.Server(serverKey, server.address(), server.name()))) return CompletableFuture.completedFuture(List.of());
-        return submit(() -> store.history(server, player));
+                new CollectedPlayerStore.Server(serverKey, server.address(), server.name())))
+            return CompletableFuture.failedFuture(new java.util.concurrent.CancellationException("Collection selection changed"));
+        String key = historyOperation(serverKey, player.key());
+        var pending = historyRequests.get(key);
+        if (pending != null) return pending.copy();
+        long selection = targetVersion;
+        long request = BackendOperations.begin(key);
+        CompletableFuture<List<CollectedSkinHistory.Entry>> future = new CompletableFuture<>();
+        historyRequests.put(key, future);
+        submit(() -> {
+            if (selection != targetVersion) throw new java.util.concurrent.CancellationException("Collection selection changed");
+            if (refresh) store.invalidateHistory();
+            return store.history(server, player);
+        }).whenComplete((entries, failure) -> Minecraft.getInstance().execute(() -> {
+            Throwable resultFailure = selection == targetVersion ? failure
+                    : new java.util.concurrent.CancellationException("Collection selection changed");
+            historyRequests.remove(key, future);
+            BackendOperations.finish(key, request, entries != null && entries.isEmpty(), resultFailure);
+            if (resultFailure == null) { viewsDirty = true; revision++; future.complete(entries); }
+            else future.completeExceptionally(resultFailure);
+        }));
+        return future.copy();
+    }
+    static String historyOperation(String serverKey, String playerKey) { return "history:" + serverKey + "/" + playerKey; }
+    BackendOperations.State historyState(String serverKey, String playerKey) {
+        return BackendOperations.state(historyOperation(serverKey, playerKey));
+    }
+    CompletableFuture<List<CollectedSkinHistory.Entry>> retryHistory(String serverKey, CollectedPlayerStore.Player player) {
+        return history(serverKey, player, true);
+    }
+
+    enum SkinPhase { NAME_ONLY, AVATAR_ONLY, QUEUED, DOWNLOADING, READY, FAILED }
+    record SkinStatus(SkinPhase phase, boolean originalAvailable, String errorCode, long retryAtMillis) { }
+    SkinStatus skinStatus(String playerKey) {
+        var row = findView(playerKey);
+        boolean original = row != null && (row.skin() != null || row.skullSkin() != null);
+        var saved = skinStates.get(playerKey);
+        if (row != null && row.headOwner() != null) {
+            var head = skinStates.get(row.headOwner().key());
+            if (saved == null || head != null && (head.phase() == SkinPhase.DOWNLOADING || head.phase() == SkinPhase.QUEUED)) saved = head;
+        }
+        if (saved != null) return new SkinStatus(saved.phase(), original || saved.originalAvailable(), saved.errorCode(), saved.retryAtMillis());
+        boolean avatar = row != null && (row.head() != null || row.skullHead() != null || row.tab() != null || row.skullFace() != null);
+        return new SkinStatus(original ? SkinPhase.READY : avatar ? SkinPhase.AVATAR_ONLY : SkinPhase.NAME_ONLY, original, null, 0);
+    }
+    boolean retrySkin(Minecraft client, String serverKey, String playerKey) {
+        if (stopping || !SparkFixConfig.collectPlayersEnabled() || target == null
+                || !target.key().equals(serverKey) || recycled.contains(playerKey)) return false;
+        var status = skinStates.get(playerKey);
+        if (status != null && "SKIN_RATE_LIMITED".equals(status.errorCode()) && status.retryAtMillis() > System.currentTimeMillis()) return false;
+        Candidate candidate = seen.get(playerKey);
+        if (candidate == null) {
+            var row = findView(playerKey);
+            if (row == null || row.deleted()) return false;
+            candidate = new Candidate(row.player(), null);
+            candidate.queued = false;
+            seen.put(playerKey, candidate);
+        }
+        boolean queued = false;
+        if (!candidate.working && candidate.player.source() != CollectedPlayerStore.Source.HEAD) {
+            candidate.notBefore = 0; candidate.queued = true; queued = true;
+        }
+        var row = findView(playerKey);
+        String headKey = row != null && row.headOwner() != null ? row.headOwner().key() : playerKey;
+        for (SkullJob job : skullJobs.values()) if ((job.player.key().equals(playerKey) || job.player.key().equals(headKey)) && !job.working) {
+            job.notBefore = 0; job.queued = true; queued = true;
+        }
+        if (queued) { skinStates.put(playerKey, new SkinStatus(SkinPhase.QUEUED, skinStatus(playerKey).originalAvailable(), null, 0)); revision++; }
+        return queued;
     }
     CompletableFuture<CollectedPlayerStore.StoredSkin> readPreviewSkin(String serverKey,
                                                                         CollectedPlayerStore.Player player,
@@ -194,7 +383,93 @@ final class CollectPlayers {
     }
     boolean sameServer(CollectedPlayerStore.Server a, CollectedPlayerStore.Server b) { return store.sameServer(a, b); }
     CompletableFuture<Void> linkServer(CollectedPlayerStore.Server collection, CollectedPlayerStore.Server alias) {
-        return submit(() -> { store.linkServer(collection, alias); return null; });
+        return tracked("collection.link_server", () -> { store.linkServer(collection, alias); return null; });
+    }
+    CompletableFuture<CollectedServerIndex.LinkUndoAction> serverLinkUndo() {
+        return tracked("collection.server_undo_state", store::serverLinkUndo);
+    }
+    CompletableFuture<Void> undoServerLink(Minecraft client, String token) {
+        return tracked("collection.server_undo", () -> { store.undoServerLink(token); return null; }).thenApply(ignored -> {
+            client.execute(() -> { targetVersion++; archiveRevision++; stampVersion++; viewsDirty = true; refreshViews(client); });
+            return (Void) null;
+        }).copy();
+    }
+
+    CompletableFuture<CollectionArchiveTransfer.Exported> exportCollection(Path destination) {
+        return tracked("collection.export", () -> transfers.exportArchive(destination));
+    }
+    CompletableFuture<CollectionArchiveTransfer.ImportPreview> previewImport(Path archive) {
+        return tracked("collection.import_preview", () -> transfers.preview(archive));
+    }
+    CompletableFuture<Void> discardImportPreview() {
+        return tracked("collection.import_discard", () -> { transfers.discardPreview(); return null; });
+    }
+    CompletableFuture<CollectionArchiveTransfer.Imported> importCollection(Minecraft client, String token) {
+        if (importInProgress) return CompletableFuture.failedFuture(new CollectionOperationException("ARCHIVE_IMPORT_RUNNING"));
+        flush(client);
+        importInProgress = true;
+        targetVersion++;
+        skinEpoch++;
+        skinStates.clear();
+        var result = tracked("collection.import", () -> {
+            try { return transfers.apply(token); }
+            finally { store.invalidateAfterImport(); recovered = false; }
+        });
+        result.whenComplete((imported, failure) -> client.execute(() -> {
+            importInProgress = false;
+            stampVersion++; archiveRevision++; revision++;
+            viewsDirty = true;
+            refreshViews(client);
+        }));
+        return result.copy();
+    }
+
+    CompletableFuture<CollectedPlayerStore.LinkEvidence> linkEvidence(String serverKey, String playerKey) {
+        var server = target;
+        if (server == null || !server.key().equals(serverKey))
+            return CompletableFuture.failedFuture(new java.util.concurrent.CancellationException("Collection selection changed"));
+        return tracked("collection.link_evidence:" + serverKey + "/" + playerKey, () -> store.linkEvidence(server, playerKey));
+    }
+    CompletableFuture<List<CollectedPlayerStore.UndoAction>> undoActions(String serverKey) {
+        var server = target;
+        if (server == null || !server.key().equals(serverKey))
+            return CompletableFuture.failedFuture(new java.util.concurrent.CancellationException("Collection selection changed"));
+        return tracked("collection.undo_list", () -> store.undoActions(server));
+    }
+    CompletableFuture<Void> undoAction(Minecraft client, String serverKey, String token) {
+        var server = target;
+        if (server == null || !server.key().equals(serverKey))
+            return CompletableFuture.failedFuture(new java.util.concurrent.CancellationException("Collection selection changed"));
+        return tracked("collection.undo", () -> { store.undo(server, token); return null; }).thenApply(ignored -> {
+            client.execute(() -> {
+                stampVersion++; revision++; viewsDirty = true;
+                if (isTarget(server)) refreshViews(client);
+            });
+            return (Void) null;
+        }).copy();
+    }
+
+    static void resourcesReloaded() {
+        if (instance == null) return;
+        instance.skinEpoch++;
+        instance.skinStates.clear();
+        instance.skullJobs.clear();
+        for (Candidate candidate : instance.seen.values()) {
+            candidate.rendered = null;
+            candidate.notBefore = 0;
+            candidate.queued = candidate.player.source() != CollectedPlayerStore.Source.HEAD;
+        }
+        instance.revision++;
+    }
+
+    private <T> CompletableFuture<T> tracked(String key, Callable<T> action) {
+        long request = BackendOperations.begin(key);
+        var future = submit(action);
+        future.whenComplete((result, failure) -> BackendOperations.finish(key, request,
+                result instanceof java.util.Collection<?> values && values.isEmpty()
+                        || result instanceof CollectionArchiveTransfer.ImportPreview preview && preview.files() == 0
+                        || result instanceof CollectionArchiveTransfer.Exported exported && exported.files() == 0, failure));
+        return future.copy();
     }
     long revision() { return revision; }
     long archiveRevision() { return archiveRevision; }
@@ -348,6 +623,7 @@ final class CollectPlayers {
         archiveRefreshAgain = false;
         target = server;
         targetVersion++;
+        selectedHeadLocation = null; locationsFingerprint = ""; wishlistFingerprint = "";
         long selection = targetVersion;
         submit(() -> { store.selectServer(server); return null; }).whenComplete((ignored, failure) -> client.execute(() -> {
             if (selection != targetVersion) return;
@@ -360,6 +636,7 @@ final class CollectPlayers {
             }
         }));
         appearance = null;
+        skinStates.clear();
         seen.clear();
         observedHeads.clear();
         seenInContainer.clear();
@@ -453,9 +730,29 @@ final class CollectPlayers {
     }
 
     private void tick(Minecraft client) {
+        long started = System.nanoTime();
+        boolean failed = true;
+        try { tickMeasured(client); failed = false; }
+        finally {
+            RuntimeMetrics.record("collection.client_tick", started, failed);
+            if (++metricsTicks >= UPDATE_TICKS) {
+                metricsTicks = 0;
+                RuntimeMetrics.gauge("collection.disk_queue", diskQueued.get());
+                RuntimeMetrics.gauge("collection.skin_in_flight", inFlight);
+                RuntimeMetrics.gauge("collection.pending_skins", pendingSkins());
+                RuntimeMetrics.gauge("collection.players", views.size());
+                CollectedPlayerTextures.updateMetrics();
+            }
+        }
+    }
+
+    private void tickMeasured(Minecraft client) {
+        if (importInProgress) return;
         if (containerPrompt != null && client.gui.screen() != containerPrompt.screen) removeContainerPrompt();
         if (!SparkFixConfig.collectPlayersEnabled()) {
             if (enabled) {
+                skinEpoch++;
+                skinStates.clear();
                 removeContainerPrompt();
                 setLive(null);
                 cancelProbe();
@@ -488,8 +785,33 @@ final class CollectPlayers {
         ticks = 0;
         observeLive(client);
         containerHeads.clear();
-        if (live != null) CollectPlayersHeadOwners.scan(client, (owner, profile, inContainer) -> observeHead(client, owner, profile, inContainer));
+        var headScan = live == null ? null : CollectPlayersHeadOwners.scanDetailed(client);
+        var sightings = new ArrayList<CollectedHeadLocations.Sighting>();
+        if (headScan != null) for (var found : headScan.heads()) {
+            boolean container = found.place().kind() == CollectedHeadLocations.Kind.CONTAINER
+                    || found.place().kind() == CollectedHeadLocations.Kind.UNKNOWN_CONTAINER;
+            observeHead(client, found.owner(), found.profile(), container && found.owned());
+            var player = CollectedPlayerStore.Player.of(found.owner().uuid(), found.owner().name(), CollectedPlayerStore.Source.HEAD, null);
+            var source = CollectedSkullSkin.observe(client, found.profile());
+            SkullJob job = source == null ? null : skullJobs.get(new SkullKey(player.key(), source));
+            if (job != null && found.owned() && !job.owned) {
+                job.owned = true;
+                if (job.skinKey != null) {
+                    var server = target; String skinKey = job.skinKey;
+                    submit(() -> { store.stampOwnedSkin(server, player, skinKey); return null; })
+                            .whenComplete((unused, failure) -> client.execute(() -> {
+                                if (failure != null) storageFailure(server, "Could not mark owned skin", failure);
+                                else if (isTarget(server)) { viewsDirty = true; revision++; }
+                            }));
+                }
+            }
+            if (!recycled.contains(player.key())) sightings.add(new CollectedHeadLocations.Sighting(
+                    found.place().scope() + "/" + found.place().slot(), player.key(), job == null ? "" : job.token,
+                    job == null ? null : job.skinKey, found.place(), 0, true));
+        }
         flush(client);
+        if (headScan != null) saveHeadLocations(client, headScan.scopes(), sightings);
+        if (live != null) evaluateWishlist(client);
         refreshViews(client);
         maybePromptContainerStamps(client);
         if (storageFailed) return;
@@ -532,10 +854,11 @@ final class CollectPlayers {
             var texture = CollectedPlayerSkin.actualTexture(info);
             var rendered = CollectedPlayerSkin.observe(client, profile.id(), texture);
             if (rendered != null && !rendered.equals(candidate.rendered)) {
+                candidate.currentSkinKey = null;
                 candidate.rendered = rendered;
                 candidate.queued = true;
                 candidate.notBefore = 0;
-            } else if (rendered == null) candidate.rendered = null;
+            } else if (rendered == null && candidate.rendered != null) { candidate.rendered = null; candidate.currentSkinKey = null; }
             if (rendered != null && rendered.readyImage() == 0 && !candidate.hasSkin && !candidate.hasTab && !candidate.tabPending) {
                 captureTab(client, candidate, info, texture);
             }
@@ -549,12 +872,60 @@ final class CollectPlayers {
     private void setLive(ClientPacketListener listener) {
         if (live == listener) return;
         // Queued resource paths belong to this connection's resource pack, which can change on leave.
-        if (live != null) skullJobs.clear();
+        if (live != null) { skullJobs.clear(); skinEpoch++; skinStates.clear(); }
         live = listener;
+        CollectPlayersHeadOwners.reset();
+        locationsFingerprint = ""; locationsSavedAt = 0; selectedHeadLocation = null;
+        wishlistFingerprint = ""; wishlistCheckedAt = 0;
+        if (target != null) {
+            var server = target;
+            tracked("collection.wishlist_observe", () -> { CollectionWishlist.observe(store, server, List.of()); return null; });
+        }
         online = Set.of();
         // Recheck reconnects; a player can have changed their skin between sessions.
-        if (listener != null) for (Candidate candidate : seen.values()) candidate.profile = null;
+        if (listener != null) for (Candidate candidate : seen.values()) { candidate.profile = null; candidate.currentSkinKey = null; }
         revision++;
+    }
+
+    private void evaluateWishlist(Minecraft client) {
+        if (wishlistPending) return;
+        var players = seen.values().stream().filter(c -> c.player.uuid() != null && online.contains(c.player.uuid()))
+                .map(c -> new CollectionWishlist.Live(c.player.key(), c.player.name(), c.currentSkinKey))
+                .sorted(Comparator.comparing(CollectionWishlist.Live::playerKey)).toList();
+        String fingerprint = players.toString(); long now = System.currentTimeMillis();
+        if (fingerprint.equals(wishlistFingerprint) && now - wishlistCheckedAt < 30_000) return;
+        wishlistFingerprint = fingerprint; wishlistCheckedAt = now; wishlistPending = true;
+        var server = target; long selection = targetVersion, epoch = skinEpoch;
+        tracked("collection.wishlist_observe", () -> {
+            checkSkinSelection(selection, epoch); CollectionWishlist.observe(store, server, players); return null;
+        }).whenComplete((unused, failure) -> client.execute(() -> {
+            wishlistPending = false;
+            if (failure != null && selection == targetVersion) {
+                SparkFixClient.LOGGER.warn("Could not update collection wishlist", failure);
+            }
+        }));
+    }
+
+    private void saveHeadLocations(Minecraft client, Set<String> scopes, List<CollectedHeadLocations.Sighting> sightings) {
+        String fingerprint = scopes.toString() + sightings;
+        long now = System.currentTimeMillis();
+        if (fingerprint.equals(locationsFingerprint) && now - locationsSavedAt < 30_000) return;
+        locationsFingerprint = fingerprint; locationsSavedAt = now;
+        var rows = sightings.stream().map(s -> new CollectedHeadLocations.Sighting(s.id(), s.playerKey(), s.token(),
+                s.skinKey(), s.place(), now, s.present())).toList();
+        var server = target; long selection = targetVersion, epoch = skinEpoch;
+        tracked("collection.locations_save", () -> {
+            checkSkinSelection(selection, epoch);
+            CollectedHeadLocations.observe(store, server, scopes, rows);
+            return null;
+        }).whenComplete((unused, failure) -> client.execute(() -> {
+            if (failure != null && selection == targetVersion) { locationsFingerprint = "";
+                SparkFixClient.LOGGER.warn("Could not save head locations", failure); }
+            if (selection == targetVersion && selectedHeadLocation != null && scopes.contains(selectedHeadLocation.place().scope())) {
+                String id = selectedHeadLocation.id();
+                selectedHeadLocation = rows.stream().filter(s -> s.id().equals(id)).findFirst().orElse(null);
+            }
+        }));
     }
 
     private void observeHead(Minecraft client, CollectPlayersHeadOwners.Owner owner, ResolvableProfile profile, boolean inContainer) {
@@ -595,6 +966,7 @@ final class CollectPlayers {
 
     private void lookupSkull(Minecraft client, SkullJob job) {
         var server = target;
+        long selection = targetVersion, epoch = skinEpoch, started = System.nanoTime();
         var player = job.player;
         var request = CollectedSkullSkin.capture(client, job.source);
         var proxy = client.getProxy();
@@ -602,37 +974,51 @@ final class CollectPlayers {
         revision++;
         if (request == null) {
             job.notBefore = System.nanoTime() + LOOKUP_RETRY;
+            skinStates.put(player.key(), new SkinStatus(SkinPhase.FAILED, skinStatus(player.key()).originalAvailable(),
+                    "SKIN_SOURCE_UNAVAILABLE", System.currentTimeMillis() + TimeUnit.NANOSECONDS.toMillis(LOOKUP_RETRY)));
             return;
         }
         job.working = true;
         skullInFlight = true;
         inFlight++;
-        submit(() -> store.skullPreview(server, player)).thenCompose(existing -> {
-            if (existing == null || stopping || !SparkFixConfig.collectPlayersEnabled()) {
-                return CompletableFuture.completedFuture(false);
-            }
-            return CompletableFuture.supplyAsync(() -> {
-                try { return CollectedSkullSkin.fetch(request, proxy); }
-                catch (IOException | RuntimeException e) {
-                    SparkFixClient.LOGGER.debug("Could not obtain head preview for collected player {}", player.name(), e);
-                    return null;
+        skinStates.put(player.key(), new SkinStatus(SkinPhase.DOWNLOADING, skinStatus(player.key()).originalAvailable(), null, 0));
+        CompletableFuture.supplyAsync(() -> {
+            checkSkinSelection(selection, epoch);
+            try { return CollectedSkullSkin.fetch(request, proxy); }
+            catch (IOException failure) { throw new java.util.concurrent.CompletionException(failure); }
+        }, skins).thenCompose(result -> {
+            checkSkinSelection(selection, epoch);
+            if (result == null) return CompletableFuture.<CollectedSkullSkin.Result>completedFuture(null);
+            return submit(() -> {
+                checkSkinSelection(selection, epoch);
+                store.saveSkull(server, player, result.skin(), result.head(), result.face(), result.model());
+                if (result.skin() != null) CollectedSkinSources.remember(store, server, player, true, result.skin(), result.url(), result.model());
+                String skinKey = result.skin() != null ? "head:" + CollectedSkinHistory.pixelHash(result.skin())
+                        : result.face() != null ? "face:" + CollectedSkinHistory.pixelHash(result.face()) : null;
+                job.skinKey = skinKey;
+                if (skinKey != null) {
+                    if (job.owned) store.stampOwnedSkin(server, player, skinKey);
+                    CollectedHeadLocations.resolveSkin(store, server, job.token, skinKey);
                 }
-            }, skins).thenCompose(result -> {
-                if (stopping || !SparkFixConfig.collectPlayersEnabled()) return CompletableFuture.completedFuture(false);
-                if (result == null) return CompletableFuture.completedFuture(true);
-                return submit(() -> {
-                    store.saveSkull(server, player, result.skin(), result.head(), result.face(), result.model());
-                    return false;
-                });
+                return result;
             });
-        }).whenComplete((retry, failure) -> client.execute(() -> {
+        }).whenComplete((result, failure) -> client.execute(() -> {
             inFlight--;
             skullInFlight = false;
             job.working = false;
+            RuntimeMetrics.record("collection.skull_lookup", started, failure != null);
+            if (selection != targetVersion || epoch != skinEpoch) return;
             if (failure != null && !stopping) {
-                job.queued = true;
-                storageFailure(server, "Could not save collected head preview for " + player.name(), failure);
-            } else if (Boolean.TRUE.equals(retry)) job.notBefore = System.nanoTime() + LOOKUP_RETRY;
+                SparkFixClient.LOGGER.warn("Could not fetch or save collected head preview for {}", player.name(), failure);
+            }
+            boolean retry = failure != null || result == null;
+            long retryAt = retry ? BackendOperations.retryAt(failure) : 0;
+            job.notBefore = retry ? System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Math.max(0, retryAt - System.currentTimeMillis())) : 0;
+            skinStates.put(player.key(), new SkinStatus(retry ? SkinPhase.FAILED
+                    : result.skin() != null ? SkinPhase.READY : SkinPhase.AVATAR_ONLY,
+                    skinStatus(player.key()).originalAvailable() || result != null && result.skin() != null,
+                    retry ? failure == null ? "SKIN_SOURCE_UNAVAILABLE" : BackendOperations.errorCode(failure) : null,
+                    retryAt));
             if (isTarget(server)) { viewsDirty = true; revision++; }
         }));
     }
@@ -642,6 +1028,9 @@ final class CollectPlayers {
     private static final class SkullJob {
         final CollectedPlayerStore.Player player;
         final CollectedSkullSkin.Source source;
+        final String token = UUID.randomUUID().toString();
+        volatile boolean owned;
+        volatile String skinKey;
         boolean queued = true;
         boolean working;
         long notBefore;
@@ -671,6 +1060,7 @@ final class CollectPlayers {
             dirty = true;
         }
         if (profile != null && !profile.equals(previous.profile)) {
+            previous.currentSkinKey = null;
             previous.profile = profile;
             previous.queued = true;
             previous.notBefore = 0;
@@ -682,51 +1072,86 @@ final class CollectPlayers {
 
     private void lookup(Minecraft client, Candidate candidate) {
         var server = target;
+        long selection = targetVersion;
+        long epoch = skinEpoch;
+        long started = System.nanoTime();
         var player = candidate.player;
         var profile = candidate.profile;
-        var rendered = CollectedPlayerSkin.capture(client, candidate.rendered);
+        var observedTexture = candidate.rendered;
+        var rendered = CollectedPlayerSkin.capture(client, observedTexture);
         var model = candidate.skinModel;
         var session = client.services().sessionService();
         var proxy = client.getProxy();
         candidate.working = true;
+        skinStates.put(player.key(), new SkinStatus(SkinPhase.DOWNLOADING, candidate.hasSkin, null, 0));
         candidate.queued = false;
         inFlight++;
         revision++;
         CompletableFuture.supplyAsync(() -> {
+            checkSkinSelection(selection, epoch);
             boolean saved = false;
             try {
                 saved = store.hasSkin(server, player);
-                byte[] bytes = CollectedPlayerSkin.fetch(session, proxy, profile, rendered, player, saved);
+                var fetched = CollectedPlayerSkin.fetchWithSource(session, proxy, profile, rendered, player, saved);
+                byte[] bytes = fetched == null ? null : fetched.png();
                 if (bytes == null && !saved) bytes = store.readStoredSkin(server, player);
                 byte[] portraitSkin = rendered != null && rendered.featureSkin() != null ? rendered.featureSkin() : bytes;
                 return bytes == null ? new SkinResult(null, null, saved, false, model)
-                        : new SkinResult(bytes, CollectedPlayerImages.head(portraitSkin), saved, false, model);
+                        : new SkinResult(bytes, CollectedPlayerImages.head(portraitSkin), saved, false, model, null, 0, null,
+                                fetched == null ? null : fetched.url());
             }
             catch (IOException | RuntimeException e) {
                 SparkFixClient.LOGGER.debug("Could not obtain skin for collected player {}", player.name(), e);
-                return new SkinResult(null, null, saved, true, model);
+                return new SkinResult(null, null, saved, true, model, BackendOperations.errorCode(e), BackendOperations.retryAt(e));
             }
         }, skins).thenCompose(result -> {
+            checkSkinSelection(selection, epoch);
             if (stopping || !SparkFixConfig.collectPlayersEnabled() || result.skin() == null) {
                 return CompletableFuture.completedFuture(result);
             }
             return submit(() -> {
+                checkSkinSelection(selection, epoch);
                 store.saveSkin(server, player, result.skin(), result.head(), result.model());
-                return new SkinResult(null, null, true, false, result.model());
+                CollectedSkinSources.remember(store, server, player, false, result.skin(), result.sourceUrl(), result.model());
+                return new SkinResult(null, null, true, false, result.model(), null, 0,
+                        "head:" + CollectedSkinHistory.pixelHash(result.skin()), result.sourceUrl());
             });
         }).whenComplete((saved, failure) -> client.execute(() -> {
             inFlight--;
             candidate.working = false;
+            RuntimeMetrics.record("collection.skin_lookup", started, failure != null || saved != null && saved.retry());
+            if (selection != targetVersion || epoch != skinEpoch) return;
             if (saved != null) {
+                if (saved.skinKey() != null && Objects.equals(profile, candidate.profile)
+                        && Objects.equals(observedTexture, candidate.rendered)) candidate.currentSkinKey = saved.skinKey();
                 candidate.hasSkin = saved.saved();
-                candidate.notBefore = saved.retry() ? System.nanoTime() + LOOKUP_RETRY : 0;
+                candidate.notBefore = saved.retry() ? System.nanoTime()
+                        + TimeUnit.MILLISECONDS.toNanos(Math.max(0, saved.retryAtMillis() - System.currentTimeMillis())) : 0;
+                skinStates.put(player.key(), new SkinStatus(saved.retry() ? SkinPhase.FAILED : saved.saved() ? SkinPhase.READY
+                        : candidate.hasTab ? SkinPhase.AVATAR_ONLY : SkinPhase.NAME_ONLY, saved.saved(),
+                        saved.errorCode(), saved.retryAtMillis()));
             }
+            if (failure != null) skinStates.put(player.key(), new SkinStatus(SkinPhase.FAILED, candidate.hasSkin, "SKIN_SAVE_FAILED", 0));
             if (failure != null && !stopping) storageFailure(server, "Could not save collected skin for " + player.name(), failure);
             if (isTarget(server)) { viewsDirty = true; revision++; }
         }));
     }
 
-    private record SkinResult(byte[] skin, byte[] head, boolean saved, boolean retry, PlayerModelType model) { }
+    private record SkinResult(byte[] skin, byte[] head, boolean saved, boolean retry, PlayerModelType model, String errorCode,
+                              long retryAtMillis, String skinKey, String sourceUrl) {
+        SkinResult(byte[] skin, byte[] head, boolean saved, boolean retry, PlayerModelType model, String errorCode, long retryAtMillis) {
+            this(skin, head, saved, retry, model, errorCode, retryAtMillis, null, null);
+        }
+        SkinResult(byte[] skin, byte[] head, boolean saved, boolean retry, PlayerModelType model) {
+            this(skin, head, saved, retry, model, retry ? "SKIN_FETCH_FAILED" : null,
+                    retry ? System.currentTimeMillis() + 120_000 : 0);
+        }
+    }
+
+    private void checkSkinSelection(long selection, long epoch) {
+        if (selection != targetVersion || epoch != skinEpoch || stopping || !SparkFixConfig.collectPlayersEnabled())
+            throw new java.util.concurrent.CancellationException("Collection skin context changed");
+    }
 
     private void captureTab(Minecraft client, Candidate candidate, PlayerInfo info, ClientAsset.Texture texture) {
         var face = captureFace(client, texture.texturePath(), info.showHat());
@@ -812,7 +1237,7 @@ final class CollectPlayers {
         var write = new StampWrite(serverKey, key);
         if (!stampWrites.add(write)) return;
         revision++;
-        submit(() -> {
+        tracked("collection.player:" + serverKey + "/" + key, () -> {
             update.write(server);
             return null;
         }).whenComplete((ignored, failure) -> client.execute(() -> {
@@ -837,7 +1262,7 @@ final class CollectPlayers {
         if (stopping || server == null || !server.key().equals(serverKey)) return;
         var write = new StampWrite(serverKey, player.key());
         if (!stampWrites.add(write)) return;
-        submit(() -> {
+        tracked("collection.recycle:" + serverKey + "/" + player.key(), () -> {
             store.setDeleted(server, player, deleted);
             return null;
         }).whenComplete((ignored, failure) -> client.execute(() -> {
@@ -959,7 +1384,7 @@ final class CollectPlayers {
         var menu = lastMenu;
         var writes = confirmed.values().stream().distinct().map(key -> new StampWrite(server.key(), key)).toList();
         stampWrites.addAll(writes);
-        submit(() -> {
+        tracked("collection.container_stamps", () -> {
             store.stampContainerPlayers(server, confirmed);
             return null;
         }).whenComplete((ignored, failure) -> client.execute(() -> {
@@ -1013,10 +1438,25 @@ final class CollectPlayers {
     }
 
     private <T> CompletableFuture<T> submit(Callable<T> operation) {
-        return CompletableFuture.supplyAsync(() -> {
-            try { return operation.call(); }
-            catch (Exception e) { throw new java.util.concurrent.CompletionException(e); }
-        }, disk);
+        diskQueued.incrementAndGet();
+        long queuedAt = System.nanoTime();
+        try {
+            return CompletableFuture.supplyAsync(() -> {
+                diskQueued.decrementAndGet();
+                RuntimeMetrics.record("collection.disk_wait", queuedAt, false);
+                long started = System.nanoTime();
+                boolean failed = false;
+                try {
+                    if (!recovered) { CollectionArchiveTransfer.recover(store.root()); recovered = true; }
+                    return operation.call();
+                }
+                catch (Exception e) { failed = true; throw new java.util.concurrent.CompletionException(e); }
+                finally { RuntimeMetrics.record("collection.disk_work", started, failed); }
+            }, disk);
+        } catch (java.util.concurrent.RejectedExecutionException failure) {
+            diskQueued.decrementAndGet();
+            return CompletableFuture.failedFuture(failure);
+        }
     }
 
     private void stop(Minecraft client) {
@@ -1168,6 +1608,7 @@ final class CollectPlayers {
         boolean tabPending;
         long notBefore;
         PlayerModelType skinModel = PlayerModelType.WIDE;
+        String currentSkinKey;
 
         Candidate(CollectedPlayerStore.Player player, GameProfile profile) {
             this.player = player;

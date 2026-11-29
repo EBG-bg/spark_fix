@@ -40,10 +40,43 @@ final class CollectedSkinDownload {
     private static final int TIMEOUT_MS = 5_000;
     private static final com.google.common.cache.Cache<String, InetAddress> PUBLIC_DNS = CacheBuilder.newBuilder()
             .maximumSize(32).expireAfterWrite(1, TimeUnit.MINUTES).build();
+    private static final java.util.concurrent.ConcurrentHashMap<URI, CompletableFuture<byte[]>> PENDING = new java.util.concurrent.ConcurrentHashMap<>();
 
     private CollectedSkinDownload() { }
 
     static byte[] fetch(URI uri) throws IOException {
+        if (!supported(uri)) return null;
+        var own = new CompletableFuture<byte[]>();
+        var pending = PENDING.putIfAbsent(uri, own);
+        long started = System.nanoTime();
+        boolean failed = false;
+        try {
+            if (pending == null) {
+                try {
+                    byte[] bytes = fetchDirect(uri);
+                    own.complete(bytes);
+                    return bytes;
+                } catch (IOException | RuntimeException | Error failure) { own.completeExceptionally(failure); throw failure; }
+            }
+            try {
+                byte[] bytes = pending.get();
+                return bytes == null ? null : bytes.clone();
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new java.io.InterruptedIOException("Skin lookup interrupted");
+            } catch (ExecutionException failure) {
+                if (failure.getCause() instanceof IOException io) throw io;
+                throw new IOException("Shared skin lookup failed", failure.getCause());
+            }
+        } catch (IOException | RuntimeException failure) { failed = true; throw failure; }
+        finally {
+            if (pending == null) PENDING.remove(uri, own);
+            RuntimeMetrics.record(pending == null ? "collection.skin_download" : "collection.skin_download_wait", started, failed);
+            RuntimeMetrics.gauge("collection.skin_requests", PENDING.size());
+        }
+    }
+
+    private static byte[] fetchDirect(URI uri) throws IOException {
         for (int redirects = 0; redirects <= 2; redirects++) {
             if (!supported(uri)) return null;
             InetAddress address = resolvePublic(uri.getHost());
@@ -55,8 +88,7 @@ final class CollectedSkinDownload {
                 if (redirect == null || (tls(uri) && !tls(redirect))) return null;
                 uri = redirect;
             } else {
-                if (reply.status == 429 || reply.status >= 500) throw new IOException("Skin host returned HTTP " + reply.status);
-                return null;
+                throw SkinFetchException.http(reply.status, reply.retryAfter);
             }
         }
         return null;
@@ -135,7 +167,7 @@ final class CollectedSkinDownload {
                 && !(a == 0x3F && b == 0xFF);
     }
 
-    private record Reply(int status, String location, byte[] bytes) { }
+    private record Reply(int status, String location, String retryAfter, byte[] bytes) { }
 
     private static Reply request(URI uri, InetAddress address) throws IOException {
         boolean tls = tls(uri);
@@ -165,6 +197,7 @@ final class CollectedSkinDownload {
                                         }
                                         int status = message.status().code();
                                         response.complete(new Reply(status, message.headers().get(HttpHeaderNames.LOCATION),
+                                                message.headers().get(HttpHeaderNames.RETRY_AFTER),
                                                 status == 200 ? ByteBufUtil.getBytes(message.content()) : null));
                                     }
                                     @Override public void channelInactive(ChannelHandlerContext ctx) {

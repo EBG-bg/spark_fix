@@ -1,0 +1,124 @@
+package dev.codex.spark_fix;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.*;
+
+/** Disk-thread helpers for portable archives. Never follows links or overwrites unrelated files. */
+final class CollectionFiles {
+    static final long MAX_FILE = 64L * 1024 * 1024, MAX_TOTAL = 4L * 1024 * 1024 * 1024;
+    static final int MAX_FILES = 100_000;
+    private CollectionFiles() { }
+
+    static List<Path> files(Path root) throws IOException {
+        var result = new ArrayList<Path>();
+        if (Files.notExists(root)) return result;
+        if (Files.isSymbolicLink(root)) throw new CollectionOperationException("ARCHIVE_SYMBOLIC_LINK");
+        Files.walkFileTree(root, new SimpleFileVisitor<>() {
+            @Override public FileVisitResult preVisitDirectory(Path directory, BasicFileAttributes attributes) throws IOException {
+                if (root.relativize(directory).getNameCount() > 32) throw new CollectionOperationException("ARCHIVE_TOO_DEEP");
+                return FileVisitResult.CONTINUE;
+            }
+            @Override public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) throws IOException {
+                if (!attributes.isRegularFile() || attributes.isSymbolicLink())
+                    throw new CollectionOperationException("ARCHIVE_SYMBOLIC_LINK");
+                if (attributes.size() > MAX_FILE || result.size() >= MAX_FILES)
+                    throw new CollectionOperationException("ARCHIVE_TOO_LARGE");
+                result.add(file);
+                return FileVisitResult.CONTINUE;
+            }
+        });
+        result.sort(Comparator.comparing(path -> relative(root, path)));
+        long size = 0;
+        for (Path file : result) if ((size += Files.size(file)) > MAX_TOTAL) throw new CollectionOperationException("ARCHIVE_TOO_LARGE");
+        return result;
+    }
+
+    static String relative(Path root, Path file) { return root.relativize(file).toString().replace('\\', '/'); }
+
+    static Path resolve(Path root, String name) throws IOException {
+        if (name == null || name.isBlank() || name.length() > 2048 || name.startsWith("/") || name.contains("\\"))
+            throw new CollectionOperationException("ARCHIVE_INVALID_PATH");
+        for (String part : name.split("/", -1)) {
+            if (part.isBlank() || part.equals(".") || part.equals("..") || part.endsWith(".") || part.endsWith(" ")
+                    || part.chars().anyMatch(c -> c < 32 || ":<>|?*\"".indexOf(c) >= 0)
+                    || part.matches("(?i)(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\\..*)?"))
+                throw new CollectionOperationException("ARCHIVE_INVALID_PATH");
+        }
+        Path base = root.toAbsolutePath().normalize(), destination = base.resolve(name).normalize();
+        if (!destination.startsWith(base)) throw new CollectionOperationException("ARCHIVE_INVALID_PATH");
+        Path current = destination;
+        while (current != null && current.startsWith(base)) {
+            if (Files.isSymbolicLink(current)) throw new CollectionOperationException("ARCHIVE_SYMBOLIC_LINK");
+            current = current.getParent();
+        }
+        return destination;
+    }
+
+    static String digest(Path path) throws IOException {
+        MessageDigest digest = sha256();
+        try (var input = Files.newInputStream(path)) {
+            byte[] buffer = new byte[65536];
+            int count;
+            long bytes = 0;
+            while ((count = input.read(buffer)) != -1) {
+                if ((bytes += count) > MAX_FILE) throw new CollectionOperationException("ARCHIVE_TOO_LARGE");
+                digest.update(buffer, 0, count);
+            }
+        }
+        return HexFormat.of().formatHex(digest.digest());
+    }
+
+    static String fingerprint(Path root) throws IOException {
+        return fingerprint(root, Set.of());
+    }
+    static String fingerprint(Path root, Set<String> excluded) throws IOException {
+        MessageDigest digest = sha256();
+        for (Path file : files(root)) {
+            if (excluded.contains(relative(root, file))) continue;
+            digest.update(relative(root, file).getBytes(StandardCharsets.UTF_8));
+            digest.update((byte) 0);
+            digest.update(digest(file).getBytes(StandardCharsets.US_ASCII));
+        }
+        return HexFormat.of().formatHex(digest.digest());
+    }
+
+    static void copyTree(Path source, Path target) throws IOException {
+        Files.createDirectories(target);
+        for (Path file : files(source)) {
+            Path output = resolve(target, relative(source, file));
+            Files.createDirectories(output.getParent());
+            Files.copy(file, output, StandardCopyOption.COPY_ATTRIBUTES);
+        }
+    }
+
+    static void move(Path source, Path target) throws IOException {
+        // No REPLACE_EXISTING: ATOMIC_MOVE may replace a competing target on some providers.
+        Files.move(source, target);
+    }
+
+    /** Only for a freshly-created private staging directory, never the user's collection. */
+    static void removeWorkspace(Path directory, Path parent) throws IOException {
+        Path base = parent.toAbsolutePath().normalize(), target = directory.toAbsolutePath().normalize();
+        if (target.equals(base) || !target.startsWith(base) || Files.isSymbolicLink(target))
+            throw new IOException("Invalid staging directory");
+        if (Files.notExists(target)) return;
+        Files.walkFileTree(target, new SimpleFileVisitor<>() {
+            @Override public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) throws IOException {
+                Files.delete(file); return FileVisitResult.CONTINUE;
+            }
+            @Override public FileVisitResult postVisitDirectory(Path file, IOException failure) throws IOException {
+                if (failure != null) throw failure;
+                Files.delete(file); return FileVisitResult.CONTINUE;
+            }
+        });
+    }
+    private static MessageDigest sha256() {
+        try { return MessageDigest.getInstance("SHA-256"); }
+        catch (NoSuchAlgorithmException impossible) { throw new AssertionError(impossible); }
+    }
+}

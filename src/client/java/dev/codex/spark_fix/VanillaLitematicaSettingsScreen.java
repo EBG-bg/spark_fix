@@ -130,6 +130,10 @@ class VanillaLitematicaSettingsScreen extends Screen {
     private List<Component> saveFailures = List.of();
     private String infoTooltipKey;
     private int infoTooltipOffset;
+    private String cachedInfoKey;
+    private int cachedInfoWidth;
+    private int cachedInfoVisibleLines;
+    private List<FormattedCharSequence> cachedInfoLines = List.of();
 
     VanillaLitematicaSettingsScreen(Screen parent) {
         super(Component.translatable("config.spark_fix.litematica_section"));
@@ -950,14 +954,22 @@ class VanillaLitematicaSettingsScreen extends Screen {
     }
 
     private List<FormattedCharSequence> infoLines(Card card) {
+        int visibleLines = infoVisibleLines();
+        String key = card.option.key();
+        if (key.equals(cachedInfoKey) && cachedInfoWidth == width && cachedInfoVisibleLines == visibleLines) {
+            return cachedInfoLines;
+        }
         int maxWidth = Math.max(1, width - 36);
         int wrapWidth = Math.min(320, maxWidth);
-        int visibleLines = infoVisibleLines();
         List<FormattedCharSequence> lines = font.split(card.infoComment, wrapWidth);
         while (lines.size() > visibleLines && wrapWidth < maxWidth) {
             wrapWidth = Math.min(maxWidth, wrapWidth + 24);
             lines = font.split(card.infoComment, wrapWidth);
         }
+        cachedInfoKey = key;
+        cachedInfoWidth = width;
+        cachedInfoVisibleLines = visibleLines;
+        cachedInfoLines = lines;
         return lines;
     }
 

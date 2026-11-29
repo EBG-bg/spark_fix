@@ -1,0 +1,59 @@
+package dev.codex.spark_fix;
+
+import java.io.IOException;
+import java.util.*;
+import static dev.codex.spark_fix.CollectedPlayerStore.*;
+
+/** Last observed storage, not a claim about containers the client cannot currently inspect. */
+final class CollectedHeadLocations {
+    private static final String FILE = "head-locations.json";
+    enum Kind { INVENTORY, CONTAINER, BLOCK, UNKNOWN_CONTAINER }
+    record Place(String scope, Kind kind, String dimension, Integer x, Integer y, Integer z,
+                 String label, String slot, int count, boolean inferredPosition) {
+        Place {
+            Objects.requireNonNull(scope); Objects.requireNonNull(kind); Objects.requireNonNull(dimension);
+            Objects.requireNonNull(slot);
+            if (scope.length() > 512 || slot.length() > 128 || count < 1 || count > 9999)
+                throw new IllegalArgumentException("Invalid head position");
+            if ((x == null || y == null || z == null) && !(x == null && y == null && z == null))
+                throw new IllegalArgumentException("Incomplete head coordinates");
+        }
+        Place nested(int index, int amount) { return new Place(scope, kind, dimension, x, y, z, label, slot + "/" + index, amount, inferredPosition); }
+    }
+    record Sighting(String id, String playerKey, String token, String skinKey, Place place, long lastSeen, boolean present) {
+        Sighting {
+            Objects.requireNonNull(id); Objects.requireNonNull(playerKey); Objects.requireNonNull(token); Objects.requireNonNull(place);
+            if (id.length() > 1024 || playerKey.length() > 128 || token.length() > 128 || lastSeen < 0
+                    || skinKey != null && !isValidSkinMarkKey(skinKey)) throw new IllegalArgumentException("Invalid head sighting");
+        }
+    }
+    private CollectedHeadLocations() { }
+
+    static List<Sighting> list(CollectedPlayerStore store, Server server) throws IOException {
+        return CollectionSidecar.read(store, server, FILE, Sighting.class).values().stream()
+                .filter(Sighting::present).sorted(Comparator.comparingLong(Sighting::lastSeen).reversed()).toList();
+    }
+    static void observe(CollectedPlayerStore store, Server server, Set<String> scopes, List<Sighting> sightings) throws IOException {
+        var all = CollectionSidecar.read(store, server, FILE, Sighting.class);
+        Set<String> now = new HashSet<>();
+        for (var sighting : sightings) { now.add(sighting.id()); all.put(sighting.id(), sighting); }
+        for (var e : new ArrayList<>(all.entrySet())) {
+            var old = e.getValue();
+            if (old.present() && scopes.contains(old.place().scope()) && !now.contains(e.getKey()))
+                all.put(e.getKey(), new Sighting(old.id(), old.playerKey(), old.token(), old.skinKey(), old.place(), old.lastSeen(), false));
+        }
+        CollectionSidecar.write(store.directory(server).resolve(FILE), all);
+    }
+    static void resolveSkin(CollectedPlayerStore store, Server server, String token, String skinKey) throws IOException {
+        var all = CollectionSidecar.read(store, server, FILE, Sighting.class);
+        boolean changed = false;
+        for (var e : new ArrayList<>(all.entrySet())) {
+            var old = e.getValue();
+            if (old.present() && old.token().equals(token) && !Objects.equals(old.skinKey(), skinKey)) {
+                all.put(e.getKey(), new Sighting(old.id(), old.playerKey(), old.token(), skinKey, old.place(), old.lastSeen(), true));
+                changed = true;
+            }
+        }
+        if (changed) CollectionSidecar.write(store.directory(server).resolve(FILE), all);
+    }
+}

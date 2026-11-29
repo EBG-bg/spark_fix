@@ -27,7 +27,26 @@ final class StructureFinderScanFilter {
     }
 
     Builder builder(PalettedContainer<BlockState> states) {
-        return new Builder(states);
+        return new Builder(states, null);
+    }
+
+    Builder builderForSection(StructureFinderSection section) {
+        return new Builder(section.states, section);
+    }
+
+    Positions positions(Map<Block, long[]> decoded) {
+        long[] bits = new long[64];
+        triggers.forEach((block, restricted) -> {
+            long[] present = decoded.get(block);
+            if (present == null) return;
+            if (restricted) {
+                for (int y = 0; y < 16; y++) {
+                    int position = (y << 8) | (9 << 4) | 9;
+                    bits[position >>> 6] |= present[position >>> 6] & (1L << (position & 63));
+                }
+            } else for (int i = 0; i < bits.length; i++) bits[i] |= present[i];
+        });
+        return new Positions(BitSet.valueOf(bits));
     }
 
     boolean maybeHas(PalettedContainer<BlockState> states) {
@@ -49,18 +68,28 @@ final class StructureFinderScanFilter {
 
     final class Builder {
         private final PalettedContainer<BlockState> states;
-        private final BitSet positions = new BitSet();
+        private final StructureFinderSection section;
+        private BitSet positions = new BitSet();
         private int offset;
         private final int limit;
         int reads;
 
-        private Builder(PalettedContainer<BlockState> states) {
+        private Builder(PalettedContainer<BlockState> states, StructureFinderSection section) {
             this.states = states;
+            this.section = section;
             limit = states == null || !states.maybeHas(state -> triggers.containsKey(state.getBlock()))
                     ? 0 : columnOnly ? 16 : 4096;
         }
 
         boolean step(int budget) {
+            if (offset == 0 && limit == 4096 && budget > 0 && section != null) {
+                Positions shared = section.expandTriggers(StructureFinderScanFilter.this);
+                if (shared != null) {
+                    positions = shared.positions;
+                    offset = limit;
+                    return true;
+                }
+            }
             int end = Math.min(limit, offset + Math.max(0, budget));
             while (offset < end) {
                 int position = columnOnly ? (offset << 8) | (9 << 4) | 9 : offset;

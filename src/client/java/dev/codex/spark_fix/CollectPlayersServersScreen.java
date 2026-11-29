@@ -1,8 +1,10 @@
 package dev.codex.spark_fix;
 
 import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.ObjectSelectionList;
+import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
@@ -36,6 +38,8 @@ final class CollectPlayersServersScreen extends Screen {
     private String connectedKey;
     private CollectedPlayerStore.Server linking;
     private Component linkMessage = Component.empty();
+    private CollectedServerIndex.LinkUndoAction serverUndo;
+    private Button undoLinkButton;
 
     CollectPlayersServersScreen(CollectPlayersScreen parent) {
         super(text("servers_title"));
@@ -49,7 +53,7 @@ final class CollectPlayersServersScreen extends Screen {
         panelWidth = Math.min(500, Math.max(1, width - 42));
         left = (width - panelWidth) / 2;
         int footer = height - 27;
-        int column = Math.max(1, (panelWidth - 8) / 3);
+        int column = Math.max(1, (panelWidth - 16) / 5);
         ServerData connected = minecraft.getCurrentServer();
         boolean canUseCurrent = connected != null && !minecraft.hasSingleplayerServer();
         connectedKey = canUseCurrent ? CollectPlayers.server(connected).key() : null;
@@ -66,7 +70,13 @@ final class CollectPlayersServersScreen extends Screen {
         SettingsButton currentButton = addRenderableWidget(new SettingsButton(left + column + 4, footer,
                 column, 20, text("current"), () -> choose(connected, true, false)));
         currentButton.active = canUseCurrent;
-        int doneX = left + 2 * (column + 4);
+        addRenderableWidget(new SettingsButton(left + 2 * (column + 4), footer, column, 20,
+                Component.translatable("config.spark_fix.collect.backup.button"),
+                () -> minecraft.setScreenAndShow(new CollectionBackupScreen(this, this::loadServers))));
+        undoLinkButton = addRenderableWidget(new SettingsButton(left + 3 * (column + 4), footer, column, 20,
+                Component.translatable("config.spark_fix.collect.undo.server_button"), this::undoServerLink));
+        undoLinkButton.active = serverUndo != null && serverUndo.available();
+        int doneX = left + 4 * (column + 4);
         int doneWidth = Math.max(1, left + panelWidth - doneX);
         addRenderableWidget(new SettingsButton(doneX, footer, doneWidth, 20,
                 CommonComponents.GUI_DONE, this::onClose));
@@ -89,6 +99,37 @@ final class CollectPlayersServersScreen extends Screen {
             }
             servers = entries;
             rebuildRows();
+            refreshServerUndo();
+        }));
+    }
+
+    private void refreshServerUndo() {
+        collector.serverLinkUndo().whenComplete((action, error) -> minecraft.execute(() -> {
+            if (minecraft.gui.screen() != this) return;
+            serverUndo = error == null ? action : null;
+            if (undoLinkButton != null) {
+                undoLinkButton.active = serverUndo != null && serverUndo.available();
+                if (serverUndo != null && !serverUndo.available() && serverUndo.errorCode() != null) {
+                    undoLinkButton.setTooltip(Tooltip.create(BackendOperationText.errorText(serverUndo.errorCode())));
+                } else {
+                    undoLinkButton.setTooltip(null);
+                }
+            }
+        }));
+    }
+
+    private void undoServerLink() {
+        if (serverUndo == null || !serverUndo.available()) return;
+        undoLinkButton.active = false;
+        linkMessage = Component.translatable("config.spark_fix.operation.running");
+        collector.undoServerLink(minecraft, serverUndo.token()).whenComplete((ignored, error) -> minecraft.execute(() -> {
+            if (minecraft.gui.screen() != this) return;
+            if (error != null) {
+                linkMessage = BackendOperationText.errorText(BackendOperations.errorCode(error));
+            } else {
+                linkMessage = Component.translatable("config.spark_fix.collect.undo.success");
+            }
+            loadServers();
         }));
     }
 

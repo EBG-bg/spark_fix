@@ -7,6 +7,7 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.phys.AABB;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -25,6 +26,8 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.BitSet;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -44,6 +47,8 @@ final class StructureFinderScanCache implements AutoCloseable {
     private static final Logger LOGGER = LoggerFactory.getLogger("spark_fix/structure-cache");
     private static final Gson GSON = new GsonBuilder().disableHtmlEscaping().create();
     private static final int FORMAT = 1;
+    private static final int DICTIONARY_FORMAT = 2;
+    private static final int PARTS = 32;
     private static final int MAX_RECORDS = 100_000;
     private static final int MAX_HISTORY = 100_000;
     private static final int MAX_LINE_CHARS = 1_048_576;
@@ -126,11 +131,16 @@ final class StructureFinderScanCache implements AutoCloseable {
 
     private final Path file;
     private final Path historyFile;
+    private final Path partsDirectory;
     private final String rules;
     private final ScheduledExecutorService io = IO;
     private final LinkedHashMap<Long, Entry> entries = new LinkedHashMap<>(128, 0.75F, true);
     private final LinkedHashMap<String, Observation> observations = new LinkedHashMap<>(128, 0.75F, true);
     private final Set<Long> removedDuringLoad = new HashSet<>();
+    private final Map<Integer, LinkedHashMap<Long, Entry>> partitions = new HashMap<>();
+    private final BitSet dirtyParts = new BitSet(PARTS);
+    private boolean historyDirty;
+    private boolean manifestSaved;
     private ScheduledFuture<?> pendingSave;
     private volatile boolean ready;
     private boolean closed;
@@ -144,6 +154,7 @@ final class StructureFinderScanCache implements AutoCloseable {
     StructureFinderScanCache(Path file, String rules, Path historyFile) {
         this.file = Objects.requireNonNull(file).toAbsolutePath().normalize();
         this.historyFile = Objects.requireNonNull(historyFile).toAbsolutePath().normalize();
+        this.partsDirectory = this.file.resolveSibling(this.file.getFileName() + ".parts");
         this.rules = Objects.requireNonNull(rules);
         if (rules.length() > 4096) throw new IllegalArgumentException("Invalid cache rules identifier");
         io.execute(this::load);
@@ -155,7 +166,10 @@ final class StructureFinderScanCache implements AutoCloseable {
 
     synchronized Entry get(long chunk) {
         // Live discovery state is merged per detection when results are collected.
-        return entries.get(chunk);
+        Entry entry = entries.get(chunk);
+        var partition = partitions.get(partition(chunk));
+        if (partition != null) partition.get(chunk); // Retain the same LRU order inside each shard.
+        return entry;
     }
 
     synchronized Observation observation(StructureFinder.Detection detection, long fallbackTime, boolean dismissed) {
@@ -170,6 +184,7 @@ final class StructureFinderScanCache implements AutoCloseable {
             changed |= mergeObservation(observations, detectionKey(detection), new Observation(discoveredAt, dismissed));
         }
         if (changed) {
+            historyDirty = true;
             revision++;
             scheduleSave();
         }
@@ -179,8 +194,16 @@ final class StructureFinderScanCache implements AutoCloseable {
         if (closed) return;
         boolean historyChanged = rememberEntry(observations, entry);
         Entry previous = entries.put(entry.chunk(), entry);
+        partitionEntries(partition(entry.chunk())).put(entry.chunk(), entry);
+        historyDirty |= historyChanged;
         if (!entry.equals(previous) || historyChanged) {
-            trim(entries);
+            if (!entry.equals(previous)) dirtyParts.set(partition(entry.chunk()));
+            while (entries.size() > MAX_RECORDS) {
+                long oldest = entries.keySet().iterator().next();
+                entries.remove(oldest);
+                partitionEntries(partition(oldest)).remove(oldest);
+                dirtyParts.set(partition(oldest));
+            }
             revision++;
             scheduleSave();
         }
@@ -189,8 +212,11 @@ final class StructureFinderScanCache implements AutoCloseable {
     synchronized void remove(long chunk) {
         if (closed) return;
         boolean removed = entries.remove(chunk) != null;
+        var part = partitions.get(partition(chunk));
+        if (part != null) part.remove(chunk);
         if (!ready) removed |= removedDuringLoad.add(chunk);
         if (removed) {
+            dirtyParts.set(partition(chunk));
             revision++;
             scheduleSave();
         }
@@ -248,11 +274,15 @@ final class StructureFinderScanCache implements AutoCloseable {
     private void load() {
         var loaded = new LinkedHashMap<Long, Entry>(128, 0.75F, true);
         var history = loadHistory();
+        boolean sharded = false;
         if (Files.isRegularFile(file)) {
             try (var input = new LimitedInputStream(new GZIPInputStream(Files.newInputStream(file)));
                  var reader = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8))) {
                 String headerLine = readLine(reader);
                 JsonObject header = JsonParser.parseString(headerLine == null ? "{}" : headerLine).getAsJsonObject();
+                sharded = header.has("format") && header.get("format").getAsInt() == 2
+                        && header.has("parts") && header.get("parts").getAsInt() == PARTS
+                        && header.has("rules") && rules.equals(header.get("rules").getAsString());
                 if (header.has("format") && header.get("format").getAsInt() == FORMAT
                         && header.has("rules") && rules.equals(header.get("rules").getAsString())) {
                     String line;
@@ -273,7 +303,9 @@ final class StructureFinderScanCache implements AutoCloseable {
                         file.getFileName(), exception);
             }
         }
+        if (sharded) for (int part = 0; part < PARTS; part++) loadPart(part, loaded);
         synchronized (this) {
+            manifestSaved = sharded;
             // Migrate old per-chunk timestamps/flags before accepting newly produced state.
             boolean migrated = false;
             for (Entry entry : loaded.values()) migrated |= rememberEntry(history, entry);
@@ -287,7 +319,11 @@ final class StructureFinderScanCache implements AutoCloseable {
             entries.clear();
             entries.putAll(loaded);
             trim(entries);
-            if (migrated) {
+            partitions.clear();
+            for (Entry entry : entries.values()) partitionEntries(partition(entry.chunk())).put(entry.chunk(), entry);
+            if (!sharded) dirtyParts.set(0, PARTS);
+            historyDirty |= migrated;
+            if (migrated || !sharded && !loaded.isEmpty()) {
                 // A read-only migration must survive close or a switch to another rules file.
                 revision++;
                 if (!closed) scheduleSave();
@@ -296,66 +332,182 @@ final class StructureFinderScanCache implements AutoCloseable {
         }
     }
 
+    private static int partition(long chunk) {
+        // Adjacent 32x32 chunk regions normally dirty only one shard during exploration.
+        int hash = Integer.rotateLeft(ChunkPos.getX(chunk) >> 5, 16) ^ (ChunkPos.getZ(chunk) >> 5);
+        hash ^= hash >>> 16;
+        hash *= 0x7feb352d;
+        hash ^= hash >>> 15;
+        return hash & (PARTS - 1);
+    }
+
+    private LinkedHashMap<Long, Entry> partitionEntries(int part) {
+        return partitions.computeIfAbsent(part, ignored -> new LinkedHashMap<>(64, 0.75f, true));
+    }
+
+    private Path partFile(int part) { return partsDirectory.resolve(Integer.toString(part) + ".jsonl.gz"); }
+
+    private void loadPart(int part, LinkedHashMap<Long, Entry> loaded) {
+        Path source = partFile(part);
+        if (!Files.isRegularFile(source)) return;
+        try (var input = new LimitedInputStream(new GZIPInputStream(Files.newInputStream(source)), MAX_BYTES / PARTS);
+             var reader = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8))) {
+            String line = readLine(reader);
+            JsonObject header = JsonParser.parseString(line == null ? "{}" : line).getAsJsonObject();
+            int format = header.has("format") ? header.get("format").getAsInt() : -1;
+            if (format != FORMAT && format != DICTIONARY_FORMAT
+                    || !header.has("rules") || !rules.equals(header.get("rules").getAsString())) {
+                throw new IOException("Unsupported structure cache shard header");
+            }
+            List<String> dictionary = new ArrayList<>();
+            int malformed = 0;
+            while ((line = readLine(reader)) != null) {
+                JsonObject object;
+                try { object = JsonParser.parseString(line).getAsJsonObject(); }
+                catch (RuntimeException exception) {
+                    // A corrupt dictionary row can shift all subsequent identifiers.
+                    if (format == DICTIONARY_FORMAT) throw new IOException("Invalid cache dictionary stream", exception);
+                    malformed++;
+                    continue;
+                }
+                if (format == DICTIONARY_FORMAT && object.has("signature")) {
+                    try {
+                        JsonElement value = object.get("signature");
+                        if (object.size() != 2 || !object.has("id") || !object.get("id").isJsonPrimitive()
+                                || !object.get("id").getAsJsonPrimitive().isNumber()
+                                || object.get("id").getAsBigDecimal().intValueExact() != dictionary.size()
+                                || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isString()
+                                || dictionary.size() >= MAX_RECORDS) throw new IllegalArgumentException("Invalid signature dictionary");
+                        String signature = value.getAsString();
+                        if (signature.isEmpty() || signature.length() > 256) throw new IllegalArgumentException("Invalid signature");
+                        dictionary.add(signature);
+                    } catch (RuntimeException exception) { throw new IOException("Invalid signature dictionary entry", exception); }
+                    continue;
+                }
+                try {
+                    Entry entry = decode(object, format == DICTIONARY_FORMAT ? dictionary : null);
+                    if (partition(entry.chunk()) != part) throw new IllegalArgumentException("Wrong cache shard");
+                    loaded.put(entry.chunk(), entry);
+                    trim(loaded);
+                } catch (RuntimeException exception) { malformed++; }
+            }
+            if (malformed != 0) LOGGER.warn("Ignored {} invalid Structure Finder records in shard {}", malformed, part);
+        } catch (IOException | RuntimeException exception) {
+            LOGGER.warn("Could not fully read Structure Finder shard {}; other shards remain available", source.getFileName(), exception);
+        }
+    }
+
     private void save() {
-        List<Entry> snapshot;
+        Map<Integer, List<Entry>> snapshot = new LinkedHashMap<>();
         Map<String, Observation> history;
         long savingRevision;
+        boolean writeManifest;
         synchronized (this) {
             pendingSave = null;
             if (revision == savedRevision) return;
-            snapshot = new ArrayList<>(entries.values());
-            history = new LinkedHashMap<>(observations);
+            for (int part = dirtyParts.nextSetBit(0); part >= 0; part = dirtyParts.nextSetBit(part + 1)) {
+                var contents = partitions.get(part);
+                snapshot.put(part, contents == null ? List.of() : new ArrayList<>(contents.values()));
+            }
+            dirtyParts.clear();
+            history = historyDirty ? new LinkedHashMap<>(observations) : null;
+            historyDirty = false;
             savingRevision = revision;
+            writeManifest = !manifestSaved;
         }
-        Path temporary = null;
+        long started = System.nanoTime();
+        boolean failed = true;
         try {
-            saveHistory(history);
-            Files.createDirectories(file.getParent());
-            temporary = Files.createTempFile(file.getParent(), file.getFileName().toString(), ".tmp");
-            var header = new JsonObject();
-            header.addProperty("format", FORMAT);
-            header.addProperty("rules", rules);
-            String headerLine = GSON.toJson(header) + '\n';
-            long remaining = MAX_BYTES - headerLine.getBytes(StandardCharsets.UTF_8).length;
-            var lines = new ArrayList<String>(snapshot.size());
-            // The map is ordered by use, so retain the most recently used chunks at the size limit.
-            for (int i = snapshot.size() - 1; i >= 0; i--) {
-                String line = GSON.toJson(encode(snapshot.get(i))) + '\n';
-                int length = line.getBytes(StandardCharsets.UTF_8).length;
-                if (line.length() > MAX_LINE_CHARS || length > remaining) continue;
-                remaining -= length;
-                lines.add(line);
+            if (history != null) saveHistory(history);
+            for (var shard : snapshot.entrySet()) savePart(shard.getKey(), shard.getValue());
+            if (writeManifest) {
+                JsonObject header = new JsonObject();
+                header.addProperty("format", 2);
+                header.addProperty("parts", PARTS);
+                header.addProperty("rules", rules);
+                writeCompressed(file, List.of(GSON.toJson(header)));
             }
-            try (var writer = new BufferedWriter(new OutputStreamWriter(
-                    new GZIPOutputStream(Files.newOutputStream(temporary)), StandardCharsets.UTF_8))) {
-                writer.write(headerLine);
-                for (int i = lines.size() - 1; i >= 0; i--) writer.write(lines.get(i));
-            }
-            try {
-                Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-            } catch (AtomicMoveNotSupportedException exception) {
-                Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING);
-            }
-            temporary = null;
             synchronized (this) {
+                manifestSaved = true;
                 savedRevision = savingRevision;
                 if (!closed && revision != savedRevision) scheduleSave();
             }
+            failed = false;
         } catch (IOException | RuntimeException exception) {
-            LOGGER.warn("Could not save Structure Finder scan cache {}; preserving the previous file",
-                    file.getFileName(), exception);
+            LOGGER.warn("Could not save Structure Finder scan cache {}; preserving prior shard files", file.getFileName(), exception);
             synchronized (this) {
+                for (int part : snapshot.keySet()) dirtyParts.set(part);
+                historyDirty |= history != null;
                 if (!closed && revision != savedRevision) scheduleSave();
             }
         } finally {
-            if (temporary != null) {
-                try {
-                    Files.deleteIfExists(temporary);
-                } catch (IOException exception) {
-                    LOGGER.debug("Could not remove Structure Finder cache temporary file", exception);
-                }
-            }
+            RuntimeMetrics.record("structure.cache_save", started, failed);
+            RuntimeMetrics.add("structure.cache_shards_written", failed ? 0 : snapshot.size());
         }
+    }
+
+    private void savePart(int part, List<Entry> snapshot) throws IOException {
+        JsonObject header = new JsonObject();
+        header.addProperty("format", DICTIONARY_FORMAT);
+        header.addProperty("rules", rules);
+        String headerLine = GSON.toJson(header);
+        long remaining = MAX_BYTES / PARTS - headerLine.getBytes(StandardCharsets.UTF_8).length - 1;
+        List<String> entries = new ArrayList<>();
+        Map<String, Integer> dictionary = new LinkedHashMap<>();
+        List<String> definitions = new ArrayList<>();
+        long references = 0;
+        for (int i = snapshot.size() - 1; i >= 0; i--) {
+            Entry entry = snapshot.get(i);
+            List<String> added = new ArrayList<>();
+            List<String> newDefinitions = new ArrayList<>();
+            long length = 0;
+            for (String signature : entry.content().values()) {
+                if (dictionary.containsKey(signature)) continue;
+                dictionary.put(signature, dictionary.size());
+                added.add(signature);
+                JsonObject definition = new JsonObject();
+                definition.addProperty("id", dictionary.get(signature));
+                definition.addProperty("signature", signature);
+                String definitionLine = GSON.toJson(definition);
+                newDefinitions.add(definitionLine);
+                length += definitionLine.getBytes(StandardCharsets.UTF_8).length + 1;
+            }
+            String line = GSON.toJson(encode(entry, dictionary));
+            length += line.getBytes(StandardCharsets.UTF_8).length + 1;
+            if (line.length() > MAX_LINE_CHARS || length > remaining) {
+                added.forEach(dictionary::remove);
+                continue;
+            }
+            remaining -= length;
+            definitions.addAll(newDefinitions);
+            entries.add(line);
+            references += entry.content().size();
+        }
+        List<String> lines = new ArrayList<>(entries.size() + definitions.size() + 1);
+        lines.add(headerLine);
+        lines.addAll(definitions);
+        for (int i = entries.size() - 1; i >= 0; i--) lines.add(entries.get(i));
+        writeCompressed(partFile(part), lines);
+        RuntimeMetrics.add("structure.cache_signature_references", references);
+        RuntimeMetrics.add("structure.cache_unique_signatures", dictionary.size());
+    }
+
+    private static void writeCompressed(Path destination, List<String> lines) throws IOException {
+        Files.createDirectories(destination.getParent());
+        Path temporary = Files.createTempFile(destination.getParent(), destination.getFileName().toString(), ".tmp");
+        try {
+            try (var writer = new BufferedWriter(new OutputStreamWriter(
+                    new GZIPOutputStream(Files.newOutputStream(temporary)), StandardCharsets.UTF_8))) {
+                for (String line : lines) { writer.write(line); writer.write('\n'); }
+            }
+            long bytes = Files.size(temporary);
+            try {
+                Files.move(temporary, destination, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException exception) {
+                Files.move(temporary, destination, StandardCopyOption.REPLACE_EXISTING);
+            }
+            RuntimeMetrics.add("structure.cache_bytes_written", bytes);
+        } finally { Files.deleteIfExists(temporary); }
     }
 
     private static boolean mergeObservation(LinkedHashMap<String, Observation> history,
@@ -432,11 +584,11 @@ final class StructureFinderScanCache implements AutoCloseable {
         } finally { Files.deleteIfExists(temporary); }
     }
 
-    private static JsonObject encode(Entry entry) {
+    private static JsonObject encode(Entry entry, Map<String, Integer> dictionary) {
         var object = new JsonObject();
         object.addProperty("chunk", entry.chunk());
         var content = new JsonObject();
-        entry.content().forEach((chunk, signature) -> content.addProperty(Long.toString(chunk), signature));
+        entry.content().forEach((chunk, signature) -> content.addProperty(Long.toString(chunk), dictionary.get(signature)));
         object.add("content", content);
         var types = new JsonObject();
         entry.scanned().forEach((type, detections) -> {
@@ -468,6 +620,10 @@ final class StructureFinderScanCache implements AutoCloseable {
     }
 
     private static Entry decode(JsonObject object) {
+        return decode(object, null);
+    }
+
+    private static Entry decode(JsonObject object, List<String> dictionary) {
         long chunk = object.get("chunk").getAsLong();
         var content = new LinkedHashMap<Long, String>();
         if (object.getAsJsonObject("content").size() > 121
@@ -475,7 +631,17 @@ final class StructureFinderScanCache implements AutoCloseable {
             throw new IllegalArgumentException("Invalid cache record size");
         }
         for (var signature : object.getAsJsonObject("content").entrySet()) {
-            content.put(Long.parseLong(signature.getKey()), signature.getValue().getAsString());
+            String value;
+            if (dictionary == null) value = signature.getValue().getAsString();
+            else {
+                JsonElement reference = signature.getValue();
+                if (!reference.isJsonPrimitive() || !reference.getAsJsonPrimitive().isNumber())
+                    throw new IllegalArgumentException("Invalid signature reference");
+                int id = reference.getAsBigDecimal().intValueExact();
+                if (id < 0 || id >= dictionary.size()) throw new IllegalArgumentException("Unknown signature reference");
+                value = dictionary.get(id);
+            }
+            content.put(Long.parseLong(signature.getKey()), value);
         }
         var scanned = new LinkedHashMap<String, List<StructureFinder.Detection>>();
         for (var type : object.getAsJsonObject("scanned").entrySet()) {
@@ -535,22 +701,28 @@ final class StructureFinderScanCache implements AutoCloseable {
 
     private static final class LimitedInputStream extends FilterInputStream {
         private long count;
+        private final long limit;
 
         LimitedInputStream(InputStream input) {
+            this(input, MAX_BYTES);
+        }
+
+        LimitedInputStream(InputStream input, long limit) {
             super(input);
+            this.limit = limit;
         }
 
         @Override
         public int read() throws IOException {
             int value = in.read();
-            if (value != -1 && ++count > MAX_BYTES) throw new IOException("Structure cache exceeds limit");
+            if (value != -1 && ++count > limit) throw new IOException("Structure cache exceeds limit");
             return value;
         }
 
         @Override
         public int read(byte[] buffer, int offset, int length) throws IOException {
-            int read = in.read(buffer, offset, (int) Math.min(length, MAX_BYTES - count + 1));
-            if (read > 0 && (count += read) > MAX_BYTES) throw new IOException("Structure cache exceeds limit");
+            int read = in.read(buffer, offset, (int) Math.min(length, limit - count + 1));
+            if (read > 0 && (count += read) > limit) throw new IOException("Structure cache exceeds limit");
             return read;
         }
     }
