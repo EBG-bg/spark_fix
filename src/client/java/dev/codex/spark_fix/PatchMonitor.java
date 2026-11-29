@@ -127,6 +127,11 @@ final class PatchMonitor {
                     .append(" | ").append(report.target());
             if (report.expected() > 0) result.append(" | ").append(report.found()).append('/').append(report.expected());
         }
+        result.append('\n').append(ItemTextureDiagnostics.summary());
+        RuntimeMetrics.snapshot().timings().forEach((name, timing) -> result.append('\n').append(name)
+                .append(": n=").append(timing.count()).append(", avg_ms=")
+                .append(String.format(java.util.Locale.ROOT, "%.3f", timing.averageMillis()))
+                .append(", max_ms=").append(String.format(java.util.Locale.ROOT, "%.3f", timing.maximumMillis())));
         return result.toString();
     }
 

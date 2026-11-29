@@ -26,6 +26,8 @@ final class CollectedServerIndex {
     private record Table(int format, String lastServer, List<Binding> servers) { }
     private record Header(Server server) { }
     private record Discovered(Server server, String folder, long modified) { }
+    private record LinkUndo(String token, long atMillis, Table before, Table after, String archiveFingerprint) { }
+    record LinkUndoAction(String token, long atMillis, boolean available, String errorCode) { }
     private Table table;
     private volatile Map<String, Binding> routes = Map.of();
 
@@ -64,6 +66,7 @@ final class CollectedServerIndex {
         table = null;
         load();
     }
+    synchronized void invalidate() { table = null; routes = Map.of(); }
 
     synchronized void load() throws IOException {
         if (table != null) return;
@@ -217,7 +220,92 @@ final class CollectedServerIndex {
         int index = servers.indexOf(binding);
         if (index < 0) throw new IOException("The target collection is no longer available");
         servers.set(index, updated);
-        publish(new Table(1, binding.server().key(), List.copyOf(servers)), true);
+        Table next = new Table(1, binding.server().key(), List.copyOf(servers));
+        LinkUndo undo = new LinkUndo(UUID.randomUUID().toString(), System.currentTimeMillis(), table, next, linkFingerprint());
+        CollectedPlayerStore.write(root.resolve(".server-link-undo.json"), JSON.toJson(undo).getBytes(StandardCharsets.UTF_8));
+        publish(next, true);
+    }
+
+    private String linkFingerprint() throws IOException {
+        return CollectionFiles.fingerprint(root, Set.of("servers.json", ".server-link-undo.json"));
+    }
+    private LinkUndo readLinkUndo() throws IOException {
+        Path file = root.resolve(".server-link-undo.json");
+        if (Files.notExists(file)) return null;
+        if (Files.size(file) > CollectionFiles.MAX_FILE) throw new CollectionOperationException("UNDO_INVALID");
+        try (var input = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
+            LinkUndo undo = JSON.fromJson(input, LinkUndo.class);
+            if (undo == null || undo.token() == null || undo.before() == null || undo.after() == null
+                    || undo.before().servers() == null || undo.after().servers() == null || undo.archiveFingerprint() == null)
+                throw new CollectionOperationException("UNDO_INVALID");
+            return undo;
+        } catch (JsonParseException invalid) { throw new CollectionOperationException("UNDO_INVALID"); }
+    }
+    synchronized LinkUndoAction serverLinkUndo() throws IOException {
+        load();
+        LinkUndo undo = readLinkUndo();
+        if (undo == null) return null;
+        boolean available = table.equals(undo.after()) && linkFingerprint().equals(undo.archiveFingerprint());
+        return new LinkUndoAction(undo.token(), undo.atMillis(), available, available ? null : "UNDO_CONFLICT");
+    }
+    synchronized void undoServerLink(String token) throws IOException {
+        load();
+        LinkUndo undo = readLinkUndo();
+        if (undo == null || !undo.token().equals(token)) throw new CollectionOperationException("UNDO_EXPIRED");
+        if (!table.equals(undo.after()) || !linkFingerprint().equals(undo.archiveFingerprint()))
+            throw new CollectionOperationException("UNDO_CONFLICT");
+        publish(undo.before(), true);
+        try { Files.deleteIfExists(root.resolve(".server-link-undo.json")); }
+        catch (IOException cleanup) { SparkFixClient.LOGGER.warn("Server unlink committed; spent undo entry retained", cleanup); }
+    }
+
+    /** Called on a private staging tree before the incoming folders are copied into it. */
+    synchronized Map<String, Server> importPortable(Path source, String prefix,
+            List<CollectionArchiveTransfer.Conflict> conflicts) throws IOException {
+        load();
+        var incoming = new CollectedServerIndex(source);
+        incoming.load();
+        var entries = new ArrayList<>(table.servers());
+        var targets = new HashMap<String, Server>();
+        for (Binding imported : incoming.table.servers()) {
+            Binding owner = bindingFor(entries, imported.server().key());
+            if (owner == null) for (String alias : imported.aliases()) {
+                owner = bindingFor(entries, key(alias));
+                if (owner != null) break;
+            }
+            var importedFolders = new ArrayList<String>();
+            for (String folder : allFolders(imported)) {
+                Path absolute = source.toAbsolutePath().normalize().resolve(folder).normalize();
+                String relative = source.toAbsolutePath().normalize().relativize(absolute).toString().replace('\\', '/');
+                importedFolders.add(prefix + (relative.isEmpty() ? "" : "/" + relative));
+            }
+            var aliases = new LinkedHashSet<String>();
+            if (owner != null) aliases.addAll(owner.aliases());
+            Server identity = owner == null ? imported.server() : owner.server();
+            var addresses = new ArrayList<>(imported.aliases());
+            addresses.add(imported.server().address());
+            for (String address : addresses) {
+                if (key(address).equals(identity.key())) continue;
+                Binding occupied = bindingFor(entries, key(address));
+                if (occupied != null && occupied != owner) {
+                    conflicts.add(new CollectionArchiveTransfer.Conflict("SERVER_ALIAS", address, "KEEP_LOCAL_BINDING"));
+                } else aliases.add(address);
+            }
+            String primary = owner == null ? importedFolders.removeFirst() : owner.folder();
+            var folders = new LinkedHashSet<String>();
+            if (owner != null) folders.addAll(owner.archiveFolders());
+            folders.addAll(importedFolders);
+            folders.remove(primary);
+            Binding next = new Binding(identity, primary, List.copyOf(aliases), List.copyOf(folders));
+            if (owner == null) entries.add(next); else entries.set(entries.indexOf(owner), next);
+            targets.put(imported.server().key(), identity);
+            for (String alias : imported.aliases()) targets.put(key(alias), identity);
+            for (String folder : allFolders(imported))
+                targets.put(source.resolve(folder).toAbsolutePath().normalize().toString(), identity);
+        }
+        publish(new Table(1, table.lastServer() == null ? incoming.table.lastServer() : table.lastServer(),
+                List.copyOf(entries)), true);
+        return Map.copyOf(targets);
     }
 
     private void validate(Binding b) throws IOException {

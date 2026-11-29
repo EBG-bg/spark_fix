@@ -64,15 +64,15 @@ final class IntegrationSettingsState {
     }
 
     boolean adofaigoPendingRestart() {
-        return this.adofaigo != this.adofaigoAtStartup();
+        return isPendingRestart("adofaigo", this.adofaigo);
     }
 
     boolean reiRecipeBridgePendingRestart() {
-        return this.reiRecipeBridge != this.reiRecipeBridgeAtStartup();
+        return isPendingRestart("rei_recipe_bridge", this.reiRecipeBridge);
     }
 
     boolean litematicaPendingRestart() {
-        return this.litematica != SparkFixConfig.litematicaEnabledAtStartup();
+        return isPendingRestart("litematica", this.litematica);
     }
 
     boolean structureFinder() { return structureFinder; }
@@ -90,12 +90,26 @@ final class IntegrationSettingsState {
     boolean anyEnabled() { return adofaigo || reiRecipeBridge || litematica || structureFinder || collectPlayers; }
 
     boolean structureFinderPendingRestart() {
-        return structureFinder != SparkFixConfig.structureFinderEnabledAtStartup();
+        return isPendingRestart("structure_finder", this.structureFinder);
+    }
+
+    boolean collectPlayersPendingRestart() {
+        return isPendingRestart("collect_players", this.collectPlayers);
     }
 
     boolean pendingRestart() {
         return adofaigoPendingRestart() || reiRecipeBridgePendingRestart() || litematicaPendingRestart()
-                || structureFinderPendingRestart();
+                || structureFinderPendingRestart() || collectPlayersPendingRestart();
+    }
+
+    private static boolean isPendingRestart(String id, boolean draftValue) {
+        if (SettingsContract.application(id) != SettingsContract.Application.RESTART) return false;
+        for (SettingsContract.Module module : SettingsContract.modules()) {
+            if (module.id().equals(id)) {
+                return module.dependencyPresent() && draftValue != module.active();
+            }
+        }
+        return false;
     }
 
     boolean reiInstalled() {

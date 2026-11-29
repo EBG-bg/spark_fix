@@ -34,6 +34,7 @@ public final class SparkFixClient implements ClientModInitializer {
             }
         });
         SparkFixConfig.load();
+        ItemTextureDiagnostics.register();
         StructureFinderXaeroBridge.register();
         if (SparkFixConfig.adofaigoEnabledAtStartup()) AdofoigoLaunchHud.register();
         if (SparkFixConfig.structureFinderEnabledAtStartup()) StructureFinder.register();

@@ -1,0 +1,169 @@
+package dev.codex.spark_fix;
+
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.*;
+import java.util.concurrent.*;
+
+/** Persistent user decisions, independent of matcher versions and highlight expiry. */
+public final class StructureExploration {
+    public enum Status { UNEXPLORED, EXPLORED }
+    public record Entry(String id, String type, int x, int y, int z, long firstSeen, long updatedAt,
+                        Status status, boolean favorite, String note, boolean deleted, String mergedInto, List<String> pieces) {
+        public Entry {
+            Objects.requireNonNull(id); Objects.requireNonNull(type); Objects.requireNonNull(status);
+            Objects.requireNonNull(note); pieces = List.copyOf(pieces);
+            if (pieces.isEmpty() || pieces.size() > 4096 || note.length() > 320 || id.length() > 128)
+                throw new IllegalArgumentException("Invalid exploration record");
+        }
+    }
+    private static final ScheduledExecutorService IO = Executors.newSingleThreadScheduledExecutor(
+            Thread.ofPlatform().daemon().name("spark-fix-exploration").factory());
+    private final Path file;
+    private final CompletableFuture<Void> ready;
+    private final Map<String, String> byPiece = new HashMap<>();
+    private LinkedHashMap<String, Entry> entries = new LinkedHashMap<>();
+    private ScheduledFuture<?> pending;
+    private boolean dirty;
+    private volatile boolean closed;
+
+    StructureExploration(Path file) {
+        this.file = file;
+        long request = BackendOperations.begin("structure.exploration_load");
+        ready = CompletableFuture.runAsync(() -> {
+            try {
+                entries = CollectionSidecar.readFile(file, Entry.class);
+                for (var entry : entries.values()) if (entry.mergedInto() == null)
+                    for (String piece : entry.pieces()) byPiece.put(piece, entry.id());
+                BackendOperations.finish("structure.exploration_load", request, entries.isEmpty(), null);
+            } catch (IOException | RuntimeException failure) {
+                BackendOperations.finish("structure.exploration_load", request, false, failure);
+                SparkFixClient.LOGGER.warn("Could not read exploration checklist; preserving original file", failure);
+                throw new CompletionException(failure);
+            }
+        }, IO);
+    }
+
+    void observe(List<StructureFinder.Detection> pieces, long firstSeen) {
+        List<StructureFinder.Detection> captured = List.copyOf(pieces);
+        if (captured.isEmpty() || closed) return;
+        CompletableFuture.runAsync(() -> {
+            ready.join();
+            var keys = new LinkedHashSet<String>(); var related = new LinkedHashSet<String>();
+            for (var p : captured) {
+                String key = StructureFinderScanCache.detectionKey(p); keys.add(key);
+                if (byPiece.containsKey(key)) related.add(byPiece.get(key));
+            }
+            Entry old = related.stream().map(entries::get).min(Comparator.comparingLong(Entry::firstSeen)).orElse(null);
+            if (old != null && related.size() == 1 && old.pieces().containsAll(keys)) return;
+            var representative = captured.getFirst();
+            String id = old == null ? UUID.randomUUID().toString() : old.id();
+            Status status = old == null ? Status.UNEXPLORED : old.status();
+            boolean favorite = old != null && old.favorite(), deleted = old != null && old.deleted();
+            long at = Math.max(0, firstSeen);
+            String note = old == null ? "" : old.note();
+            for (String relatedId : related) {
+                Entry e = entries.get(relatedId); keys.addAll(e.pieces());
+                at = Math.min(at, e.firstSeen()); favorite |= e.favorite(); deleted |= e.deleted();
+                if (e.status() == Status.EXPLORED) status = Status.EXPLORED;
+            }
+            if (keys.size() > 4096 || entries.size() >= 50_000 && old == null) {
+                SparkFixClient.LOGGER.warn("Exploration checklist capacity reached; retaining saved decisions"); return;
+            }
+            for (String relatedId : related) {
+                Entry e = entries.get(relatedId);
+                if (!e.id().equals(id)) entries.put(e.id(), new Entry(e.id(), e.type(), e.x(), e.y(), e.z(), e.firstSeen(),
+                        e.updatedAt(), e.status(), e.favorite(), e.note(), true, id, e.pieces()));
+            }
+            Entry next = new Entry(id, representative.type(), old == null ? representative.pos().getX() : old.x(),
+                    old == null ? representative.pos().getY() : old.y(), old == null ? representative.pos().getZ() : old.z(),
+                    at, System.currentTimeMillis(), status, favorite, note, deleted, null, List.copyOf(keys));
+            entries.put(id, next); for (String key : keys) byPiece.put(key, id);
+            dirty = true;
+            if (pending == null && !closed && !IO.isShutdown()) pending = IO.schedule(this::saveObserved, 2, TimeUnit.SECONDS);
+        }, IO).whenComplete((unused, failure) -> {
+            if (failure != null && !ready.isCompletedExceptionally()) SparkFixClient.LOGGER.warn("Could not record discovered structure", failure);
+        });
+    }
+
+    public CompletableFuture<List<Entry>> entries(boolean includeDeleted) {
+        return CompletableFuture.supplyAsync(() -> {
+            ready.join();
+            if (closed) throw new CancellationException("Exploration context changed");
+            return entries.values().stream().filter(e -> includeDeleted || !e.deleted())
+                    .sorted(Comparator.comparingLong(Entry::firstSeen).reversed()).toList();
+        }, IO);
+    }
+
+    public CompletableFuture<Entry> update(String id, Status status, boolean favorite, String note) {
+        Objects.requireNonNull(status); Objects.requireNonNull(note);
+        if (note.length() > 320 || note.codePoints().anyMatch(Character::isISOControl))
+            return CompletableFuture.failedFuture(new IllegalArgumentException("Invalid exploration note"));
+        return edit(id, old -> new Entry(old.id(), old.type(), old.x(), old.y(), old.z(), old.firstSeen(),
+                System.currentTimeMillis(), status, favorite, note, old.deleted(), old.mergedInto(), old.pieces()));
+    }
+
+    /** Deletes one explored site; its tombstone prevents unchanged rescans from recreating it. */
+    public CompletableFuture<Entry> deleteExplored(String id) {
+        return edit(id, old -> {
+            if (old.status() != Status.EXPLORED) throw new CollectionOperationException("STRUCTURE_NOT_EXPLORED");
+            return deleted(old, true);
+        });
+    }
+    public CompletableFuture<Entry> restore(String id) { return edit(id, old -> deleted(old, false)); }
+    private static Entry deleted(Entry old, boolean deleted) {
+        return new Entry(old.id(), old.type(), old.x(), old.y(), old.z(), old.firstSeen(), System.currentTimeMillis(),
+                old.status(), old.favorite(), old.note(), deleted, old.mergedInto(), old.pieces());
+    }
+    @FunctionalInterface private interface Edit { Entry apply(Entry entry) throws IOException; }
+    private CompletableFuture<Entry> edit(String id, Edit edit) {
+        long request = BackendOperations.begin("structure.exploration_save");
+        var future = CompletableFuture.supplyAsync(() -> {
+            ready.join();
+            if (closed) throw new CancellationException("Exploration context changed");
+            Entry old = entries.get(id);
+            try {
+                if (old == null || old.mergedInto() != null) throw new CollectionOperationException("STRUCTURE_STALE");
+                Entry next = edit.apply(old);
+                var staged = new LinkedHashMap<>(entries); staged.put(id, next);
+                CollectionSidecar.write(file, staged);
+                entries = staged; dirty = false;
+                return next;
+            } catch (IOException failure) { throw new CompletionException(failure); }
+        }, IO);
+        future.whenComplete((value, failure) -> BackendOperations.finish("structure.exploration_save", request, false, failure));
+        return future.copy();
+    }
+    private void saveObserved() {
+        try { save(); }
+        catch (IOException | RuntimeException failure) { SparkFixClient.LOGGER.warn("Could not save exploration checklist", failure); }
+    }
+    private void save() throws IOException {
+        pending = null;
+        if (!dirty) return;
+        long request = BackendOperations.begin("structure.exploration_save");
+        try { CollectionSidecar.write(file, entries); dirty = false;
+            BackendOperations.finish("structure.exploration_save", request, entries.isEmpty(), null);
+        } catch (IOException | RuntimeException failure) {
+            BackendOperations.finish("structure.exploration_save", request, false, failure);
+            throw failure;
+        }
+    }
+    public CompletableFuture<Void> retrySave() { return CompletableFuture.runAsync(() -> {
+        ready.join();
+        if (closed) throw new CancellationException("Exploration context changed");
+        try { save(); } catch (IOException failure) { throw new CompletionException(failure); }
+    }, IO); }
+    void close() {
+        closed = true;
+        IO.execute(() -> {
+            if (pending != null) { pending.cancel(false); pending = null; }
+            if (!ready.isCompletedExceptionally()) saveObserved();
+        });
+    }
+    static void shutdown() {
+        IO.shutdown();
+        try { if (!IO.awaitTermination(5, TimeUnit.SECONDS)) SparkFixClient.LOGGER.warn("Exploration checklist still saving at shutdown"); }
+        catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+    }
+}

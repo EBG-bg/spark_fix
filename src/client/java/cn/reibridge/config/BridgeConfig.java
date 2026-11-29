@@ -58,6 +58,7 @@ public final class BridgeConfig {
 
     /** Returns false without replacing the original if encoding or writing fails. */
     public static synchronized boolean trySave() {
+        long request = dev.codex.spark_fix.BackendOperations.begin("settings.rei.save");
         Path temporary = null;
         try {
             if (loadFailed && !Files.notExists(PATH)) {
@@ -76,8 +77,10 @@ public final class BridgeConfig {
             loadFailed = false;
             saveFailed = false;
             lastError = null;
+            dev.codex.spark_fix.BackendOperations.finish("settings.rei.save", request, false, null);
             return true;
         } catch (IOException | RuntimeException exception) {
+            dev.codex.spark_fix.BackendOperations.finish("settings.rei.save", request, false, exception);
             saveFailed = true;
             lastError = describe(exception);
             LOGGER.warn("Could not save REI Recipe Bridge configuration; keeping the original file and current values", exception);

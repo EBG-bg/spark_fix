@@ -40,6 +40,10 @@ final class CollectedPlayerStore {
     private final CollectedServerIndex index;
     private final CollectedSkinHistory history = new CollectedSkinHistory();
     private final LinkedHashMap<String, Catalog> loaded = new LinkedHashMap<>(8, 0.75f, true);
+    private final Map<String, Map<Path, FileStamp>> catalogFiles = new HashMap<>();
+    private final ThreadLocal<CollectedFileIndex> fileIndex = new ThreadLocal<>();
+    private final LinkedHashMap<String, HistoryCache> histories = new LinkedHashMap<>(16, 0.75f, true);
+    private record HistoryCache(long expiresAt, List<CollectedSkinHistory.Entry> entries) { }
     private final Map<Path, BundleCheck> verifiedBundles = new java.util.concurrent.ConcurrentHashMap<>();
     private final java.util.Set<Path> migratedMetadataDirs = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
@@ -226,8 +230,9 @@ final class CollectedPlayerStore {
         String filename = player.key() + "." + kind.suffix + ".png";
         for (Path folder : archiveDirectories(server)) {
             Path candidate = folder.resolve(filename);
-            if (!Files.isRegularFile(candidate)) continue;
-            long candidateModified = Files.getLastModifiedTime(candidate).toMillis();
+            BasicFileAttributes attributes = imageAttributes(candidate);
+            if (attributes == null || !attributes.isRegularFile()) continue;
+            long candidateModified = attributes.lastModifiedTime().toMillis();
             if (candidateModified > modified) {
                 newest = candidate;
                 modified = candidateModified;
@@ -326,24 +331,30 @@ final class CollectedPlayerStore {
         for (Path folder : archiveDirectories(server)) {
             Path skin = folder.resolve(player.key() + "." + skinKind.suffix + ".png");
             Path head = folder.resolve(player.key() + "." + headKind.suffix + ".png");
-            if (!Files.isRegularFile(skin) || !Files.isRegularFile(head)) continue;
+            BasicFileAttributes rawAttributes = imageAttributes(skin), headAttributes = imageAttributes(head);
+            if (rawAttributes == null || !rawAttributes.isRegularFile() || headAttributes == null || !headAttributes.isRegularFile()) continue;
             if (!bundleMetadataMatches(folder, player.key() + markerName, skin, head)) continue;
-            long modified = Math.max(Files.getLastModifiedTime(skin).toMillis(), Files.getLastModifiedTime(head).toMillis());
+            long modified = Math.max(rawAttributes.lastModifiedTime().toMillis(), headAttributes.lastModifiedTime().toMillis());
             if (newest == null || modified > newest.modified()) newest = new ImageBundle(skin, head, modified);
         }
         return newest;
     }
     private boolean bundleMetadataMatches(Path folder, String filename, Path skin, Path head) throws IOException {
-        Path marker = existingMetaPath(folder, filename);
-        if (!Files.isRegularFile(marker) || bundleMarkerMatches(marker, skin, head)) return true;
+        Path nested = metaPath(folder, filename), legacy = folder.resolve(filename);
+        BasicFileAttributes nestedAttributes = imageAttributes(nested), legacyAttributes = imageAttributes(legacy);
+        Path marker = legacyAttributes != null && legacyAttributes.isRegularFile()
+                && (nestedAttributes == null || !nestedAttributes.isRegularFile()
+                || legacyAttributes.lastModifiedTime().compareTo(nestedAttributes.lastModifiedTime()) > 0) ? legacy : nested;
+        BasicFileAttributes attributes = imageAttributes(marker);
+        if (attributes == null || !attributes.isRegularFile() || bundleMarkerMatches(marker, skin, head)) return true;
         // A copied legacy archive can coexist with stale metadata in meta/. Validate both
         // against the actual PNGs instead of hiding a valid skin because one marker is old.
-        Path nested = metaPath(folder, filename);
         Path alternative = marker.equals(nested) ? folder.resolve(filename) : nested;
-        return Files.isRegularFile(alternative) && bundleMarkerMatches(alternative, skin, head);
+        BasicFileAttributes alternativeAttributes = imageAttributes(alternative);
+        return alternativeAttributes != null && alternativeAttributes.isRegularFile() && bundleMarkerMatches(alternative, skin, head);
     }
     private boolean bundleMarkerMatches(Path marker, Path skin, Path head) throws IOException {
-        FileStamp mark = FileStamp.of(marker), raw = FileStamp.of(skin), preview = FileStamp.of(head);
+        FileStamp mark = imageStamp(marker), raw = imageStamp(skin), preview = imageStamp(head);
         BundleCheck cached = verifiedBundles.get(marker);
         if (cached != null && cached.marker().equals(mark) && cached.skin().equals(raw) && cached.head().equals(preview))
             return cached.valid();
@@ -406,12 +417,16 @@ final class CollectedPlayerStore {
     boolean sameServer(Server a, Server b) { return index.sameServer(a, b); }
     Server preferredServer() throws IOException { index.load(); return index.preferred(); }
     void refreshArchive() throws IOException {
-        index.refresh();
+        CollectedSkinHistory.invalidateAll();
+        histories.clear();
         loaded.clear();
         verifiedBundles.clear();
         migratedMetadataDirs.clear();
+        index.refresh();
     }
     void selectServer(Server server) throws IOException {
+        CollectedSkinHistory.invalidateAll();
+        histories.clear();
         index.refresh();
         loaded.clear();
         verifiedBundles.clear();
@@ -419,10 +434,20 @@ final class CollectedPlayerStore {
         index.remember(server, true);
     }
     void linkServer(Server collection, Server alias) throws IOException {
+        histories.clear();
         index.link(collection, alias);
         loaded.clear();
         verifiedBundles.clear();
         migratedMetadataDirs.clear();
+    }
+    CollectedServerIndex.LinkUndoAction serverLinkUndo() throws IOException { return index.serverLinkUndo(); }
+    void undoServerLink(String token) throws IOException {
+        index.undoServerLink(token);
+        invalidateAfterImport();
+    }
+    void invalidateAfterImport() {
+        CollectedSkinHistory.invalidateAll();
+        histories.clear(); loaded.clear(); verifiedBundles.clear(); migratedMetadataDirs.clear(); index.invalidate();
     }
 
     Path path(Server server, Player player, ImageKind kind) {
@@ -468,7 +493,7 @@ final class CollectedPlayerStore {
             updated.put(key, player.withStamp(true, newStamp(entry, player, head, null)));
             changed = true;
         }
-        if (changed) saveCatalog(new Catalog(entry.server(), updated, entry.motd(), entry.deleted()));
+        if (changed) saveUndoable(entry, new Catalog(entry.server(), updated, entry.motd(), entry.deleted()), "CONTAINER_STAMPS");
     }
 
     /** Group only an unambiguous account name from TAB on this server. The two original records stay reversible. */
@@ -567,16 +592,94 @@ final class CollectedPlayerStore {
         Player player = requirePlayer(entry, observed);
         if (entry.isDeleted(player.key())) return;
         Player head = headLinks(entry).get(player.key());
-        boolean headOwns = head != null && history.ownsSkin(this, entry.server(), head, skinKey);
+        var members = CollectionSkinMerge.members(CollectionSkinMerge.links(this, server, player, head), skinKey);
         var updated = new LinkedHashMap<>(entry.players());
-        updated.put(player.key(), player.withSkinMark(skinKey, mark));
+        Player nextPlayer = player, nextHead = head;
         // Persist the same decision on the actual head owner so it survives unlinking.
         // Keep a decision on the account too: CLEARED must not mask a newly stamped head,
         // and cancelling must continue to mask marks imported from older linked archives.
-        if (head != null && (headOwns || (mark == null || mark == SkinMark.CLEARED) && head.skinMark(skinKey) != null)) {
-            updated.put(head.key(), head.withSkinMark(skinKey, mark));
+        for (String member : members) {
+            nextPlayer = nextPlayer.withSkinMark(member, mark);
+            boolean headOwns = head != null && history.ownsSkin(this, entry.server(), head, member);
+            if (head != null && (headOwns || (mark == null || mark == SkinMark.CLEARED) && head.skinMark(member) != null))
+                nextHead = nextHead.withSkinMark(member, mark);
         }
+        updated.put(player.key(), nextPlayer);
+        if (nextHead != null) updated.put(head.key(), nextHead);
         if (!updated.equals(entry.players())) saveCatalog(new Catalog(entry.server(), updated, entry.motd(), entry.deleted()));
+    }
+
+    /** Records physical ownership of this exact image only. Explicit cleared/ignored decisions survive rescans. */
+    void stampOwnedSkin(Server server, Player observed, String skinKey) throws IOException {
+        Catalog entry = catalog(server);
+        Player player = requirePlayer(entry, observed);
+        if (entry.isDeleted(player.key()) || player.ignored()) return;
+        Player account = player;
+        for (var link : headLinks(entry).entrySet()) if (link.getValue().key().equals(player.key())) {
+            account = entry.players().get(link.getKey()); break;
+        }
+        Player head = headLinks(entry).get(account.key());
+        if (account.ignored() || head != null && head.ignored()) return;
+        var links = CollectionSkinMerge.links(this, server, account, head);
+        for (String key : CollectionSkinMerge.members(links, skinKey)) {
+            if (skinDecisions(account).containsKey(key) || head != null && skinDecisions(head).containsKey(key)) return;
+        }
+        setSkinMark(server, account, skinKey, SkinMark.STAMPED);
+    }
+
+    void mergeSkins(Server server, Player observed, String keep, java.util.Collection<String> keys) throws IOException {
+        Catalog c = catalog(server);
+        Player p = requirePlayer(c, observed), head = headLinks(c).get(p.key());
+        if (c.isDeleted(p.key())) throw new CollectionOperationException("PLAYER_DELETED");
+        var raw = history.entries(this, server, p, head);
+        var available = raw.stream().map(CollectedSkinHistory.Entry::markKey).collect(java.util.stream.Collectors.toSet());
+        if (!available.contains(keep) || keys.isEmpty() || !available.containsAll(keys))
+            throw new CollectionOperationException("SKIN_MERGE_STALE");
+        mergeSkinKeys(c, p, head, keep, keys);
+        histories.clear();
+    }
+
+    List<CollectedSkinHistory.Entry> skinMergeMembers(Server server, Player observed, String key) throws IOException {
+        Catalog c = catalog(server); Player p = requirePlayer(c, observed), head = headLinks(c).get(p.key());
+        var members = CollectionSkinMerge.members(CollectionSkinMerge.links(this, server, p, head), key);
+        return history.entries(this, server, p, head).stream().filter(e -> members.contains(e.markKey())).toList();
+    }
+    void unmergeSkins(Server server, Player observed, String key) throws IOException {
+        Catalog c = catalog(server); Player p = requirePlayer(c, observed), head = headLinks(c).get(p.key());
+        if (c.isDeleted(p.key())) throw new CollectionOperationException("PLAYER_DELETED");
+        var links = CollectionSkinMerge.links(this, server, p, head);
+        for (String member : CollectionSkinMerge.members(links, key)) links.put(member, member);
+        CollectionSkinMerge.save(this, server, p, head, links); histories.clear();
+    }
+
+    private void mergeSkinKeys(Catalog c, Player p, Player head, String keep, java.util.Collection<String> keys) throws IOException {
+        var links = CollectionSkinMerge.links(this, c.server(), p, head);
+        var group = new java.util.LinkedHashSet<String>(CollectionSkinMerge.members(links, keep));
+        for (String key : keys) group.addAll(CollectionSkinMerge.members(links, key));
+        if (group.size() < 2) return;
+        boolean changed = group.stream().anyMatch(key -> !keep.equals(links.get(key)));
+        if (!changed) return;
+        Map<String, SkinMark> combined = mergeSkinMarks(p.skinMarks(), head == null ? null : head.skinMarks());
+        Map<String, SkinMark> marks = combined == null ? Map.of() : combined;
+        SkinMark decision = marks.get(keep);
+        if (decision == null) {
+            for (SkinMark candidate : List.of(SkinMark.STAMPED, SkinMark.IGNORED, SkinMark.CLEARED))
+                if (group.stream().anyMatch(key -> marks.get(key) == candidate)) { decision = candidate; break; }
+        }
+        // Save the decisions first. A failed alias write can only leave duplicate rows, never lose a mark.
+        if (decision != null) {
+            var updated = new LinkedHashMap<>(c.players());
+            Player next = p, nextHead = head;
+            for (String key : group) {
+                next = next.withSkinMark(key, decision);
+                if (nextHead != null) nextHead = nextHead.withSkinMark(key, decision);
+            }
+            updated.put(p.key(), next);
+            if (nextHead != null) updated.put(head.key(), nextHead);
+            saveCatalog(new Catalog(c.server(), updated, c.motd(), c.deleted()));
+        }
+        for (String key : group) links.put(key, keep);
+        CollectionSkinMerge.save(this, c.server(), p, head, links);
     }
 
     void setHeadLink(Server server, Player observed, String tabKey) throws IOException {
@@ -589,7 +692,134 @@ final class CollectedPlayerStore {
             if (target == null || !target.key().equals(tabKey) || entry.isDeleted(tabKey) || entry.isDeleted(head.key())
                     || (linkedHead(entry, tabKey) != null && !linkedHead(entry, tabKey).key().equals(head.key()))) throw new IOException("Player head link is no longer available");
         }
-        replacePlayer(entry, head.withHeadLink(tabKey));
+        var updated = new LinkedHashMap<>(entry.players());
+        updated.put(head.key(), head.withHeadLink(tabKey));
+        saveUndoable(entry, new Catalog(entry.server(), updated, entry.motd(), entry.deleted()), "HEAD_LINK");
+    }
+
+    record UndoAction(String token, String kind, long atMillis, int players, boolean available, String errorCode) { }
+    private record UndoRecord(String token, String kind, long atMillis, Map<String, Player> before,
+                              Map<String, Player> after, Map<String, Boolean> deleted) { }
+    private record UndoLog(List<UndoRecord> actions) { }
+
+    private List<UndoRecord> undoRecords(Server server) throws IOException {
+        Path file = directory(server).resolve("undo.json");
+        if (Files.notExists(file)) return new ArrayList<>();
+        if (Files.size(file) > CollectionFiles.MAX_FILE) throw new CollectionOperationException("UNDO_INVALID");
+        try (var input = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
+            UndoLog log = JSON.fromJson(input, UndoLog.class);
+            if (log == null || log.actions() == null || log.actions().size() > 20
+                    || log.actions().stream().anyMatch(action -> action == null || action.before() == null || action.after() == null
+                    || action.deleted() == null || action.token() == null || action.kind() == null
+                    || !action.before().keySet().equals(action.after().keySet())
+                    || action.before().values().stream().anyMatch(java.util.Objects::isNull)
+                    || action.after().values().stream().anyMatch(java.util.Objects::isNull)))
+                throw new CollectionOperationException("UNDO_INVALID");
+            return new ArrayList<>(log.actions());
+        } catch (JsonParseException invalid) { throw new CollectionOperationException("UNDO_INVALID"); }
+    }
+
+    private void writeUndo(Server server, List<UndoRecord> records) throws IOException {
+        write(directory(server).resolve("undo.json"), JSON.toJson(new UndoLog(records)).getBytes(StandardCharsets.UTF_8));
+    }
+
+    private void saveUndoable(Catalog before, Catalog after, String kind) throws IOException {
+        var oldPlayers = new LinkedHashMap<String, Player>();
+        var newPlayers = new LinkedHashMap<String, Player>();
+        var deleted = new LinkedHashMap<String, Boolean>();
+        for (var item : after.players().entrySet()) {
+            Player old = before.players().get(item.getKey());
+            if (old != null && !old.equals(item.getValue())) {
+                oldPlayers.put(item.getKey(), old); newPlayers.put(item.getKey(), item.getValue());
+                deleted.put(item.getKey(), before.isDeleted(item.getKey()));
+            }
+        }
+        if (oldPlayers.isEmpty()) return;
+        var records = undoRecords(before.server());
+        records.add(new UndoRecord(UUID.randomUUID().toString(), kind, System.currentTimeMillis(), oldPlayers, newPlayers, deleted));
+        while (records.size() > 20) records.removeFirst();
+        // Write the intent first. A failed/interrupted catalog commit never offers an applicable undo.
+        writeUndo(before.server(), records);
+        saveCatalog(after);
+    }
+
+    private static boolean sameDecisions(Player a, Player b) {
+        return a != null && b != null && a.stamped() == b.stamped() && a.ignored() == b.ignored()
+                && java.util.Objects.equals(a.stamp(), b.stamp()) && java.util.Objects.equals(a.headLink(), b.headLink())
+                && a.separate() == b.separate() && java.util.Objects.equals(a.skinMarks(), b.skinMarks());
+    }
+
+    private static boolean undoAvailable(Catalog current, UndoRecord action) {
+        for (var item : action.after().entrySet()) {
+            if (!sameDecisions(current.players().get(item.getKey()), item.getValue())
+                    || current.isDeleted(item.getKey()) != Boolean.TRUE.equals(action.deleted().get(item.getKey()))) return false;
+            Player previous = action.before().get(item.getKey());
+            if (previous == null || !item.getKey().equals(previous.key()) || !item.getKey().equals(item.getValue().key())) return false;
+            if (previous.headLink() != null) {
+                Player match = confirmedNamedPlayer(current.players(), previous.name());
+                Player linked = linkedHead(current, previous.headLink());
+                if (match == null || !match.key().equals(previous.headLink()) || current.isDeleted(match.key())
+                        || linked != null && !linked.key().equals(previous.key())) return false;
+            }
+        }
+        return true;
+    }
+
+    List<UndoAction> undoActions(Server server) throws IOException {
+        Catalog current = catalog(server);
+        var records = undoRecords(current.server());
+        var actions = new ArrayList<UndoAction>();
+        for (UndoRecord action : records.reversed()) {
+            boolean available = undoAvailable(current, action);
+            actions.add(new UndoAction(action.token(), action.kind(), action.atMillis(), action.after().size(),
+                    available, available ? null : "UNDO_CONFLICT"));
+        }
+        return List.copyOf(actions);
+    }
+
+    void undo(Server server, String token) throws IOException {
+        Catalog current = catalog(server);
+        var records = undoRecords(current.server());
+        UndoRecord action = records.stream().filter(record -> record.token().equals(token)).findFirst()
+                .orElseThrow(() -> new CollectionOperationException("UNDO_EXPIRED"));
+        if (!undoAvailable(current, action)) throw new CollectionOperationException("UNDO_CONFLICT");
+        var players = new LinkedHashMap<>(current.players());
+        for (var item : action.before().entrySet()) {
+            Player old = item.getValue(), latest = players.get(item.getKey());
+            Stamp stamp = old.stamp();
+            if (!old.stamped() && latest.stamped())
+                stamp = new Stamp(System.currentTimeMillis(), stamp == null ? null : stamp.note(), stamp == null ? null : stamp.photo(), false);
+            players.put(item.getKey(), new Player(latest.key(), latest.uuid(), latest.name(), latest.source(), latest.tabName(),
+                    old.stamped(), latest.tabStyle(), old.ignored(), stamp, old.headLink(), old.separate(),
+                    latest.containerFound(), old.skinMarks()));
+        }
+        saveCatalog(new Catalog(current.server(), players, current.motd(), current.deleted()));
+        records.remove(action);
+        try { writeUndo(current.server(), records); }
+        catch (IOException cleanup) { SparkFixClient.LOGGER.warn("Undo committed; spent undo entry retained as unavailable", cleanup); }
+    }
+
+    enum LinkReason { UUID_IDENTITY, UNIQUE_NAME, MANUAL, SEPARATED, AMBIGUOUS, OCCUPIED, NO_MATCH, NOT_A_HEAD, DELETED }
+    record LinkEvidence(LinkReason reason, String targetKey, String playerName, boolean linked, boolean needsReview, boolean canLink) { }
+    LinkEvidence linkEvidence(Server server, String playerKey) throws IOException {
+        Catalog current = catalog(server);
+        Player head = current.players().get(playerKey);
+        if (head == null) throw new CollectionOperationException("PLAYER_MISSING");
+        if (current.isDeleted(playerKey)) return new LinkEvidence(LinkReason.DELETED, null, head.name(), false, false, false);
+        if (head.uuid() != null)
+            return new LinkEvidence(LinkReason.UUID_IDENTITY, head.key(), head.name(), false, false, false);
+        if (head.source() != Source.HEAD) return new LinkEvidence(LinkReason.NOT_A_HEAD, null, head.name(), false, false, false);
+        long count = current.players().values().stream().filter(p -> p.uuid() != null && p.name().equalsIgnoreCase(head.name())).count();
+        Player match = head.headLink() == null ? confirmedNamedPlayer(current.players(), head.name()) : current.players().get(head.headLink());
+        if (head.headLink() == null && count > 1) return new LinkEvidence(head.separate() ? LinkReason.SEPARATED : LinkReason.AMBIGUOUS, null, head.name(), false, false, false);
+        if (match == null || current.isDeleted(match.key()))
+            return new LinkEvidence(head.separate() ? LinkReason.SEPARATED : LinkReason.NO_MATCH, null, head.name(), false, false, false);
+        Player linked = linkedHead(current, match.key());
+        boolean owns = linked != null && linked.key().equals(head.key());
+        boolean canLink = linked == null || owns;
+        LinkReason reason = head.separate() ? LinkReason.SEPARATED : !canLink ? LinkReason.OCCUPIED
+                : head.headLink() != null ? LinkReason.MANUAL : LinkReason.UNIQUE_NAME;
+        return new LinkEvidence(reason, match.key(), head.name(), owns, !head.separate() && head.headLink() == null && !owns && canLink, canLink);
     }
 
     private static Player requirePlayer(Catalog entry, Player observed) throws IOException {
@@ -619,6 +849,7 @@ final class CollectedPlayerStore {
 
     private void saveCatalog(Catalog next) throws IOException {
         write(directory(next.server()).resolve(CATALOG), JSON.toJson(next).getBytes(StandardCharsets.UTF_8));
+        histories.clear();
         cache(next);
     }
 
@@ -654,10 +885,43 @@ final class CollectedPlayerStore {
 
     Snapshot snapshot(Server server) throws IOException {
         Catalog entry = catalog(server);
-        return new Snapshot(serverView(entry), views(entry));
+        return withFileIndex(entry.server(), () -> new Snapshot(serverView(entry), views(entry)));
     }
 
-    List<View> views(Server server) throws IOException { return views(catalog(server)); }
+    List<View> views(Server server) throws IOException {
+        Catalog entry = catalog(server);
+        return withFileIndex(entry.server(), () -> views(entry));
+    }
+
+    @FunctionalInterface private interface ImageRead<T> { T get() throws IOException; }
+
+    private <T> T withFileIndex(Server server, ImageRead<T> read) throws IOException {
+        long started = System.nanoTime();
+        boolean failed = true;
+        CollectedFileIndex previous = fileIndex.get();
+        try {
+            fileIndex.set(new CollectedFileIndex(archiveDirectories(server)));
+            T result = read.get();
+            failed = false;
+            return result;
+        } finally {
+            CollectedFileIndex current = fileIndex.get();
+            if (current != null && current != previous) RuntimeMetrics.add("collection.image_file_reads", current.reads());
+            if (previous == null) fileIndex.remove(); else fileIndex.set(previous);
+            RuntimeMetrics.record("collection.image_snapshot", started, failed);
+        }
+    }
+
+    private BasicFileAttributes imageAttributes(Path path) throws IOException {
+        CollectedFileIndex current = fileIndex.get();
+        return current == null ? CollectedFileIndex.read(path) : current.attributes(path);
+    }
+
+    private FileStamp imageStamp(Path path) throws IOException {
+        BasicFileAttributes attributes = imageAttributes(path);
+        if (attributes == null) throw new java.nio.file.NoSuchFileException(path.toString());
+        return new FileStamp(attributes.size(), attributes.lastModifiedTime(), attributes.fileKey());
+    }
 
     private List<View> views(Catalog entry) throws IOException {
         Server server = entry.server();
@@ -725,11 +989,13 @@ final class CollectedPlayerStore {
 
     private ServerView serverView(Catalog entry) throws IOException {
         Path iconPath = directory(entry.server()).resolve(SERVER_ICON);
-        long newestIconTime = Files.isRegularFile(iconPath) ? Files.getLastModifiedTime(iconPath).toMillis() : Long.MIN_VALUE;
+        BasicFileAttributes currentIcon = imageAttributes(iconPath);
+        long newestIconTime = currentIcon != null && currentIcon.isRegularFile() ? currentIcon.lastModifiedTime().toMillis() : Long.MIN_VALUE;
         for (Path folder : archiveDirectories(entry.server())) {
             Path candidate = folder.resolve(SERVER_ICON);
-            if (!Files.isRegularFile(candidate)) continue;
-            long candidateTime = Files.getLastModifiedTime(candidate).toMillis();
+            BasicFileAttributes attributes = imageAttributes(candidate);
+            if (attributes == null || !attributes.isRegularFile()) continue;
+            long candidateTime = attributes.lastModifiedTime().toMillis();
             if (candidateTime > newestIconTime) {
                 iconPath = candidate;
                 newestIconTime = candidateTime;
@@ -814,6 +1080,7 @@ final class CollectedPlayerStore {
     }
 
     void saveSkin(Server server, Player player, byte[] skin, byte[] head, PlayerModelType model) throws IOException {
+        histories.clear();
         history.replace(this, server, player, ImageKind.SKIN, skin, head, model);
         Path folder = directory(server);
         writeIfChanged(path(server, player, ImageKind.SKIN), skin);
@@ -824,6 +1091,7 @@ final class CollectedPlayerStore {
     }
 
     void saveTab(Server server, Player player, byte[] face) throws IOException {
+        histories.clear();
         if (!hasSkin(server, player)) {
             history.replace(this, server, player, ImageKind.TAB, face, null, null);
             writeIfChanged(path(server, player, ImageKind.TAB), face);
@@ -841,6 +1109,7 @@ final class CollectedPlayerStore {
 
     void saveSkull(Server server, Player observed, byte[] skin, byte[] head, byte[] face,
                    PlayerModelType model) throws IOException {
+        histories.clear();
         Player player = skullOwner(server, observed);
         if (player == null) return;
         if (skin != null && head != null) {
@@ -867,20 +1136,163 @@ final class CollectedPlayerStore {
         if (imageBundle(server, player, ImageKind.SKULL_SKIN, ImageKind.SKULL_HEAD, ".skull.checksum") != null) {
             return SkullPreview.HEAD;
         }
-        return Files.isRegularFile(existingPath(server, player, ImageKind.SKULL_FACE)) ? SkullPreview.FACE : SkullPreview.NONE;
+        BasicFileAttributes attributes = imageAttributes(existingPath(server, player, ImageKind.SKULL_FACE));
+        return attributes != null && attributes.isRegularFile() ? SkullPreview.FACE : SkullPreview.NONE;
     }
 
     List<CollectedSkinHistory.Entry> history(Server server, Player observed) throws IOException {
         Catalog c = catalog(server);
         Player p = requirePlayer(c, observed);
-        return history.entries(this, server, p, headLinks(c).get(p.key()));
+        String key = c.server().key() + "/" + p.key();
+        HistoryCache cached = histories.get(key);
+        if (cached != null && cached.expiresAt() > System.nanoTime()) return cached.entries();
+        Player head = headLinks(c).get(p.key());
+        var entries = history.entries(this, server, p, head);
+        for (var group : CollectionSkinMerge.identical(entries).values()) {
+            c = catalog(server); p = requirePlayer(c, observed); head = headLinks(c).get(p.key());
+            var links = CollectionSkinMerge.links(this, server, p, head);
+            String keep = CollectionSkinMerge.resolve(links, group.getFirst());
+            mergeSkinKeys(c, p, head, keep, group);
+        }
+        entries = CollectionSkinMerge.collapse(entries, CollectionSkinMerge.links(this, server, p, head));
+        histories.put(key, new HistoryCache(System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5), entries));
+        while (histories.size() > 32) histories.pollFirstEntry();
+        return entries;
+    }
+
+    void invalidateHistory() { histories.clear(); CollectedSkinHistory.invalidateAll(); }
+
+    Path root() { return root; }
+    static Map<String, SkinMark> skinDecisions(Player player) { return player.skinMarks() == null ? Map.of() : player.skinMarks(); }
+    Map<String, Player> rawPlayers(Server server) throws IOException { return Map.copyOf(catalog(server).players()); }
+    Map<String, Player> linkedHeads(Server server) throws IOException { return Map.copyOf(headLinks(catalog(server))); }
+    boolean deleted(Server server, String key) throws IOException { return catalog(server).isDeleted(key); }
+
+    /** Validate and remap references while the imported catalog is still outside the live archive. */
+    void prepareImportedCatalog(Path file, Map<String, Server> targets, Map<String, String> photos,
+                                List<CollectionArchiveTransfer.Conflict> conflicts) throws IOException {
+        Catalog imported = read(file);
+        FileTime modified = Files.getLastModifiedTime(file);
+        Server target = targets.getOrDefault(file.getParent().toAbsolutePath().normalize().toString(),
+                targets.getOrDefault(imported.server().key(), imported.server()));
+        Catalog local = catalog(target);
+        var players = new LinkedHashMap<String, Player>();
+        var originals = new LinkedHashMap<String, Player>();
+        var deleted = new LinkedHashMap<String, Boolean>();
+        boolean decisionConflict = false;
+        for (Player original : imported.players().values()) {
+            Player player = original;
+            Stamp stamp = player.stamp();
+            if (stamp != null && stamp.photo() != null && photos.containsKey(stamp.photo()))
+                player = player.withStamp(player.stamped(), stamp.withDetails(stamp.note(), photos.get(stamp.photo())));
+            originals.put(player.key(), player);
+            Player kept = local.players().get(player.key());
+            if (kept != null) {
+                if (!kept.equals(player) || local.isDeleted(player.key()) != imported.isDeleted(player.key())) {
+                    conflicts.add(new CollectionArchiveTransfer.Conflict("PLAYER", target.key() + "/" + player.key(), "KEEP_LOCAL_DECISIONS"));
+                    decisionConflict = true;
+                }
+                // The untouched imported record is retained separately for recovery.
+                // Sanitise duplicates so timestamp-based archive merging cannot revive cancelled decisions.
+                player = kept;
+                Path portrait = file.getParent().resolve(player.key() + ".stamp.png");
+                if (Files.isRegularFile(portrait)) {
+                    Path retained = file.getParent().resolve("import-original-images")
+                            .resolve(player.key() + "-" + UUID.randomUUID() + ".stamp.png");
+                    Files.createDirectories(retained.getParent());
+                    Files.move(portrait, retained);
+                    conflicts.add(new CollectionArchiveTransfer.Conflict("STAMP_PORTRAIT", target.key() + "/" + player.key(), "KEEP_LOCAL_PORTRAIT"));
+                }
+            }
+            players.put(player.key(), player);
+            if (kept != null ? local.isDeleted(player.key()) : imported.isDeleted(player.key())) deleted.put(player.key(), true);
+        }
+        if (decisionConflict) {
+            Path retained = file.resolveSibling("import-original-" + UUID.randomUUID() + ".json");
+            write(retained, JSON.toJson(new Catalog(imported.server(), originals, imported.motd(), imported.deleted()))
+                    .getBytes(StandardCharsets.UTF_8));
+        }
+        write(file, JSON.toJson(new Catalog(target, players, imported.motd(), deleted.isEmpty() ? null : deleted))
+                .getBytes(StandardCharsets.UTF_8));
+        Files.setLastModifiedTime(file, modified);
+    }
+
+    static java.util.Set<String> referencedPhotos(Path root) throws IOException {
+        var photos = new java.util.TreeSet<String>();
+        for (Path file : CollectionFiles.files(root)) {
+            String name = file.getFileName().toString();
+            if (name.equals("undo.json")) {
+                try (var input = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
+                    UndoLog undo = JSON.fromJson(input, UndoLog.class);
+                    if (undo == null || undo.actions() == null) throw new CollectionOperationException("UNDO_INVALID");
+                    for (UndoRecord action : undo.actions()) {
+                        if (action == null || action.before() == null || action.after() == null) throw new CollectionOperationException("UNDO_INVALID");
+                        for (Player player : action.before().values()) addPhoto(photos, player);
+                        for (Player player : action.after().values()) addPhoto(photos, player);
+                    }
+                } catch (JsonParseException invalid) { throw new CollectionOperationException("UNDO_INVALID"); }
+                continue;
+            }
+            if (!name.equals(CATALOG) && !name.startsWith("import-original-")) continue;
+            Catalog catalog = read(file);
+            for (Player player : catalog.players().values()) addPhoto(photos, player);
+        }
+        return photos;
+    }
+
+    private static void addPhoto(java.util.Set<String> photos, Player player) throws IOException {
+        if (player == null) throw new CollectionOperationException("ARCHIVE_INVALID_PLAYER");
+        if (player.stamp() != null && player.stamp().photo() != null) photos.add(player.stamp().photo());
+    }
+
+    static void remapImportedPhotos(Path root, Map<String, String> photos) throws IOException {
+        if (photos.isEmpty()) return;
+        for (Path file : CollectionFiles.files(root)) {
+            String name = file.getFileName().toString();
+            FileTime modified = Files.getLastModifiedTime(file);
+            if (name.equals(CATALOG) || name.startsWith("import-original-")) {
+                Catalog catalog = read(file);
+                write(file, JSON.toJson(new Catalog(catalog.server(), remapPhotos(catalog.players(), photos),
+                        catalog.motd(), catalog.deleted())).getBytes(StandardCharsets.UTF_8));
+            } else if (name.equals("undo.json")) {
+                try (var input = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
+                    UndoLog log = JSON.fromJson(input, UndoLog.class);
+                    if (log == null || log.actions() == null) throw new CollectionOperationException("UNDO_INVALID");
+                    var actions = new ArrayList<UndoRecord>();
+                    for (UndoRecord action : log.actions()) {
+                        if (action == null || action.before() == null || action.after() == null) throw new CollectionOperationException("UNDO_INVALID");
+                        actions.add(new UndoRecord(action.token(), action.kind(), action.atMillis(),
+                                remapPhotos(action.before(), photos), remapPhotos(action.after(), photos), action.deleted()));
+                    }
+                    // Close the input before replacing its file (required on Windows).
+                    input.close();
+                    write(file, JSON.toJson(new UndoLog(actions)).getBytes(StandardCharsets.UTF_8));
+                } catch (JsonParseException invalid) { throw new CollectionOperationException("UNDO_INVALID"); }
+            } else continue;
+            Files.setLastModifiedTime(file, modified);
+        }
+    }
+
+    private static Map<String, Player> remapPhotos(Map<String, Player> players, Map<String, String> photos) {
+        var result = new LinkedHashMap<String, Player>();
+        players.forEach((key, player) -> {
+            Stamp stamp = player.stamp();
+            result.put(key, stamp == null || stamp.photo() == null || !photos.containsKey(stamp.photo()) ? player
+                    : player.withStamp(player.stamped(), stamp.withDetails(stamp.note(), photos.get(stamp.photo()))));
+        });
+        return result;
     }
 
     private Catalog catalog(Server server) throws IOException {
         index.load();
         server = index.identity(server);
         Catalog cached = loaded.get(server.key());
-        if (cached != null) return cached;
+        if (cached != null && currentCatalogFiles(server).equals(catalogFiles.get(server.key()))) return cached;
+        if (cached != null) {
+            loaded.remove(server.key());
+            histories.clear();
+            verifiedBundles.clear();
+        }
         var files = new ArrayList<CatalogFile>();
         for (Path folder : index.directories(server)) {
             migrateLegacyMetadata(folder);
@@ -948,9 +1360,25 @@ final class CollectedPlayerStore {
         return time > 0 ? time : player.stamped() ? 0 : -1;
     }
 
-    private void cache(Catalog catalog) {
+    private Map<Path, FileStamp> currentCatalogFiles(Server server) throws IOException {
+        Map<Path, FileStamp> stamps = new HashMap<>();
+        for (Path folder : index.directories(server)) {
+            Path file = folder.resolve(CATALOG);
+            BasicFileAttributes attributes = CollectedFileIndex.read(file);
+            if (attributes != null && attributes.isRegularFile())
+                stamps.put(file, new FileStamp(attributes.size(), attributes.lastModifiedTime(), attributes.fileKey()));
+        }
+        return Map.copyOf(stamps);
+    }
+
+    private void cache(Catalog catalog) throws IOException {
+        catalogFiles.put(catalog.server().key(), currentCatalogFiles(catalog.server()));
         loaded.put(catalog.server().key(), catalog);
-        if (loaded.size() > 4) loaded.pollFirstEntry();
+        if (loaded.size() > 4) {
+            var removed = loaded.pollFirstEntry();
+            catalogFiles.remove(removed.getKey());
+        }
+        catalogFiles.keySet().retainAll(loaded.keySet());
     }
 
     private static Catalog read(Path file) throws IOException {
@@ -967,8 +1395,9 @@ final class CollectedPlayerStore {
         }
     }
 
-    private static Preview preview(Path file) throws IOException {
-        return Files.isRegularFile(file) ? new Preview(file, Files.getLastModifiedTime(file).toMillis()) : null;
+    private Preview preview(Path file) throws IOException {
+        BasicFileAttributes attributes = imageAttributes(file);
+        return attributes != null && attributes.isRegularFile() ? new Preview(file, attributes.lastModifiedTime().toMillis()) : null;
     }
 
     static void writeIfChanged(Path file, byte[] bytes) throws IOException {
@@ -985,6 +1414,7 @@ final class CollectedPlayerStore {
             try { Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING); }
             catch (AtomicMoveNotSupportedException e) { Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING); }
         } finally {
+            CollectedSkinHistory.invalidate(file);
             Files.deleteIfExists(temp);
         }
     }

@@ -226,9 +226,14 @@ public final class SparkFixConfig {
     public static synchronized void save() { trySave(); }
 
     public static synchronized boolean trySave() {
+        long operation = BackendOperations.begin("settings.save");
         try {
-            return saveToDisk();
+            boolean saved = saveToDisk();
+            BackendOperations.finish("settings.save", operation, false,
+                    saved ? null : new IOException("Configuration write failed"));
+            return saved;
         } catch (RuntimeException exception) {
+            BackendOperations.finish("settings.save", operation, false, exception);
             LOGGER.warn("Could not encode spark_fix configuration.", exception);
             return false;
         }

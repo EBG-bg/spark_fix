@@ -178,42 +178,33 @@ final class CollectedPlayerModelPreview {
      */
     @SuppressWarnings("unchecked")
     private void bootstrapEtfTexture(byte[] normalizedPng) {
-        if (!FabricLoader.getInstance().isModLoaded("entity_texture_features")) return;
+        if (!EtfHandles.CAN_BOOTSTRAP) return;
         NativeImage etfCopy = null;
         try {
-            Class<?> managerType = Class.forName("traben.entity_texture_features.features.ETFManager");
-            Object manager = managerType.getMethod("getInstance").invoke(null);
-            Object rawPlayerMap = managerType.getField("PLAYER_TEXTURE_MAP").get(manager);
+            Object manager = EtfHandles.MANAGER_GET_INSTANCE.invoke(null);
+            Object rawPlayerMap = EtfHandles.PLAYER_TEXTURE_MAP.get(manager);
             if (!(rawPlayerMap instanceof Map<?, ?>)) return;
             Map<Object, Object> playerMap = (Map<Object, Object>) rawPlayerMap;
 
-            Class<?> textureType = Class.forName("traben.entity_texture_features.features.player.ETFPlayerTexture");
-            Constructor<?> ctor = textureType.getDeclaredConstructor(Identifier.class, boolean.class);
-            ctor.setAccessible(true);
-            Object etfTexture = ctor.newInstance(skinTexture, false);
-
+            Object etfTexture = EtfHandles.TEXTURE_CTOR.newInstance(skinTexture, false);
             etfCopy = NativeImage.read(normalizedPng);
-            Field playerField = textureType.getField("player");
-            playerField.set(etfTexture, entity);
-            Field originalSkinField = textureType.getDeclaredField("originalSkin");
-            originalSkinField.setAccessible(true);
-            originalSkinField.set(etfTexture, etfCopy);
+            EtfHandles.PLAYER_FIELD.set(etfTexture, entity);
+            EtfHandles.ORIGINAL_SKIN_FIELD.set(etfTexture, etfCopy);
             // Ownership of etfCopy is now held by ETFPlayerTexture.
             etfCopy = null;
 
             playerMap.put(previewUuid, etfTexture);
-            textureType.getMethod("checkTexture", boolean.class).invoke(etfTexture, true);
+            EtfHandles.CHECK_TEXTURE_METHOD.invoke(etfTexture, true);
             etfBootstrapped = true;
 
-            boolean hasFeatures = textureType.getField("hasFeatures").getBoolean(etfTexture);
-            if (hasFeatures) {
-                // Ensure the verified featured ETFPlayerTexture stays mapped for this preview entity,
-                // and enable GUI blinking so eyes animate smoothly inside the collection screen.
+            if (EtfHandles.HAS_FEATURES_FIELD != null && EtfHandles.HAS_FEATURES_FIELD.getBoolean(etfTexture)) {
                 playerMap.put(previewUuid, etfTexture);
-                Object baseSkin = textureType.getField("etfTextureOfFinalBaseSkin").get(etfTexture);
-                if (baseSkin != null) {
-                    try { baseSkin.getClass().getMethod("setGUIBlink").invoke(baseSkin); }
-                    catch (NoSuchMethodException ignored) { }
+                if (EtfHandles.BASE_SKIN_FIELD != null) {
+                    Object baseSkin = EtfHandles.BASE_SKIN_FIELD.get(etfTexture);
+                    if (baseSkin != null && EtfHandles.GUI_BLINK_METHOD != null) {
+                        try { EtfHandles.GUI_BLINK_METHOD.invoke(baseSkin); }
+                        catch (ReflectiveOperationException ignored) { }
+                    }
                 }
                 etfFeatureDetected = true;
             }
@@ -224,44 +215,46 @@ final class CollectedPlayerModelPreview {
     }
 
     private static void clearEtfPlayerTexture(Minecraft client, UUID uuid, Identifier skinId) {
-        if (!FabricLoader.getInstance().isModLoaded("entity_texture_features")) return;
+        if (!EtfHandles.LOADED || EtfHandles.MANAGER_GET_INSTANCE == null || EtfHandles.PLAYER_TEXTURE_MAP == null) return;
         try {
-            Class<?> managerType = Class.forName("traben.entity_texture_features.features.ETFManager");
-            Object manager = managerType.getMethod("getInstance").invoke(null);
-            Object textures = managerType.getField("PLAYER_TEXTURE_MAP").get(manager);
+            Object manager = EtfHandles.MANAGER_GET_INSTANCE.invoke(null);
+            Object textures = EtfHandles.PLAYER_TEXTURE_MAP.get(manager);
             Object removed = textures instanceof Map<?, ?> cache ? cache.remove(uuid) : null;
             if (removed != null) {
                 releaseEtfResources(client, removed, uuid);
             }
-            try {
-                Object etfCache = managerType.getField("ETF_TEXTURE_CACHE").get(manager);
+            if (EtfHandles.ETF_TEXTURE_CACHE != null) {
+                Object etfCache = EtfHandles.ETF_TEXTURE_CACHE.get(manager);
                 if (etfCache instanceof Map<?, ?> cache) cache.remove(skinId);
-            } catch (NoSuchFieldException ignored) { }
+            }
         } catch (ReflectiveOperationException | LinkageError | RuntimeException failure) {
             SparkFixClient.LOGGER.debug("Could not clear ETF player texture cache for preview", failure);
         }
     }
 
     private static void releaseEtfResources(Minecraft client, Object etfPlayerTexture, UUID uuid) {
-        try {
-            Field originalSkinField = etfPlayerTexture.getClass().getDeclaredField("originalSkin");
-            originalSkinField.setAccessible(true);
-            Object original = originalSkinField.get(etfPlayerTexture);
-            if (original instanceof NativeImage image) {
-                originalSkinField.set(etfPlayerTexture, null);
-                image.close();
+        if (EtfHandles.ORIGINAL_SKIN_FIELD != null) {
+            try {
+                Object original = EtfHandles.ORIGINAL_SKIN_FIELD.get(etfPlayerTexture);
+                if (original instanceof NativeImage image) {
+                    EtfHandles.ORIGINAL_SKIN_FIELD.set(etfPlayerTexture, null);
+                    image.close();
+                }
+            } catch (ReflectiveOperationException | RuntimeException failure) {
+                SparkFixClient.LOGGER.debug("Could not release the ETF preview skin image", failure);
             }
-        } catch (ReflectiveOperationException | RuntimeException failure) {
-            SparkFixClient.LOGGER.debug("Could not release the ETF preview skin image", failure);
         }
+        String namespace = EtfHandles.SKIN_NAMESPACE;
+        if (namespace == null) return;
         try {
             // ETF 7.2.7 generates skins under etf_skin, including blink/emissive
             // identifiers stored on the final base texture rather than the player object.
-            String namespace = (String) etfPlayerTexture.getClass().getField("SKIN_NAMESPACE").get(null);
             Set<Identifier> textures = new HashSet<>();
             collectEtfIdentifiers(etfPlayerTexture, namespace, uuid.toString(), textures);
-            Object base = etfPlayerTexture.getClass().getField("etfTextureOfFinalBaseSkin").get(etfPlayerTexture);
-            if (base != null) collectEtfIdentifiers(base, namespace, uuid.toString(), textures);
+            if (EtfHandles.BASE_SKIN_FIELD != null) {
+                Object base = EtfHandles.BASE_SKIN_FIELD.get(etfPlayerTexture);
+                if (base != null) collectEtfIdentifiers(base, namespace, uuid.toString(), textures);
+            }
             for (Identifier id : textures) {
                 client.getTextureManager().release(id);
             }
@@ -272,9 +265,7 @@ final class CollectedPlayerModelPreview {
 
     private static void collectEtfIdentifiers(Object source, String namespace, String owner, Set<Identifier> textures)
             throws ReflectiveOperationException {
-        for (Field field : source.getClass().getDeclaredFields()) {
-            if (field.getType() != Identifier.class || Modifier.isStatic(field.getModifiers())) continue;
-            field.setAccessible(true);
+        for (Field field : EtfHandles.IDENTIFIER_FIELDS.get(source.getClass())) {
             if (field.get(source) instanceof Identifier id
                     && (namespace.equals(id.getNamespace()) || ("etf_patched_" + namespace).equals(id.getNamespace()))
                     && (id.getPath().equals(owner + ".png") || id.getPath().startsWith(owner + "_"))) {
@@ -337,26 +328,128 @@ final class CollectedPlayerModelPreview {
     }
 
     private boolean etfFeaturesReady() {
-        if (!FabricLoader.getInstance().isModLoaded("entity_texture_features")) return false;
+        if (!EtfHandles.LOADED || EtfHandles.MANAGER_GET_INSTANCE == null
+                || EtfHandles.GET_PLAYER_TEXTURE_METHOD == null) return false;
         try {
-            Class<?> managerType = Class.forName("traben.entity_texture_features.features.ETFManager");
-            Object manager = managerType.getMethod("getInstance").invoke(null);
-            Method getPlayerTexture = managerType.getMethod("getPlayerTexture",
-                    Class.forName("traben.entity_texture_features.features.player.ETFPlayerEntity"), Identifier.class);
-            Object playerTexture = getPlayerTexture.invoke(manager, entity, entity.getSkin().body().texturePath());
+            Object manager = EtfHandles.MANAGER_GET_INSTANCE.invoke(null);
+            Object playerTexture = EtfHandles.GET_PLAYER_TEXTURE_METHOD.invoke(
+                    manager, entity, entity.getSkin().body().texturePath());
             if (playerTexture == null) return false;
-            Field hasFeatures = playerTexture.getClass().getField("hasFeatures");
-            if (hasFeatures.getBoolean(playerTexture)) return true;
-            try {
-                Object baseHead = playerTexture.getClass()
-                        .getMethod("getBaseHeadTextureIdentifierOrNullForVanilla").invoke(playerTexture);
-                return baseHead != null;
-            } catch (NoSuchMethodException ignored) {
-                return false;
+            if (EtfHandles.HAS_FEATURES_FIELD != null && EtfHandles.HAS_FEATURES_FIELD.getBoolean(playerTexture)) {
+                return true;
             }
+            if (EtfHandles.BASE_HEAD_METHOD != null) {
+                return EtfHandles.BASE_HEAD_METHOD.invoke(playerTexture) != null;
+            }
+            return false;
         } catch (ReflectiveOperationException | LinkageError | RuntimeException failure) {
             SparkFixClient.LOGGER.debug("Could not inspect ETF player skin features for preview", failure);
             return false;
+        }
+    }
+
+    /** Resolves ETF reflection handles once with per-member fallback so minor version changes fail safely. */
+    private static final class EtfHandles {
+        static final boolean LOADED = FabricLoader.getInstance().isModLoaded("entity_texture_features");
+        static final Method MANAGER_GET_INSTANCE;
+        static final Field PLAYER_TEXTURE_MAP;
+        static final Field ETF_TEXTURE_CACHE;
+        static final Method GET_PLAYER_TEXTURE_METHOD;
+        static final Constructor<?> TEXTURE_CTOR;
+        static final Field PLAYER_FIELD;
+        static final Field ORIGINAL_SKIN_FIELD;
+        static final Method CHECK_TEXTURE_METHOD;
+        static final Field HAS_FEATURES_FIELD;
+        static final Field BASE_SKIN_FIELD;
+        static final Method GUI_BLINK_METHOD;
+        static final Method BASE_HEAD_METHOD;
+        static final String SKIN_NAMESPACE;
+        static final boolean CAN_BOOTSTRAP;
+        static final ClassValue<Field[]> IDENTIFIER_FIELDS = new ClassValue<>() {
+            @Override
+            protected Field[] computeValue(Class<?> type) {
+                java.util.List<Field> found = new java.util.ArrayList<>();
+                for (Field field : type.getDeclaredFields()) {
+                    if (field.getType() == Identifier.class && !Modifier.isStatic(field.getModifiers())) {
+                        field.setAccessible(true);
+                        found.add(field);
+                    }
+                }
+                return found.toArray(Field[]::new);
+            }
+        };
+
+        static {
+            Method getInstance = null, getPlayerTexture = null, checkTexture = null, guiBlink = null, baseHead = null;
+            Field playerMap = null, etfCache = null, player = null, originalSkin = null, hasFeatures = null, baseSkin = null;
+            Constructor<?> ctor = null;
+            String namespace = null;
+            if (LOADED) {
+                try {
+                    Class<?> managerType = Class.forName("traben.entity_texture_features.features.ETFManager");
+                    getInstance = optionalMethod(managerType, "getInstance");
+                    playerMap = optionalField(managerType, "PLAYER_TEXTURE_MAP", false);
+                    etfCache = optionalField(managerType, "ETF_TEXTURE_CACHE", false);
+                    try {
+                        Class<?> etfPlayerType = Class.forName("traben.entity_texture_features.features.player.ETFPlayerEntity");
+                        getPlayerTexture = optionalMethod(managerType, "getPlayerTexture", etfPlayerType, Identifier.class);
+                    } catch (ReflectiveOperationException | LinkageError ignored) { }
+
+                    Class<?> textureType = Class.forName("traben.entity_texture_features.features.player.ETFPlayerTexture");
+                    try {
+                        ctor = textureType.getDeclaredConstructor(Identifier.class, boolean.class);
+                        ctor.setAccessible(true);
+                    } catch (ReflectiveOperationException | LinkageError ignored) { }
+                    player = optionalField(textureType, "player", false);
+                    originalSkin = optionalField(textureType, "originalSkin", true);
+                    checkTexture = optionalMethod(textureType, "checkTexture", boolean.class);
+                    hasFeatures = optionalField(textureType, "hasFeatures", false);
+                    baseSkin = optionalField(textureType, "etfTextureOfFinalBaseSkin", false);
+                    baseHead = optionalMethod(textureType, "getBaseHeadTextureIdentifierOrNullForVanilla");
+                    Field nsField = optionalField(textureType, "SKIN_NAMESPACE", false);
+                    if (nsField != null) {
+                        try { namespace = (String) nsField.get(null); }
+                        catch (ReflectiveOperationException | RuntimeException ignored) { }
+                    }
+                    try {
+                        Class<?> baseTexType = Class.forName("traben.entity_texture_features.features.texture_handlers.ETFTexture");
+                        guiBlink = optionalMethod(baseTexType, "setGUIBlink");
+                    } catch (ReflectiveOperationException | LinkageError ignored) { }
+                } catch (ReflectiveOperationException | LinkageError failure) {
+                    SparkFixClient.LOGGER.debug("ETF reflection handle resolution fell back", failure);
+                }
+            }
+            MANAGER_GET_INSTANCE = getInstance;
+            PLAYER_TEXTURE_MAP = playerMap;
+            ETF_TEXTURE_CACHE = etfCache;
+            GET_PLAYER_TEXTURE_METHOD = getPlayerTexture;
+            TEXTURE_CTOR = ctor;
+            PLAYER_FIELD = player;
+            ORIGINAL_SKIN_FIELD = originalSkin;
+            CHECK_TEXTURE_METHOD = checkTexture;
+            HAS_FEATURES_FIELD = hasFeatures;
+            BASE_SKIN_FIELD = baseSkin;
+            GUI_BLINK_METHOD = guiBlink;
+            BASE_HEAD_METHOD = baseHead;
+            SKIN_NAMESPACE = namespace;
+            CAN_BOOTSTRAP = LOADED && MANAGER_GET_INSTANCE != null && PLAYER_TEXTURE_MAP != null
+                    && TEXTURE_CTOR != null && PLAYER_FIELD != null && ORIGINAL_SKIN_FIELD != null
+                    && CHECK_TEXTURE_METHOD != null;
+        }
+
+        private static Method optionalMethod(Class<?> owner, String name, Class<?>... params) {
+            try { return owner.getMethod(name, params); }
+            catch (ReflectiveOperationException | LinkageError ignored) { return null; }
+        }
+
+        private static Field optionalField(Class<?> owner, String name, boolean declared) {
+            try {
+                Field f = declared ? owner.getDeclaredField(name) : owner.getField(name);
+                if (declared) f.setAccessible(true);
+                return f;
+            } catch (ReflectiveOperationException | LinkageError ignored) {
+                return null;
+            }
         }
     }
 }

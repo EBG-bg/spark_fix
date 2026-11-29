@@ -80,11 +80,14 @@ final class PatchMonitorScreen extends Screen {
         viewportTop = searchY + 28 + font.lineHeight + 5;
         viewportBottom = Math.max(viewportTop + 1, height - 44);
         int footerY = height - 32;
-        int footerWidth = Math.max(1, Math.min(120, (contentWidth - 12) / 3));
+        int footerWidth = Math.max(1, Math.min(120, (contentWidth - 18) / 4));
         addRenderableWidget(new SettingsButton(left, footerY, footerWidth, 20, text("refresh"), this::refresh));
         copy = addRenderableWidget(new SettingsButton(left + footerWidth + 6, footerY, footerWidth, 20,
                 text(copiedTicks > 0 ? "copied" : "copy"), this::copyDiagnostic));
         copy.setTooltip(Tooltip.create(text("copy_help")));
+        addRenderableWidget(new SettingsButton(left + (footerWidth + 6) * 2, footerY, footerWidth, 20,
+                Component.translatable("config.spark_fix.diagnostics.open"),
+                () -> minecraft.setScreenAndShow(new DiagnosticsScreen(this))));
         addRenderableWidget(new SettingsButton(right - footerWidth, footerY, footerWidth, 20,
                 Component.translatable("config.spark_fix.done"), this::onClose));
         refresh();

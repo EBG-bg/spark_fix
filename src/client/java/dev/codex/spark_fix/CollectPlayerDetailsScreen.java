@@ -12,6 +12,7 @@ import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
+import net.minecraft.util.FormattedCharSequence;
 import net.minecraft.util.Util;
 import org.lwjgl.glfw.GLFW;
 
@@ -58,15 +59,28 @@ final class CollectPlayerDetailsScreen extends Screen {
     private CollectedPlayerStore.View skinView;
     private CollectedPlayerStore.Player linkRecord;
     private CollectedPlayerStore.Player linkTarget;
+    private CollectedPlayerStore.LinkEvidence linkEvidence;
+    private String linkEvidenceKey;
+    private int linkEvidenceRequest;
     private boolean present;
     private int left, panelWidth, footer, portraitColumn, portraitSize;
     private Button portraitButton, copyUuidButton, linkButton, skinStampButton, skinIgnoreButton, historyButton;
+    private Button retryHistoryButton, retrySkinButton;
     private Button photosButton, openPhotoButton, removePhotoButton, saveButton;
     private EditBox noteField;
     private String note;
     private String photo;
     private List<CollectedSkinHistory.Entry> skinEntries = List.of();
+    private List<CollectPlayers.ModulePortrait> skinGalleryPortraits = List.of();
+    private Component cachedSkinHeader = Component.empty();
+    private long cachedSkinHeaderRevision = Long.MIN_VALUE;
+    private int cachedHoverSkinIndex = -1;
+    private CollectedPlayerStore.SkinMark cachedHoverSkinMark;
+    private int cachedHoverSkinWidth = -1;
+    private List<FormattedCharSequence> cachedHoverSkinLines = List.of();
     private boolean skinsLoading;
+    private boolean skinsFailed;
+    private String skinsErrorCode;
     private int skinsRequest;
     private String skinsLoadKey;
     private String selectedSkinKey;
@@ -82,6 +96,10 @@ final class CollectPlayerDetailsScreen extends Screen {
     private boolean photoImporting;
     private Component dropStatus;
     private boolean dropStatusError;
+    private Component cachedSkinDetailLine;
+    private int cachedSkinDetailColor = IntegrationSettingsStyle.SECONDARY;
+    private Component cachedLinkEvidenceLine;
+    private int statusRefreshTicks;
     private int photoDropRequest;
     private boolean rotatingPortrait;
 
@@ -127,6 +145,12 @@ final class CollectPlayerDetailsScreen extends Screen {
         historyButton = addRenderableWidget(new SettingsButton(identityX, 98, identityWidth, 18,
                 text("history_open"), this::openSkinHistory));
         historyButton.setTooltip(Tooltip.create(text("history_open")));
+        retryHistoryButton = addRenderableWidget(new SettingsButton(identityX, skinStripY(),
+                Math.min(110, identityWidth), 18,
+                Component.translatable("config.spark_fix.operation.retry"), this::retrySkinHistory));
+        retrySkinButton = addRenderableWidget(new SettingsButton(left, 53 + portraitSize + 4,
+                Math.min(portraitColumn, 118), 16,
+                Component.translatable("config.spark_fix.collect.skin_status.retry"), this::retrySkinDownload));
 
         noteField = addRenderableWidget(new SettingsSearchBox(font, left, footer - 60, panelWidth, 20,
                 text("detail_note"), text("detail_note_hint")));
@@ -155,6 +179,10 @@ final class CollectPlayerDetailsScreen extends Screen {
     @Override public void tick() {
         collector.refreshViews(minecraft);
         if (lastRevision != collector.revision()) reload();
+        else if (++statusRefreshTicks >= 10) {
+            statusRefreshTicks = 0;
+            refreshSkinStatusCache();
+        }
         if (modelPreview != null) modelPreview.tick();
     }
 
@@ -190,11 +218,33 @@ final class CollectPlayerDetailsScreen extends Screen {
         if (!showOriginalSkin) historyRawView = false;
         requestSkinHistory();
         requestModelPreview();
+        requestLinkEvidence();
         linkRecord = view.player().uuid() == null && view.player().source() == CollectedPlayerStore.Source.HEAD
                 ? view.player() : view.headOwner();
         linkTarget = present && linkRecord != null && linkRecord.headLink() == null && !view.deleted()
                 ? collector.headLinkTarget(linkRecord) : null;
         updateControls();
+    }
+
+    private void requestLinkEvidence() {
+        if (!present) return;
+        String key = serverKey + ":" + view.player().key() + ":" + collector.archiveRevision();
+        if (key.equals(linkEvidenceKey)) return;
+        linkEvidenceKey = key;
+        int request = ++linkEvidenceRequest;
+        collector.linkEvidence(serverKey, view.player().key()).whenComplete((evidence, error) -> minecraft.execute(() -> {
+            if (request != linkEvidenceRequest || minecraft.gui.screen() != this) return;
+            if (error == null) {
+                linkEvidence = evidence;
+                cachedLinkEvidenceLine = evidence != null
+                        && evidence.reason() != CollectedPlayerStore.LinkReason.NOT_A_HEAD
+                        && evidence.reason() != CollectedPlayerStore.LinkReason.UUID_IDENTITY
+                        ? Component.translatable("config.spark_fix.collect.link_reason.label",
+                                BackendOperationText.linkReasonText(evidence.reason()))
+                        : null;
+                updateControls();
+            }
+        }));
     }
 
     private void requestSkinHistory() {
@@ -204,18 +254,42 @@ final class CollectPlayerDetailsScreen extends Screen {
                 + ":" + (view.skullSkin() == null ? 0 : view.skullSkin().modifiedMillis());
         if (loadKey.equals(skinsLoadKey)) return;
         skinsLoadKey = loadKey;
+        loadSkinHistory(false);
+    }
+
+    private void retrySkinHistory() {
+        if (!present || skinsLoading) return;
+        loadSkinHistory(true);
+    }
+
+    private void loadSkinHistory(boolean retry) {
         int generation = ++skinsRequest;
         skinsLoading = true;
+        skinsFailed = false;
+        skinsErrorCode = null;
         var targetPlayer = view.player();
-        collector.history(serverKey, targetPlayer).whenComplete((list, error) -> minecraft.execute(() -> {
+        var future = retry ? collector.retryHistory(serverKey, targetPlayer) : collector.history(serverKey, targetPlayer);
+        future.whenComplete((list, error) -> minecraft.execute(() -> {
             if (generation != skinsRequest || minecraft.gui.screen() != this) return;
             skinsLoading = false;
             if (error != null) {
                 SparkFixClient.LOGGER.debug("Could not read individual skin history for {}", targetPlayer.key(), error);
+                skinsFailed = true;
+                skinsErrorCode = BackendOperations.errorCode(error);
                 skinEntries = List.of();
+                skinGalleryPortraits = List.of();
             } else {
+                skinsFailed = false;
+                skinsErrorCode = null;
                 skinEntries = list == null ? List.of() : list;
+                skinGalleryPortraits = skinEntries.stream()
+                        .map(entry -> new CollectPlayers.ModulePortrait(
+                                entry.skin() == null ? null : new CollectedPlayerStore.Preview(entry.skin(), entry.firstSeen()),
+                                entry.preview()))
+                        .toList();
             }
+            cachedSkinHeaderRevision = Long.MIN_VALUE;
+            cachedHoverSkinIndex = -1;
             if (selectedSkinKey == null || skinEntries.stream().noneMatch(e -> e.markKey().equals(selectedSkinKey))) {
                 selectedSkinKey = skinEntries.isEmpty() ? null : skinEntries.getFirst().markKey();
                 if (viewingHistorySkin) {
@@ -227,6 +301,13 @@ final class CollectPlayerDetailsScreen extends Screen {
             updateControls();
             if (viewingHistorySkin) requestModelPreview();
         }));
+    }
+
+    private void retrySkinDownload() {
+        if (!present) return;
+        if (collector.retrySkin(minecraft, serverKey, view.player().key())) {
+            updateControls();
+        }
     }
 
     private CollectedSkinHistory.Entry selectedSkinEntry() {
@@ -255,8 +336,14 @@ final class CollectPlayerDetailsScreen extends Screen {
         copyUuidButton.visible = view.player().uuid() != null;
         linkButton.visible = canUnlink || linkTarget != null;
         linkButton.setMessage(fitButton(linkButton, text(canUnlink ? "detail_unlink" : "detail_link")));
-        linkButton.setTooltip(canUnlink ? Tooltip.create(text("detail_unlink_hint")) : linkTarget == null ? null
-                : Tooltip.create(text("detail_link_hint", linkTarget.name(), linkTarget.uuid().toString())));
+        Component linkHint = canUnlink ? text("detail_unlink_hint") : linkTarget == null ? null
+                : text("detail_link_hint", linkTarget.name(), linkTarget.uuid().toString());
+        if (linkEvidence != null) {
+            Component evidenceLine = Component.translatable("config.spark_fix.collect.link_reason.label",
+                    BackendOperationText.linkReasonText(linkEvidence.reason()));
+            linkHint = linkHint == null ? evidenceLine : linkHint.copy().append("\n").append(evidenceLine);
+        }
+        linkButton.setTooltip(linkHint == null ? null : Tooltip.create(linkHint));
         linkButton.active = present && !pending && (canUnlink || linkTarget != null);
 
         boolean showSkinPanel = hasSkinPanel();
@@ -270,6 +357,9 @@ final class CollectPlayerDetailsScreen extends Screen {
                 text(skinMark == CollectedPlayerStore.SkinMark.STAMPED ? "skin_mark_stamped_btn" : "skin_mark_stamp_btn")));
         skinIgnoreButton.setMessage(fitButton(skinIgnoreButton,
                 text(skinMark == CollectedPlayerStore.SkinMark.IGNORED ? "skin_mark_ignored_btn" : "skin_mark_ignore_btn")));
+        retryHistoryButton.visible = showSkinPanel && skinsFailed && !skinsLoading && skinEntries.isEmpty();
+        retryHistoryButton.active = present && retryHistoryButton.visible;
+        refreshSkinStatusCache();
         int historyBottomLimit = hasDetails ? footer - 64 : footer - 18;
         int identityWidth = Math.max(1, panelWidth - portraitColumn - 10);
         boolean showHistoryFallback = !showSkinPanel && identityWidth >= 48 && 98 + 18 <= historyBottomLimit;
@@ -289,6 +379,45 @@ final class CollectPlayerDetailsScreen extends Screen {
                 : Tooltip.create(Component.literal(photo)));
         removePhotoButton.active = editable && !pending && !photo.isEmpty();
         saveButton.active = editable && !pending && dirty();
+    }
+
+    private void refreshSkinStatusCache() {
+        var skinStatus = collector.skinStatus(view.player().key());
+        if (skinStatus.phase() == CollectPlayers.SkinPhase.FAILED) {
+            cachedSkinDetailLine = Component.translatable("config.spark_fix.collect.skin_status.failed",
+                    BackendOperationText.errorText(skinStatus.errorCode()));
+            cachedSkinDetailColor = IntegrationSettingsStyle.WARNING;
+        } else if (skinStatus.phase() == CollectPlayers.SkinPhase.QUEUED
+                || skinStatus.phase() == CollectPlayers.SkinPhase.DOWNLOADING) {
+            cachedSkinDetailLine = BackendOperationText.skinPhaseText(skinStatus.phase());
+            cachedSkinDetailColor = IntegrationSettingsStyle.ACCENT;
+        } else {
+            cachedSkinDetailLine = null;
+            cachedSkinDetailColor = IntegrationSettingsStyle.SECONDARY;
+        }
+        if (retrySkinButton == null) return;
+        boolean canShowSkinRetry = present && !view.deleted()
+                && (skinStatus.phase() == CollectPlayers.SkinPhase.FAILED
+                || skinStatus.phase() == CollectPlayers.SkinPhase.NAME_ONLY
+                || skinStatus.phase() == CollectPlayers.SkinPhase.AVATAR_ONLY);
+        long now = System.currentTimeMillis();
+        boolean rateLimited = skinStatus.retryAtMillis() > now;
+        retrySkinButton.visible = canShowSkinRetry && skinStatus.phase() == CollectPlayers.SkinPhase.FAILED;
+        retrySkinButton.active = retrySkinButton.visible && !rateLimited;
+        if (retrySkinButton.visible) {
+            Component skinTip = BackendOperationText.skinPhaseText(skinStatus.phase());
+            if (skinStatus.errorCode() != null) {
+                skinTip = skinTip.copy().append(" · ").append(BackendOperationText.errorText(skinStatus.errorCode()));
+            }
+            if (rateLimited) {
+                long sec = Math.max(1L, (skinStatus.retryAtMillis() - now + 999L) / 1000L);
+                skinTip = skinTip.copy().append("\n")
+                        .append(Component.translatable("config.spark_fix.collect.skin_status.cooldown", sec));
+            }
+            retrySkinButton.setTooltip(Tooltip.create(skinTip));
+        } else {
+            retrySkinButton.setTooltip(null);
+        }
     }
 
     private Component fitButton(Button button, Component label) {
@@ -641,7 +770,14 @@ final class CollectPlayerDetailsScreen extends Screen {
         } else if (photoMissing) {
             detailLine = text("detail_photo_missing");
             detailColor = IntegrationSettingsStyle.CONTROL_ERROR;
-        } else if (!noteField.visible && !showedShowcase) detailLine = text("detail_unstamped_hint");
+        } else if (cachedSkinDetailLine != null) {
+            detailLine = cachedSkinDetailLine;
+            detailColor = cachedSkinDetailColor;
+        } else if (cachedLinkEvidenceLine != null) {
+            detailLine = cachedLinkEvidenceLine;
+        } else if (!noteField.visible && !showedShowcase) {
+            detailLine = text("detail_unstamped_hint");
+        }
         if (noteField.visible && !photo.isEmpty() && !photoMissing) {
             line(graphics, text("detail_photo_attached", photo), left, footer - 37, panelWidth, mouseX, mouseY,
                     IntegrationSettingsStyle.SECONDARY);
@@ -706,20 +842,23 @@ final class CollectPlayerDetailsScreen extends Screen {
         int tileSize = skinTileSize();
         int visible = skinVisibleCount(identityWidth, tileSize);
         clampSkinPageOffset();
-        int stampedCount = 0;
-        int ignoredCount = 0;
-        for (var entry : skinEntries) {
-            var mark = view.player().skinMark(entry.markKey());
-            if (mark == CollectedPlayerStore.SkinMark.STAMPED) stampedCount++;
-            else if (mark == CollectedPlayerStore.SkinMark.IGNORED) ignoredCount++;
+        if (cachedSkinHeaderRevision != lastRevision) {
+            cachedSkinHeaderRevision = lastRevision;
+            cachedHoverSkinIndex = -1;
+            int stampedCount = 0;
+            int ignoredCount = 0;
+            for (var entry : skinEntries) {
+                var mark = view.player().skinMark(entry.markKey());
+                if (mark == CollectedPlayerStore.SkinMark.STAMPED) stampedCount++;
+                else if (mark == CollectedPlayerStore.SkinMark.IGNORED) ignoredCount++;
+            }
+            cachedSkinHeader = (stampedCount > 0 || ignoredCount > 0)
+                    ? text("detail_skins_counts", skinEntries.size(), stampedCount, ignoredCount)
+                    : text("detail_skins_header", skinEntries.size());
         }
         boolean paged = skinEntries.size() > visible;
         int pagerWidth = paged ? 32 : 0;
-        Component header = skinsLoading && skinEntries.isEmpty()
-                ? text("detail_skins_loading")
-                : (stampedCount > 0 || ignoredCount > 0)
-                        ? text("detail_skins_counts", skinEntries.size(), stampedCount, ignoredCount)
-                        : text("detail_skins_header", skinEntries.size());
+        Component header = skinsLoading && skinEntries.isEmpty() ? text("detail_skins_loading") : cachedSkinHeader;
         line(graphics, header, identityX, labelY, Math.max(1, identityWidth - pagerWidth),
                 mouseX, mouseY, IntegrationSettingsStyle.SECONDARY);
         if (paged) {
@@ -735,9 +874,13 @@ final class CollectPlayerDetailsScreen extends Screen {
                     !canNext ? IntegrationSettingsStyle.MUTED : nextHover ? IntegrationSettingsStyle.ACCENT : IntegrationSettingsStyle.TITLE);
         }
         if (skinEntries.isEmpty()) {
-            if (!skinsLoading) {
+            if (!skinsLoading && !skinsFailed) {
                 line(graphics, text("detail_skins_empty"), identityX, stripY + Math.max(0, (tileSize - font.lineHeight) / 2),
                         identityWidth, mouseX, mouseY, IntegrationSettingsStyle.MUTED);
+            } else if (skinsFailed && !skinsLoading) {
+                line(graphics, Component.translatable("config.spark_fix.collect.skin_status.history_failed",
+                                BackendOperationText.errorText(skinsErrorCode)),
+                        identityX, stripY + 20, identityWidth, mouseX, mouseY, IntegrationSettingsStyle.CONTROL_ERROR);
             }
             return;
         }
@@ -757,9 +900,8 @@ final class CollectPlayerDetailsScreen extends Screen {
                     : hovered ? IntegrationSettingsStyle.LIST_ROW_HOVER : IntegrationSettingsStyle.MODULE_CARD;
             IntegrationSettingsStyle.roundedRect(graphics, tx, stripY, tileSize, tileSize, 5, fill);
             int inner = Math.max(1, tileSize - 4);
-            var skinPreview = entry.skin() == null ? null : new CollectedPlayerStore.Preview(entry.skin(), entry.firstSeen());
-            if (!textures.drawLayeredHead(graphics, new CollectPlayers.ModulePortrait(skinPreview, entry.preview()),
-                    tx + 2, stripY + 2, inner)) {
+            var portrait = index < skinGalleryPortraits.size() ? skinGalleryPortraits.get(index) : null;
+            if ((portrait == null || !textures.drawLayeredHead(graphics, portrait, tx + 2, stripY + 2, inner))) {
                 textures.drawPortrait(graphics, entry.preview(), tx + 2, stripY + 2, inner);
             }
             var mark = view.player().skinMark(entry.markKey());
@@ -767,14 +909,21 @@ final class CollectPlayerDetailsScreen extends Screen {
                 drawSkinMarkBadge(graphics, tx + tileSize - 8, stripY + tileSize - 8, mark);
             }
             if (hovered) {
-                String markKey = mark == CollectedPlayerStore.SkinMark.STAMPED ? "skin_mark_stamped"
-                        : mark == CollectedPlayerStore.SkinMark.IGNORED ? "skin_mark_ignored" : "skin_mark_none";
-                var tip = text("history_" + entry.kind(), index + 1, skinEntries.size()).copy()
-                        .append("\n").append(text("history_date", STAMP_TIME.format(
-                                Instant.ofEpochMilli(entry.firstSeen()).atZone(ZoneId.systemDefault()))))
-                        .append("\n").append(text("skin_mark_status_line", text(markKey)))
-                        .append("\n").append(text("skin_mark_note"));
-                graphics.setTooltipForNextFrame(font, font.split(tip, Math.min(panelWidth, 240)), mouseX, mouseY);
+                int tipWidth = Math.min(panelWidth, 240);
+                if (cachedHoverSkinIndex != index || cachedHoverSkinMark != mark || cachedHoverSkinWidth != tipWidth) {
+                    cachedHoverSkinIndex = index;
+                    cachedHoverSkinMark = mark;
+                    cachedHoverSkinWidth = tipWidth;
+                    String markKey = mark == CollectedPlayerStore.SkinMark.STAMPED ? "skin_mark_stamped"
+                            : mark == CollectedPlayerStore.SkinMark.IGNORED ? "skin_mark_ignored" : "skin_mark_none";
+                    var tip = text("history_" + entry.kind(), index + 1, skinEntries.size()).copy()
+                            .append("\n").append(text("history_date", STAMP_TIME.format(
+                                    Instant.ofEpochMilli(entry.firstSeen()).atZone(ZoneId.systemDefault()))))
+                            .append("\n").append(text("skin_mark_status_line", text(markKey)))
+                            .append("\n").append(text("skin_mark_note"));
+                    cachedHoverSkinLines = font.split(tip, tipWidth);
+                }
+                graphics.setTooltipForNextFrame(font, cachedHoverSkinLines, mouseX, mouseY);
             }
         }
     }

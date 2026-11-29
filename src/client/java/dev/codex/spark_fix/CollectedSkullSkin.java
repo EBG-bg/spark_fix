@@ -32,8 +32,10 @@ final class CollectedSkullSkin {
 
     record Source(ClientAsset.Texture texture, String url, int readyImage, PlayerModelType model) { }
     record Request(Path cache, Resource resource, String url, int[] pixels, int width, int height,
-                   PlayerModelType model) { }
-    record Result(byte[] skin, byte[] head, byte[] face, PlayerModelType model) { }
+                   PlayerModelType model, String boundUrl) { }
+    record Result(byte[] skin, byte[] head, byte[] face, PlayerModelType model, String url) {
+        Result(byte[] skin, byte[] head, byte[] face, PlayerModelType model) { this(skin, head, face, model, null); }
+    }
 
     static Source observe(Minecraft client, ResolvableProfile profile) {
         ClientAsset.Texture texture = profile.skinPatch().body().orElse(null);
@@ -60,7 +62,8 @@ final class CollectedSkullSkin {
     /** Take a bounded snapshot on the client thread only when we have a free save worker. */
     static Request capture(Minecraft client, Source source) {
         if (source == null) return null;
-        if (source.texture() == null) return new Request(null, null, source.url(), null, 0, 0, source.model());
+        if (source.texture() == null) return new Request(null, null, source.url(), null, 0, 0, source.model(), null);
+        String boundUrl = source.texture() instanceof ClientAsset.DownloadedTexture downloaded ? downloaded.url() : null;
         var id = source.texture().texturePath();
         Path cache = null;
         if (source.texture() instanceof ClientAsset.DownloadedTexture && id.getNamespace().equals("minecraft") && VANILLA_CACHE.matcher(id.getPath()).matches()) {
@@ -69,9 +72,9 @@ final class CollectedSkullSkin {
         }
         var resource = client.getResourceManager().getResource(id).orElse(null);
         var image = loadedPixels(client, id);
-        if (image != null) return new Request(cache, resource, source.url(), image.getPixels(), image.getWidth(), image.getHeight(), source.model());
+        if (image != null) return new Request(cache, resource, source.url(), image.getPixels(), image.getWidth(), image.getHeight(), source.model(), boundUrl);
         return cache == null && resource == null && source.url() == null ? null
-                : new Request(cache, resource, source.url(), null, 0, 0, source.model());
+                : new Request(cache, resource, source.url(), null, 0, 0, source.model(), boundUrl);
     }
 
     /* Read local material first; only a supplied image URL can trigger an HTTP request. */
@@ -82,21 +85,21 @@ final class CollectedSkullSkin {
         if (request.cache() != null && Files.isRegularFile(request.cache())) {
             try (var input = Files.newInputStream(request.cache())) {
                 var image = image(input.readNBytes(CollectedPlayerImages.MAX_SKIN_PNG_BYTES + 1), request.model());
-                if (image.head() != null) return image;
+                if (image.head() != null) return withSource(image, request.boundUrl());
                 flat = image;
             } catch (IOException error) { localFailure = error; }
         }
         if (request.resource() != null) {
             try (var input = request.resource().open()) {
                 var image = image(input.readNBytes(CollectedPlayerImages.MAX_SKIN_PNG_BYTES + 1), request.model());
-                if (image.head() != null) return image;
+                if (image.head() != null) return withSource(image, request.boundUrl());
                 flat = image;
             } catch (IOException error) { localFailure = error; }
         }
         if (request.pixels() != null) {
             if (CollectedPlayerImages.skinSize(request.width(), request.height())) {
                 var skin = CollectedPlayerImages.skinPng(request.pixels(), request.width(), request.height());
-                return new Result(skin, CollectedPlayerImages.head(skin), null, request.model());
+                return new Result(skin, CollectedPlayerImages.head(skin), null, request.model(), request.boundUrl());
             }
             if (flat == null) flat = new Result(null, null, flatPixels(request), request.model());
         }
@@ -106,7 +109,7 @@ final class CollectedSkullSkin {
                 byte[] png = CollectedSkinDownload.fetch(CollectedPlayerSkin.resolve(null, request.url()));
                 if (png != null) {
                     var image = image(png, request.model());
-                    if (image.head() != null || flat == null) return image;
+                    if (image.head() != null || flat == null) return new Result(image.skin(), image.head(), image.face(), image.model(), request.url());
                 }
             } catch (IOException error) {
                 if (flat == null) throw error;
@@ -125,6 +128,10 @@ final class CollectedSkullSkin {
             return new Result(null, null, png, model);
         }
         return new Result(png, CollectedPlayerImages.head(png), null, model);
+    }
+
+    private static Result withSource(Result result, String url) {
+        return new Result(result.skin(), result.head(), result.face(), result.model(), url);
     }
 
     private static byte[] flatPixels(Request request) throws IOException {

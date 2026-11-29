@@ -34,6 +34,7 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
+import org.joml.Quaternionf;
 
 /** Renders only the finder results already extracted from received client chunks. */
 final class StructureFinderHighlight {
@@ -56,6 +57,11 @@ final class StructureFinderHighlight {
     private static List<StructureFinderResults.HighlightGroup> cachedGroups = List.of();
     private static List<Piece> cachedPieces = List.of();
     private static Map<Piece, Highlight> geometryCache = Map.of();
+    private static FrameHighlights lastFrameHighlights;
+    private static Vec3 lastCameraPos;
+    private static final Quaternionf LAST_CAMERA_ORIENTATION = new Quaternionf();
+    private static boolean lastHasFrustum;
+    private static int cachedFrameAge;
     private static boolean registered;
 
     private StructureFinderHighlight() {}
@@ -69,35 +75,70 @@ final class StructureFinderHighlight {
             cachedGroups = List.of();
             cachedPieces = List.of();
             geometryCache = Map.of();
+            lastFrameHighlights = null;
+            lastCameraPos = null;
+            cachedFrameAge = 0;
         });
     }
 
     private static void extract(LevelExtractionContext context) {
         List<StructureFinderResults.HighlightGroup> groups = StructureFinder.highlightGroups();
-        if (groups != cachedGroups) {
+        boolean groupsChanged = groups != cachedGroups;
+        if (groupsChanged) {
             List<Piece> pieces = new ArrayList<>();
             for (var group : groups) {
                 for (var detection : group.pieces()) pieces.add(new Piece(group.id(), detection));
             }
             cachedPieces = List.copyOf(pieces);
             cachedGroups = groups;
+            lastFrameHighlights = null;
         }
 
-        Vec3 camera = context.levelState().cameraRenderState.pos;
+        if (cachedPieces.isEmpty()) {
+            geometryCache = Map.of();
+            lastFrameHighlights = null;
+            ((FabricRenderState) context.levelState()).setData(HIGHLIGHTS,
+                    new FrameHighlights(List.of(), List.of()));
+            return;
+        }
+
+        var camState = context.levelState().cameraRenderState;
+        Vec3 camera = camState.pos;
+        var frustum = camState.cullFrustum;
+        boolean hasFrustum = frustum != null;
+        var ori = camState.orientation;
+        if (!groupsChanged && lastFrameHighlights != null && lastCameraPos != null
+                && lastHasFrustum == hasFrustum
+                && lastFrameHighlights.pieces().size() < MAX_VISIBLE_PIECES
+                && ++cachedFrameAge < 20
+                && camera.distanceToSqr(lastCameraPos) < 0.16) {
+            float dot = LAST_CAMERA_ORIENTATION.x * ori.x()
+                    + LAST_CAMERA_ORIENTATION.y * ori.y()
+                    + LAST_CAMERA_ORIENTATION.z * ori.z()
+                    + LAST_CAMERA_ORIENTATION.w * ori.w();
+            if (dot * dot >= 0.99985f) {
+                ((FabricRenderState) context.levelState()).setData(HIGHLIGHTS, lastFrameHighlights);
+                return;
+            }
+        }
+        cachedFrameAge = 0;
+        lastCameraPos = camera;
+        lastHasFrustum = hasFrustum;
+        LAST_CAMERA_ORIENTATION.set(ori.x(), ori.y(), ori.z(), ori.w());
+
         List<NearbyHighlight> nearby = new ArrayList<>();
         for (Piece piece : cachedPieces) {
             AABB bounds = piece.detection().bounds();
             double distanceSquared = bounds.distanceToSqr(camera);
             if (distanceSquared > MAX_DISTANCE_SQUARED) continue;
-            var frustum = context.levelState().cameraRenderState.cullFrustum;
             if (frustum != null && !frustum.isVisible(bounds)) continue;
             nearby.add(new NearbyHighlight(piece, distanceSquared));
         }
         nearby.sort(Comparator.comparingDouble(NearbyHighlight::distanceSquared));
-        List<Highlight> visible = new ArrayList<>();
-        List<Highlight> labels = new ArrayList<>();
+        List<Highlight> visible = new ArrayList<>(Math.min(nearby.size(), MAX_VISIBLE_PIECES));
+        List<Highlight> labels = new ArrayList<>(MAX_VISIBLE_LABELS);
         Set<Long> labelled = new HashSet<>();
-        Map<Piece, Highlight> nextGeometry = new HashMap<>();
+        Map<Piece, Highlight> nextGeometry = new HashMap<>(Math.min(nearby.size(), MAX_VISIBLE_PIECES) * 2);
         for (NearbyHighlight candidate : nearby) {
             if (visible.size() == MAX_VISIBLE_PIECES) break;
             Piece piece = candidate.piece();
@@ -111,8 +152,8 @@ final class StructureFinderHighlight {
         // Bound cached voxel geometry too: far-away remembered pieces cost no
         // shapes and cannot force a huge rebuild whenever another match arrives.
         geometryCache = nextGeometry;
-        ((FabricRenderState) context.levelState()).setData(HIGHLIGHTS,
-                new FrameHighlights(List.copyOf(visible), List.copyOf(labels)));
+        lastFrameHighlights = new FrameHighlights(List.copyOf(visible), List.copyOf(labels));
+        ((FabricRenderState) context.levelState()).setData(HIGHLIGHTS, lastFrameHighlights);
     }
 
     private static Highlight createHighlight(Piece piece) {
@@ -123,8 +164,9 @@ final class StructureFinderHighlight {
         Component label = Component.translatable("structure_finder.structure." + detection.type())
                 .append(Component.literal(" #" + piece.groupId() + "  "
                         + pos.getX() + " " + pos.getY() + " " + pos.getZ()));
+        int labelWidth = Minecraft.getInstance().font.width(label);
         return new Highlight(pos.getX(), pos.getY(), pos.getZ(), bounds, outline,
-                typeColor(detection.type()), label);
+                typeColor(detection.type()), label, labelWidth);
     }
 
     static int typeColor(String type) {
@@ -176,7 +218,7 @@ final class StructureFinderHighlight {
                 poses.mulPose(context.levelState().cameraRenderState.orientation);
                 poses.scale(0.025F, -0.025F, 0.025F);
                 context.submitNodeCollector().submitText(poses,
-                        -Minecraft.getInstance().font.width(label.label()) / 2.0F, 0,
+                        -label.labelWidth() / 2.0F, 0,
                         label.label().getVisualOrderText(), false, Font.DisplayMode.SEE_THROUGH,
                         15728880, 0xFF000000 | label.color(), 0x60000000, 0);
             } finally {
@@ -186,7 +228,7 @@ final class StructureFinderHighlight {
     }
 
     private record Piece(long groupId, StructureFinder.Detection detection) {}
-    private record Highlight(int x, int y, int z, AABB bounds, VoxelShape outline, int color, Component label) {}
+    private record Highlight(int x, int y, int z, AABB bounds, VoxelShape outline, int color, Component label, int labelWidth) {}
     private record NearbyHighlight(Piece piece, double distanceSquared) {}
     private record FrameHighlights(List<Highlight> pieces, List<Highlight> labels) {}
 }

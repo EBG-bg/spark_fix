@@ -3,6 +3,8 @@ package dev.codex.spark_fix;
 import javax.imageio.ImageIO;
 import java.io.*;
 import java.nio.file.*;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.FileTime;
 import java.security.*;
 import java.util.*;
 import java.util.regex.Pattern;
@@ -12,9 +14,25 @@ import static dev.codex.spark_fix.CollectedPlayerStore.*;
 /** First-seen dates live in the relative filenames and survive ordinary folder copies. */
 final class CollectedSkinHistory {
     private static final Pattern PREVIEW = Pattern.compile("([0-9]{1,16})-([0-9a-f]{64})[.](head|face|stamp)[.]png");
-    record Entry(long firstSeen, String hash, Preview preview, String kind, Path skin, PlayerModelType model) {
+    private static final int MAX_PIXEL_HASHES = 2048;
+    private static final long HASH_RECHECK_NANOS = java.util.concurrent.TimeUnit.MINUTES.toNanos(5);
+    private static final LinkedHashMap<HashKey, PixelHash> PIXEL_HASHES = new LinkedHashMap<>(128, .75f, true);
+    private record HashKey(Path path, ImageKind kind) { }
+    private record FileVersion(Object identity, FileTime modified, FileTime created, long size) {
+        static FileVersion read(Path path) throws IOException {
+            BasicFileAttributes attributes = Files.readAttributes(path, BasicFileAttributes.class);
+            if (!attributes.isRegularFile()) throw new IOException("Not a collection image: " + path);
+            return new FileVersion(attributes.fileKey(), attributes.lastModifiedTime(),
+                    attributes.creationTime(), attributes.size());
+        }
+    }
+    private record PixelHash(FileVersion version, long checkedAt, String hash) { }
+    record Entry(long firstSeen, String hash, Preview preview, String kind, Path skin, PlayerModelType model, String mergedKey) {
+        Entry(long firstSeen, String hash, Preview preview, String kind, Path skin, PlayerModelType model) {
+            this(firstSeen, hash, preview, kind, skin, model, null);
+        }
         int size() { return kind.equals("face") ? CollectedPlayerImages.FACE_SIZE : CollectedPlayerImages.HEAD_SIZE; }
-        String markKey() { return CollectedPlayerStore.skinMarkKey(kind, hash); }
+        String markKey() { return mergedKey == null ? CollectedPlayerStore.skinMarkKey(kind, hash) : mergedKey; }
     }
 
     void replace(CollectedPlayerStore store, Server s, Player p, ImageKind kind, byte[] raw, byte[] head,
@@ -44,9 +62,7 @@ final class CollectedSkinHistory {
             for (Path archive : store.archiveDirectories(s)) {
                 for (ImageKind kind : List.of(ImageKind.SKIN, ImageKind.SKULL_SKIN, ImageKind.SKULL_FACE, ImageKind.TAB)) {
                     Path current = archive.resolve(owner.key() + "." + kind.suffix + ".png");
-                    if (Files.isRegularFile(current)) add(dir, kind, read(current, kind),
-                            full(kind) ? store.savedHead(current, owner, kind) : null, Files.getLastModifiedTime(current).toMillis(),
-                            full(kind) ? store.readSkinModel(current, owner, kind == ImageKind.SKULL_SKIN) : null);
+                    if (Files.isRegularFile(current)) archiveCurrent(store, owner, dir, current, kind);
                 }
                 Path stamp = archive.resolve(owner.key() + "." + ImageKind.STAMP.suffix + ".png");
                 if (Files.isRegularFile(stamp)) stamps.add(stamp);
@@ -75,9 +91,9 @@ final class CollectedSkinHistory {
         // Older saves may have only a stamp for a lost skin. Show that picture without inventing a full skin.
         if (!stamps.isEmpty()) {
             var portraits = new HashSet<String>();
-            for (Entry e : unique.values()) portraits.add(pixelHash(read(e.preview.path(), ImageKind.STAMP)));
+            for (Entry e : unique.values()) portraits.add(pixelHash(e.preview.path(), ImageKind.STAMP));
             for (Path stamp : stamps) {
-                String hash = pixelHash(read(stamp, ImageKind.STAMP));
+                String hash = pixelHash(stamp, ImageKind.STAMP);
                 if (portraits.add(hash)) {
                     long t = Files.getLastModifiedTime(stamp).toMillis();
                     unique.put("stamp" + hash, new Entry(t, hash, new Preview(stamp, t), "stamp", null, null));
@@ -98,12 +114,36 @@ final class CollectedSkinHistory {
         return store.directory(server).resolve("history").resolve(player.key());
     }
     private static boolean full(ImageKind kind) { return kind == ImageKind.SKIN || kind == ImageKind.SKULL_SKIN; }
+    private static void archiveCurrent(CollectedPlayerStore store, Player owner, Path dir, Path current,
+                                       ImageKind kind) throws IOException {
+        boolean full = full(kind);
+        String suffix = full ? ".skin.png" : ".face.png";
+        String hash = pixelHash(current, kind);
+        PlayerModelType model = full ? store.readSkinModel(current, owner, kind == ImageKind.SKULL_SKIN) : null;
+        if (Files.isDirectory(dir)) {
+            try (var existing = Files.newDirectoryStream(dir, "*-" + hash + suffix)) {
+                for (Path file : existing) {
+                    String name = file.getFileName().toString();
+                    String stem = name.substring(0, name.length() - suffix.length());
+                    if (Files.isRegularFile(file) && (!full || Files.isRegularFile(dir.resolve(stem + ".head.png")))) {
+                        saveModel(dir, stem, model);
+                        return;
+                    }
+                }
+            }
+        }
+        // Read only when archiving or repairing a missing preview. Hash these exact bytes
+        // again in add(): an external replacement must never get the previous image's name.
+        add(dir, kind, read(current, kind), full ? store.savedHead(current, owner, kind) : null,
+                Files.getLastModifiedTime(current).toMillis(), model);
+    }
     private static byte[] read(Path file, ImageKind kind) throws IOException {
         int limit = full(kind) ? CollectedPlayerImages.MAX_SKIN_PNG_BYTES : CollectedPlayerImages.MAX_PNG_BYTES;
         try (var in = Files.newInputStream(file)) {
             byte[] bytes = in.readNBytes(limit + 1);
             if (full(kind)) return CollectedPlayerImages.checkedSkin(bytes);
-            return CollectedPlayerImages.checkedPreview(bytes, kind == ImageKind.STAMP && bytes.length > 23 && bytes[19] == 96 ? 96 : 8);
+            return CollectedPlayerImages.checkedPreview(bytes, kind == ImageKind.HEAD || kind == ImageKind.SKULL_HEAD
+                    || kind == ImageKind.STAMP && bytes.length > 23 && bytes[19] == 96 ? 96 : 8);
         }
     }
     private static void add(Path dir, ImageKind kind, byte[] raw, byte[] head, long at, PlayerModelType model) throws IOException {
@@ -124,11 +164,12 @@ final class CollectedSkinHistory {
         if (full) {
             if (!Files.isRegularFile(dir.resolve(stem + ".head.png")))
                 CollectedPlayerStore.write(dir.resolve(stem + ".head.png"), head == null ? CollectedPlayerImages.head(raw) : head);
-            if (model != null) {
-                CollectedPlayerStore.writeMetadata(dir, stem + ".model",
-                        (model == PlayerModelType.SLIM ? "slim\n" : "wide\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            }
+            saveModel(dir, stem, model);
         }
+    }
+    private static void saveModel(Path dir, String stem, PlayerModelType model) throws IOException {
+        if (model != null) CollectedPlayerStore.writeMetadata(dir, stem + ".model",
+                (model == PlayerModelType.SLIM ? "slim\n" : "wide\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
     }
     boolean ownsSkin(CollectedPlayerStore store, Server server, Player owner, String skinKey) throws IOException {
         if (owner == null || !isValidSkinMarkKey(skinKey)) return false;
@@ -139,7 +180,7 @@ final class CollectedSkinHistory {
         for (Path archive : store.archiveDirectories(server)) {
             if (kind.equals("stamp")) {
                 Path stamp = archive.resolve(owner.key() + "." + ImageKind.STAMP.suffix + ".png");
-                if (Files.isRegularFile(stamp) && hash.equals(pixelHash(read(stamp, ImageKind.STAMP)))) return true;
+                if (Files.isRegularFile(stamp) && hash.equals(pixelHash(stamp, ImageKind.STAMP))) return true;
                 continue;
             }
             Path archiveDir = archive.resolve("history").resolve(owner.key());
@@ -171,7 +212,41 @@ final class CollectedSkinHistory {
             default -> null;
         };
     }
-    private static String pixelHash(byte[] png) throws IOException {
+    static void invalidate(Path path) {
+        if (!path.getFileName().toString().endsWith(".png")) return;
+        Path normalized = path.toAbsolutePath().normalize();
+        synchronized (PIXEL_HASHES) {
+            for (ImageKind kind : ImageKind.values()) PIXEL_HASHES.remove(new HashKey(normalized, kind));
+        }
+    }
+    static void invalidateAll() {
+        synchronized (PIXEL_HASHES) { PIXEL_HASHES.clear(); }
+    }
+    static String pixelHash(Path path, ImageKind kind) throws IOException {
+        HashKey key = new HashKey(path.toAbsolutePath().normalize(), kind);
+        FileVersion before = FileVersion.read(key.path());
+        long now = System.nanoTime();
+        PixelHash cached;
+        synchronized (PIXEL_HASHES) { cached = PIXEL_HASHES.get(key); }
+        if (cached != null && cached.version().equals(before) && now - cached.checkedAt() < HASH_RECHECK_NANOS) {
+            RuntimeMetrics.add("collection.pixel_hash_hits", 1);
+            return cached.hash();
+        }
+        long started = System.nanoTime();
+        boolean failed = true;
+        try {
+            String hash = pixelHash(read(key.path(), kind));
+            if (before.equals(FileVersion.read(key.path()))) {
+                synchronized (PIXEL_HASHES) {
+                    PIXEL_HASHES.put(key, new PixelHash(before, now, hash));
+                    while (PIXEL_HASHES.size() > MAX_PIXEL_HASHES) PIXEL_HASHES.pollFirstEntry();
+                }
+            }
+            failed = false;
+            return hash;
+        } finally { RuntimeMetrics.record("collection.pixel_hash_decode", started, failed); }
+    }
+    static String pixelHash(byte[] png) throws IOException {
         var image = ImageIO.read(new ByteArrayInputStream(png));
         if (image == null) throw new IOException("Unreadable collection image");
         try {
@@ -189,5 +264,6 @@ final class CollectedSkinHistory {
             }
             return HexFormat.of().formatHex(digest.digest());
         } catch (NoSuchAlgorithmException impossible) { throw new AssertionError(impossible); }
+        finally { image.flush(); }
     }
 }
