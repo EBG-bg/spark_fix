@@ -41,7 +41,7 @@ final class CollectionBackupScreen extends Screen {
     private final Runnable onImportedRefresh;
     private final CollectPlayers collector = CollectPlayers.get();
     private EditBox archivePathField;
-    private Button exportBtn, keepBtn, pruneBtn, previewBtn, confirmImportBtn, discardBtn;
+    private Button exportBtn, keepBtn, pruneBtn, previewBtn, confirmImportBtn, discardBtn, integrityBtn;
     private int keepIndex;
     private boolean pruning;
     private CollectionArchiveTransfer.ImportPreview currentPreview;
@@ -89,9 +89,16 @@ final class CollectionBackupScreen extends Screen {
                 Component.translatable("config.spark_fix.collect.import.confirm"), this::confirmImport));
 
         int footerY = height - 30;
-        discardBtn = addRenderableWidget(new SettingsButton(left, footerY, half, 20,
+        int fGap = 6;
+        int fCol = Math.max(1, (contentWidth - fGap * 2) / 3);
+        discardBtn = addRenderableWidget(new SettingsButton(left, footerY, fCol, 20,
                 Component.translatable("config.spark_fix.collect.import.discard"), this::discardAndRefresh));
-        addRenderableWidget(new SettingsButton(left + half + 6, footerY, contentWidth - half - 6, 20,
+        integrityBtn = addRenderableWidget(new SettingsButton(left + fCol + fGap, footerY, fCol, 20,
+                CollectPlayersScreen.text("integrity_open"), () -> {
+            var target = collector.target();
+            if (target != null) minecraft.setScreenAndShow(new CollectionIntegrityScreen(this, target.key()));
+        }));
+        addRenderableWidget(new SettingsButton(left + (fCol + fGap) * 2, footerY, contentWidth - (fCol + fGap) * 2, 20,
                 CommonComponents.GUI_BACK, this::onClose));
 
         scanArchives();
@@ -253,6 +260,7 @@ final class CollectionBackupScreen extends Screen {
         previewBtn.active = !busy;
         confirmImportBtn.active = !busy && currentPreview != null;
         discardBtn.active = !busy && currentPreview != null;
+        if (integrityBtn != null) integrityBtn.active = !busy && collector.target() != null;
     }
 
     private int keepLimit() {

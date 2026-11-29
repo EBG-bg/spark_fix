@@ -36,6 +36,7 @@ public final class StructureFinderScreen extends Screen {
     private boolean draggingScroll;
     private Button pauseButton;
     private Button rescanButton;
+    private Button explorationButton;
     private Component controlNotice;
     private long noticeUntil;
     private Button logButton;
@@ -57,7 +58,7 @@ public final class StructureFinderScreen extends Screen {
         int contentLeft = panelLeft + 16;
         int contentRight = panelLeft + panelWidth - 16;
         int contentWidth = Math.max(1, contentRight - contentLeft);
-        String[] actionKeys = {"select_all", "deselect_all", "dismiss_all_highlights"};
+        String[] actionKeys = {"select_all", "deselect_all", "dismiss_all_highlights", "exploration_open"};
         int[] actionWidths = new int[actionKeys.length];
         for (int i = 0; i < actionKeys.length; i++) {
             actionWidths[i] = Math.min(contentWidth, Math.max(58,
@@ -77,10 +78,16 @@ public final class StructureFinderScreen extends Screen {
                             case 0 -> selectAllTypes();
                             case 1 -> clearAllTypes();
                             case 2 -> StructureFinder.dismissAllHighlights();
+                            case 3 -> minecraft.setScreenAndShow(new StructureExplorationScreen(this));
                         }
                     });
             if (i == 2) button.setTooltip(Tooltip.create(Component.translatable(
                     "gui.spark_fix.structure_finder.dismiss_all_highlights_hint")));
+            if (i == 3) {
+                explorationButton = button;
+                button.setTooltip(Tooltip.create(Component.translatable(
+                        "gui.spark_fix.structure_finder.exploration_open_hint")));
+            }
             addRenderableWidget(button);
             actionX += actionWidths[i] + actionGap;
         }
@@ -138,6 +145,7 @@ public final class StructureFinderScreen extends Screen {
             pauseButton.active = StructureFinder.paused() || !StructureFinder.selectedTypes().isEmpty();
         }
         if (rescanButton != null) rescanButton.active = StructureFinder.canRescanNearby();
+        if (explorationButton != null) explorationButton.active = StructureFinder.exploration() != null;
         if (logButton != null) {
             String failure = StructureFinder.latestFailure();
             logButton.visible = failure != null;

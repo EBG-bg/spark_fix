@@ -64,7 +64,8 @@ final class CollectPlayerDetailsScreen extends Screen {
     private int linkEvidenceRequest;
     private boolean present;
     private int left, panelWidth, footer, portraitColumn, portraitSize;
-    private Button portraitButton, copyUuidButton, linkButton, skinStampButton, skinIgnoreButton, historyButton;
+    private Button portraitButton, copyUuidButton, linkButton, wishlistButton, locationsButton;
+    private Button skinStampButton, skinIgnoreButton, skinMergeButton, historyButton;
     private Button retryHistoryButton, retrySkinButton;
     private Button photosButton, openPhotoButton, removePhotoButton, saveButton;
     private EditBox noteField;
@@ -134,14 +135,25 @@ final class CollectPlayerDetailsScreen extends Screen {
         copyUuidButton.setTooltip(Tooltip.create(text("detail_copy_uuid")));
         linkButton = addRenderableWidget(new SettingsButton(identityX + identityButtonWidth + 4, 76,
                 Math.max(1, identityWidth - identityButtonWidth - 4), 18, Component.empty(), this::toggleHeadLink));
+        wishlistButton = addRenderableWidget(new SettingsButton(identityX, 76, 40, 18,
+                text("wishlist_open"), this::openPlayerWishlist));
+        wishlistButton.setTooltip(Tooltip.create(text("wishlist_open_hint")));
+        locationsButton = addRenderableWidget(new SettingsButton(identityX, 76, 40, 18,
+                text("location_open_short"), this::openPlayerLocations));
+        locationsButton.setTooltip(Tooltip.create(text("location_open_hint")));
         int skinBtnY = skinActionY();
-        skinStampButton = addRenderableWidget(new SettingsButton(identityX, skinBtnY, identityButtonWidth, 18,
+        int skinBtnGap = 4;
+        int skinBtnW = Math.max(1, (identityWidth - skinBtnGap * 2) / 3);
+        int skinMergeW = Math.max(1, identityWidth - (skinBtnW + skinBtnGap) * 2);
+        skinStampButton = addRenderableWidget(new SettingsButton(identityX, skinBtnY, skinBtnW, 18,
                 text("skin_mark_stamp_btn"), () -> toggleSkinMark(CollectedPlayerStore.SkinMark.STAMPED)));
         skinStampButton.setTooltip(Tooltip.create(text("skin_mark_stamp_hint")));
-        skinIgnoreButton = addRenderableWidget(new SettingsButton(identityX + identityButtonWidth + 4, skinBtnY,
-                Math.max(1, identityWidth - identityButtonWidth - 4), 18,
-                text("skin_mark_ignore_btn"), () -> toggleSkinMark(CollectedPlayerStore.SkinMark.IGNORED)));
+        skinIgnoreButton = addRenderableWidget(new SettingsButton(identityX + skinBtnW + skinBtnGap, skinBtnY,
+                skinBtnW, 18, text("skin_mark_ignore_btn"), () -> toggleSkinMark(CollectedPlayerStore.SkinMark.IGNORED)));
         skinIgnoreButton.setTooltip(Tooltip.create(text("skin_mark_ignore_hint")));
+        skinMergeButton = addRenderableWidget(new SettingsButton(identityX + (skinBtnW + skinBtnGap) * 2, skinBtnY,
+                skinMergeW, 18, text("skin_merge_open"), this::openSkinMerge));
+        skinMergeButton.setTooltip(Tooltip.create(text("skin_merge_open_hint")));
         historyButton = addRenderableWidget(new SettingsButton(identityX, 98, identityWidth, 18,
                 text("history_open"), this::openSkinHistory));
         historyButton.setTooltip(Tooltip.create(text("history_open")));
@@ -335,28 +347,40 @@ final class CollectPlayerDetailsScreen extends Screen {
         portraitButton.active = canCyclePortrait;
         copyUuidButton.visible = view.player().uuid() != null;
         linkButton.visible = canUnlink || linkTarget != null;
-        linkButton.setMessage(fitButton(linkButton, text(canUnlink ? "detail_unlink" : "detail_link")));
-        Component linkHint = canUnlink ? text("detail_unlink_hint") : linkTarget == null ? null
-                : text("detail_link_hint", linkTarget.name(), linkTarget.uuid().toString());
-        if (linkEvidence != null) {
-            Component evidenceLine = Component.translatable("config.spark_fix.collect.link_reason.label",
-                    BackendOperationText.linkReasonText(linkEvidence.reason()));
-            linkHint = linkHint == null ? evidenceLine : linkHint.copy().append("\n").append(evidenceLine);
-        }
-        linkButton.setTooltip(linkHint == null ? null : Tooltip.create(linkHint));
         linkButton.active = present && !pending && (canUnlink || linkTarget != null);
+        wishlistButton.visible = present && !view.deleted();
+        wishlistButton.active = wishlistButton.visible;
+        locationsButton.visible = present;
+        locationsButton.active = present;
+        layoutIdentityRow();
+        if (copyUuidButton.visible) fitAction(copyUuidButton, text("detail_uuid_short"));
+        if (linkButton.visible) {
+            linkButton.setMessage(fitButton(linkButton, text(canUnlink ? "detail_unlink" : "detail_link")));
+            Component linkHint = canUnlink ? text("detail_unlink_hint") : linkTarget == null ? null
+                    : text("detail_link_hint", linkTarget.name(), linkTarget.uuid().toString());
+            if (linkEvidence != null) {
+                Component evidenceLine = Component.translatable("config.spark_fix.collect.link_reason.label",
+                        BackendOperationText.linkReasonText(linkEvidence.reason()));
+                linkHint = linkHint == null ? evidenceLine : linkHint.copy().append("\n").append(evidenceLine);
+            }
+            linkButton.setTooltip(linkHint == null ? null : Tooltip.create(linkHint));
+        }
+        if (wishlistButton.visible) fitAction(wishlistButton, text("wishlist_open"));
+        if (locationsButton.visible) fitAction(locationsButton, text("location_open_short"));
 
         boolean showSkinPanel = hasSkinPanel();
         var currentSkin = selectedSkinEntry();
         var skinMark = currentSkin == null ? null : view.player().skinMark(currentSkin.markKey());
         boolean canMarkSkin = showSkinPanel && present && !view.deleted() && !pending && currentSkin != null;
-        skinStampButton.visible = skinIgnoreButton.visible = showSkinPanel;
+        skinStampButton.visible = skinIgnoreButton.visible = skinMergeButton.visible = showSkinPanel;
         skinStampButton.active = canMarkSkin;
         skinIgnoreButton.active = canMarkSkin;
+        skinMergeButton.active = showSkinPanel && present && !view.deleted() && !pending && !skinEntries.isEmpty();
         skinStampButton.setMessage(fitButton(skinStampButton,
                 text(skinMark == CollectedPlayerStore.SkinMark.STAMPED ? "skin_mark_stamped_btn" : "skin_mark_stamp_btn")));
         skinIgnoreButton.setMessage(fitButton(skinIgnoreButton,
                 text(skinMark == CollectedPlayerStore.SkinMark.IGNORED ? "skin_mark_ignored_btn" : "skin_mark_ignore_btn")));
+        skinMergeButton.setMessage(fitButton(skinMergeButton, text("skin_merge_open")));
         retryHistoryButton.visible = showSkinPanel && skinsFailed && !skinsLoading && skinEntries.isEmpty();
         retryHistoryButton.active = present && retryHistoryButton.visible;
         refreshSkinStatusCache();
@@ -479,6 +503,60 @@ final class CollectPlayerDetailsScreen extends Screen {
         var next = current == targetMark ? null : targetMark;
         collector.setSkinMark(minecraft, serverKey, view.player(), entry.markKey(), next);
         updateControls();
+    }
+
+    private void layoutIdentityRow() {
+        int identityX = left + portraitColumn + 10;
+        int identityWidth = Math.max(1, panelWidth - portraitColumn - 10);
+        List<Button> visibleButtons = new ArrayList<>(4);
+        if (copyUuidButton.visible) visibleButtons.add(copyUuidButton);
+        if (linkButton.visible) visibleButtons.add(linkButton);
+        if (wishlistButton.visible) visibleButtons.add(wishlistButton);
+        if (locationsButton.visible) visibleButtons.add(locationsButton);
+        if (visibleButtons.isEmpty()) return;
+        int gap = 4;
+        int count = visibleButtons.size();
+        int each = Math.max(1, (identityWidth - gap * (count - 1)) / count);
+        int x = identityX;
+        for (int i = 0; i < count; i++) {
+            Button b = visibleButtons.get(i);
+            int w = i == count - 1 ? Math.max(1, identityX + identityWidth - x) : each;
+            b.setX(x);
+            b.setY(76);
+            b.setWidth(w);
+            x += w + gap;
+        }
+    }
+
+    private void openPlayerWishlist() {
+        if (!present || view.deleted()) return;
+        var current = viewingHistorySkin ? selectedSkinEntry() : null;
+        String skinKey = current == null ? null : current.markKey();
+        minecraft.setScreenAndShow(new CollectWishlistScreen(this, serverKey, view.player(), skinKey));
+    }
+
+    private void openPlayerLocations() {
+        if (!present) return;
+        minecraft.setScreenAndShow(new CollectHeadLocationsScreen(this, serverKey, view.player().key()));
+    }
+
+    private void openSkinMerge() {
+        if (!present || view.deleted()) return;
+        minecraft.setScreenAndShow(new CollectSkinMergeScreen(this, serverKey, view.player(), skinEntries, updated -> {
+            skinEntries = updated == null ? List.of() : updated;
+            skinGalleryPortraits = skinEntries.stream()
+                    .map(entry -> new CollectPlayers.ModulePortrait(
+                            entry.skin() == null ? null : new CollectedPlayerStore.Preview(entry.skin(), entry.firstSeen()),
+                            entry.preview()))
+                    .toList();
+            skinsLoadKey = null;
+            cachedSkinHeaderRevision = Long.MIN_VALUE;
+            cachedHoverSkinIndex = -1;
+            if (selectedSkinKey == null || skinEntries.stream().noneMatch(e -> e.markKey().equals(selectedSkinKey))) {
+                selectedSkinKey = skinEntries.isEmpty() ? null : skinEntries.getFirst().markKey();
+            }
+            clampSkinPageOffset();
+        }));
     }
 
     private void openSkinHistory() {

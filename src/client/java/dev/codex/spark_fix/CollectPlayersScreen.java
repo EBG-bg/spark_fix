@@ -57,6 +57,12 @@ final class CollectPlayersScreen extends Screen {
     private Button stampFilterButton;
     private Button recycleButton;
     private Button speed;
+    private Button wishlistButton;
+    private Button locationsButton;
+    private Button integrityButton;
+    private int wishlistNoticeCount;
+    private String wishlistLoadedServer;
+    private int wishlistRequest;
     private StampFilter stampFilter = StampFilter.ALL;
     private boolean recycleBin;
     private int activeCount;
@@ -118,7 +124,8 @@ final class CollectPlayersScreen extends Screen {
         panelWidth = Math.min(500, Math.max(1, width - 42));
         left = (width - panelWidth) / 2;
         boolean compactToolbar = panelWidth < 240;
-        listTop = compactToolbar ? LIST_TOP + 24 : LIST_TOP;
+        int toolsY = compactToolbar ? 124 : 100;
+        listTop = toolsY + 22;
         int column = Math.max(1, (panelWidth - 16) / 5);
         int footer = height - 27;
         serverButton = addRenderableWidget(new ServerButton());
@@ -145,6 +152,18 @@ final class CollectPlayersScreen extends Screen {
             speed.setTooltip(Tooltip.create(text(saved ? "wheel_help" : "wheel_failed")));
         }));
         speed.setTooltip(Tooltip.create(text("wheel_help")));
+        int toolGap = 4;
+        int toolW = Math.max(1, (panelWidth - toolGap * 2) / 3);
+        int toolLastW = Math.max(1, panelWidth - (toolW + toolGap) * 2);
+        wishlistButton = addRenderableWidget(new SettingsButton(left, toolsY, toolW, 18,
+                text("wishlist_open"), this::openWishlist));
+        wishlistButton.setTooltip(Tooltip.create(text("wishlist_open_hint")));
+        locationsButton = addRenderableWidget(new SettingsButton(left + toolW + toolGap, toolsY, toolW, 18,
+                text("location_open"), this::openHeadLocations));
+        locationsButton.setTooltip(Tooltip.create(text("location_open_hint")));
+        integrityButton = addRenderableWidget(new SettingsButton(left + (toolW + toolGap) * 2, toolsY, toolLastW, 18,
+                text("integrity_open"), this::openIntegrity));
+        integrityButton.setTooltip(Tooltip.create(text("integrity_open_hint")));
         list = addRenderableWidget(new PlayerList(Math.max(1, footer - listTop - 9)));
         list.setX(left);
         refresh = addRenderableWidget(footerButton("refresh", "refresh_short", left, footer, column, this::refresh));
@@ -158,6 +177,7 @@ final class CollectPlayersScreen extends Screen {
         rebuildRows();
         list.setScrollAmount(scroll);
         updateStatus();
+        refreshWishlistBadge(true);
     }
 
     @Override protected void repositionElements() { rebuildWidgets(); }
@@ -205,6 +225,18 @@ final class CollectPlayersScreen extends Screen {
         refresh.setTooltip(Tooltip.create(text(refreshKey)));
         folder.active = target != null;
         if (undoButton != null) undoButton.active = target != null;
+        if (wishlistButton != null) {
+            wishlistButton.active = target != null;
+            wishlistButton.setMessage(wishlistNoticeCount > 0
+                    ? text("wishlist_open_count", wishlistNoticeCount) : text("wishlist_open"));
+        }
+        if (locationsButton != null) {
+            locationsButton.active = target != null;
+            boolean highlighted = collector.headHighlightTarget() != null;
+            locationsButton.setMessage(text(highlighted ? "location_open_active" : "location_open"));
+        }
+        if (integrityButton != null) integrityButton.active = target != null;
+        refreshWishlistBadge(false);
         if (invalidServer) status = text("invalid_address");
         else if (collector.recycleFailed()) status = text("recycle_failed");
         else if (collector.stampFailed()) status = text("stamp_failed");
@@ -335,6 +367,7 @@ final class CollectPlayersScreen extends Screen {
         if (collector.storageFailed()) collector.retryStorage(minecraft);
         else if (collector.target() != null) collector.pingServer(minecraft,
                 new ServerData(collector.target().name(), collector.target().address(), ServerData.Type.OTHER));
+        refreshWishlistBadge(true);
         updateStatus();
     }
 
@@ -365,6 +398,45 @@ final class CollectPlayersScreen extends Screen {
         var target = collector.target();
         if (target == null) return;
         minecraft.setScreenAndShow(new CollectUndoScreen(this, target.key()));
+    }
+
+    private void openWishlist() {
+        var target = collector.target();
+        if (target == null) return;
+        minecraft.setScreenAndShow(new CollectWishlistScreen(this, target.key(), null, null));
+    }
+
+    private void openHeadLocations() {
+        var target = collector.target();
+        if (target == null) return;
+        minecraft.setScreenAndShow(new CollectHeadLocationsScreen(this, target.key(), null));
+    }
+
+    private void openIntegrity() {
+        var target = collector.target();
+        if (target == null) return;
+        minecraft.setScreenAndShow(new CollectionIntegrityScreen(this, target.key()));
+    }
+
+    private void refreshWishlistBadge(boolean force) {
+        var target = collector.target();
+        String key = target == null ? null : target.key();
+        if (key == null) {
+            wishlistLoadedServer = null;
+            wishlistNoticeCount = 0;
+            return;
+        }
+        if (!force && Objects.equals(wishlistLoadedServer, key)) return;
+        wishlistLoadedServer = key;
+        int generation = ++wishlistRequest;
+        collector.wishlist(key).whenComplete((snap, error) -> minecraft.execute(() -> {
+            if (generation != wishlistRequest || minecraft.gui.screen() != this) return;
+            wishlistNoticeCount = error != null || snap == null ? 0 : snap.notices().size();
+            if (wishlistButton != null) {
+                wishlistButton.setMessage(wishlistNoticeCount > 0
+                        ? text("wishlist_open_count", wishlistNoticeCount) : text("wishlist_open"));
+            }
+        }));
     }
 
     private void openFolder() {

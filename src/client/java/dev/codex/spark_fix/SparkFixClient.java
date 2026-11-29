@@ -39,6 +39,7 @@ public final class SparkFixClient implements ClientModInitializer {
         if (SparkFixConfig.adofaigoEnabledAtStartup()) AdofoigoLaunchHud.register();
         if (SparkFixConfig.structureFinderEnabledAtStartup()) StructureFinder.register();
         CollectPlayers.register();
+        CollectHeadHighlight.register();
         if (FabricLoader.getInstance().isModLoaded("roughlyenoughitems")) {
             BridgeConfig.load();
             if (SparkFixConfig.reiRecipeBridgeEnabledAtStartup()) {
