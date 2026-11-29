@@ -4,6 +4,7 @@
   <p>面向 <strong>Minecraft 26.2 Fabric 客户端</strong> 的兼容修复与实用工具整合模组</p>
   <p>
     <a href="https://github.com/EBG-bg/spark_fix/releases/tag/v2.1.10"><img src="https://img.shields.io/badge/Release-v2.1.10-38bdf8?style=flat-square" alt="Release v2.1.10" /></a>
+    <a href="https://github.com/EBG-bg/spark_fix/releases/tag/v2.1.11-preview.1"><img src="https://img.shields.io/badge/Preview-v2.1.11--preview.1-f59e0b?style=flat-square" alt="Preview v2.1.11-preview.1" /></a>
     <img src="https://img.shields.io/badge/Minecraft-26.2%20Fabric-22c55e?style=flat-square" alt="Minecraft 26.2 Fabric" />
     <img src="https://img.shields.io/badge/Java-25-f59e0b?style=flat-square" alt="Java 25" />
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-CC0--1.0-64748b?style=flat-square" alt="License CC0-1.0" /></a>
@@ -19,8 +20,18 @@
 </div>
 
 > [!NOTE]
-> 本模组源自 `warmaislandfix`，最初用于 [沃玛岛服务器](https://www.warma.fans/mc)。未触发目标问题时尽量保持原版与原模组行为。本页说明 **2.1.10**，公开下载以 GitHub Releases 为准。
+> 本模组源自 `warmaislandfix`，最初用于 [沃玛岛服务器](https://www.warma.fans/mc)。未触发目标问题时尽量保持原版与原模组行为。本页说明 **2.1.11-preview.1 预览版**，稳定版为 **2.1.10**，公开下载以 GitHub Releases 为准。
 > 本项目为纯 AI 制作（README 仅做轻度人工调整），作者：**DianBing、Codex**。
+
+> [!WARNING]
+> **2.1.11-preview.1 为预览版，可能存在功能、界面、兼容性及数据处理问题。** 本次仅完成编译打包与安装包核对，未运行自动化回归或目标服务器实测。升级前请备份 `config/spark_fix/`、`config/spark_fix.properties` 及合影引用的截图；需要稳定使用可继续使用 2.1.10。
+
+### 2.1.11 预览版新增内容
+
+- **Collect Players**：增加皮肤合并与解除分组、愿望单、头颅位置列表与高亮、档案完整性检查和可选修复入口；补齐备份导入导出、撤销与失败重试反馈。
+- **精确集邮**：重复图片按实际像素去重；从已打开容器或背包中观察到头颅并取得对应图片后，自动标记该张皮肤。其他皮肤保持原状态，手动取消或忽略的决定会保留；玩家主列表的批量集邮确认继续独立工作。
+- **Structure Finder**：增加结构探索清单、收藏与备注，可单独删除已探索结构并恢复；改进扫描候选筛选、区块快照复用与缓存分片存储。
+- **性能与诊断**：减少皮肤历史重复读盘和解码，显示运行指标与物品贴图故障记录。诊断用于收集真实客户端证据，**不代表服务器缺失材质问题已经全部修复**。
 
 <a id="features"></a>
 ## ✨ 核心修复
@@ -46,7 +57,7 @@
 | 📖 **REI Recipe Bridge** | 向 REI 补充原版与服务器已解锁配方 | 独立开关控制原版配方 / 自动捕获；已启用桥接时，局内切换自动捕获即时生效，恢复历史无需重连；缓存分段压缩、后台异步恢复，支持「缓存整理」清理无用旧分段。 |
 | 📐 **投影设置** | 整合 Litematica 及附属配置面板 | 每行 1–5 张自适应卡片、右键收藏、拖拽排序、多关键词与自定义别名搜索、自制调色板与独立滚轮速度（最高 4×）。 |
 | 🧭 **Structure Finder** | 无需种子查找已加载地形中的原版结构 | 暂停菜单入口、50%–100% 相似度、暂停/继续与附近 9×9 补扫、失败区块自动重试、右下角进度条与 Xaero 路径点联动。 |
-| 🗂️ **Collect Players** | 收集指定服务器玩家皮肤与头颅（2.1.10） | 支持运行时 3D 模型预览（含双层帽层、ETF/EMF 兼容）、单张皮肤独立集邮/忽略标记、拖入图片导入合影、回收站与多服切换。 |
+| 🗂️ **Collect Players** | 收集指定服务器玩家皮肤与头颅（2.1.10 起） | 支持运行时 3D 模型预览（含双层帽层、ETF/EMF 兼容）、单张皮肤独立集邮/忽略标记、拖入图片导入合影、回收站与多服切换；预览版新增愿望单、皮肤合并、位置高亮和完整性检查。 |
 
 <details>
 <summary><strong>🗂️ 展开查看 Collect Players 详细用法与目录结构</strong></summary>
@@ -55,12 +66,16 @@
 2. **头颅自动关联与解绑**：背包、容器与准星指向的带归属头颅会自动建档；UUID 一致时上线补齐，仅有名称且本服 TAB 存在唯一同名账号时自动关联。在详情页手动「解除关联」后两份档案各自独立保留，列表不再提示「待确认」，但仍可在详情页手动重连。容器首次出现未集邮头颅时会弹窗询问是否全部标记。
 3. **3D 预览与单皮肤标记**：详情页与皮肤历史采用运行时 3D 玩家模型预览（可拖动旋转，检测 ETF 特性时优先 ETF，否则允许 EMF / FA+ 动画）。详情页可点击历史入口或按 **H** 查看换肤记录；设置中可关闭「显示皮肤原图（扩展图文件）」仅保留 3D 与纪念头像。在详情页与皮肤历史中可对**每张独立历史皮肤**单独标记「已集邮」或「已忽略」（带角标提示），**不影响主界面玩家的集邮进度与筛选结果**。合并档案中的标记同步到对应皮肤所属的头颅档案，解除关联后保留；取消决定也会保存，合入旧目录不会重新勾回。
 4. **备注、合影与回收站**：勾选集邮会冻结当时的纪念头像与日期；支持保存备注、选取 `screenshots/` 截图，或直接向详情页 / 合影选择页**拖入本地图片**自动导入为 PNG。移入回收站后不会在重遇时自动恢复，可随时从回收站还原。
-5. **目录结构（`config/spark_fix/collected/`）**：
+5. **皮肤合并与愿望单（预览版）**：详情页与历史页可选择代表皮肤、合并记录、查看成员或解除分组，原图片继续保留；愿望单可跟踪玩家上线、指定皮肤或新皮肤，支持忽略、静音与冷却设置。
+6. **头颅位置（预览版）**：列表与详情页可查看观察到的存放位置并选择高亮。只记录客户端可见的背包、已打开容器和世界头颅；容器坐标可能来自开箱交互推测，离线记录不保证物品仍在原处。
+7. **完整性与迁移（预览版）**：支持完整档案 ZIP 导入导出、完整性检查、选定问题修复及部分失败提示。修复前保留备份，缺失合影无法自动重建；导入导出后的资料仍建议在目标客户端核对。
+8. **目录结构（`config/spark_fix/collected/`）**：
    - `servers.json`：服务器地址、目录映射、地址别名与上次选择（支持整目录复制迁移与链条按钮重连旧档案）。
    - `<服务器目录>/players.json` & `server-icon.png`：玩家索引、集邮/忽略状态（含单皮肤标记）、头颅关联与服务器图标。
    - `<服务器目录>/*.skin.png` / `*.head.png` / `*.tab.png` / `*.skull.*.png` / `*.stamp.png`：自动保存的皮肤原图、3D 预览、TAB 头像与集邮快照。
    - `<服务器目录>/history/<玩家Key>/`：每次换肤的历史原图与预览。
    - `<服务器目录>/meta/` 与 `history/<玩家Key>/meta/`：统一存放 `.skin-model`、`.skull-model`、`.checksum`、`.model` 等不可预览的内部元数据文件。旧版本平铺文件打开时自动整理；同名内容冲突时保留两份并记录日志，读取时校验匹配实际图片，避免丢失资料。
+   - `<服务器目录>/skin-merges.json`、`head-locations.json`、`wishlist.json`、`wishlist-events.json`、`skin-sources.json`：预览版的皮肤分组、位置、愿望单及图片来源记录，随完整 collected ZIP 迁移。
 
 </details>
 
@@ -75,6 +90,7 @@
   - **埋藏的宝藏**：校验区块内 `X/Z=9` 箱子位置与下方石材及周围两层 124 格地形（不随相似度放宽）。
   - **踪迹废墟 / 化石**：兼容风化、氧化与矿石覆盖；天然陶瓦层不会单独触发。
 - **高亮与缓存**：单组高亮保留 1 小时，最多同时显示 256 组；多片段大型结构按距离约束自动合并。扫描缓存压缩保存在 `config/spark_fix/structure-scan-cache/`（含 `.history.jsonl.gz` 历史记录），无关模组升级不失效。
+- **探索清单（预览版）**：在 Structure Finder 设置中管理已探索状态、收藏与备注，支持单独删除已探索项及恢复。探索清单独立保存在 `.exploration.json`，不会随高亮到期消失；备份或清理扫描缓存时请保留该文件。
 
 </details>
 
@@ -109,7 +125,8 @@
 <a id="install"></a>
 ## ⬇️ 下载与安装
 
-- **公开版下载**：[spark_fix-2.1.10.jar](https://github.com/EBG-bg/spark_fix/releases/download/v2.1.10/spark_fix-2.1.10.jar) · [GitHub Releases](https://github.com/EBG-bg/spark_fix/releases)
+- **预览版下载（可能存在问题）**：[spark_fix-2.1.11-preview.1.jar](https://github.com/EBG-bg/spark_fix/releases/download/v2.1.11-preview.1/spark_fix-2.1.11-preview.1.jar)
+- **稳定版下载**：[spark_fix-2.1.10.jar](https://github.com/EBG-bg/spark_fix/releases/download/v2.1.10/spark_fix-2.1.10.jar) · [GitHub Releases](https://github.com/EBG-bg/spark_fix/releases)
 - **环境要求**：**Java 25** · **Minecraft 26.2** · **Fabric Loader `>= 0.19.3`** · 对应版本 **Fabric API**
 
 1. 将 `spark_fix` JAR 放入客户端 `mods/` 目录。
@@ -125,6 +142,8 @@
 | `config/spark_fix.properties` | 主开关、整合开关、滚动灵敏度、Collect Players 与 Structure Finder 基础设置 |
 | `config/spark_fix/collected/` | Collect Players 各服务器档案、皮肤原图、`history/` 与 `meta/` 元数据 |
 | `config/spark_fix/structure-scan-cache/` | Structure Finder 区块扫描完成缓存与历史发现记录 |
+| `config/spark_fix/structure-scan-cache/<世界>/<维度>.exploration.json` | 独立保存的结构探索状态、收藏、备注与删除记录；不在 Collect Players ZIP 中 |
+| `config/spark_fix/diagnostics/item-texture-faults.json` | 物品贴图异常观察记录 |
 | `config/spark_fix/printer-settings.json` | 投影打印机多版本分支配置 |
 | `config/spark_fix/常用别名_自定义.json` | 投影设置自定义名称与搜索别名 |
 
@@ -155,12 +174,14 @@
 .\gradlew.bat build
 ```
 
-构建产物位于 `build/libs/spark_fix-2.1.10.jar`。
+当前预览分支构建产物位于 `build/libs/spark_fix-2.1.11-preview.1.jar`。
 
 ## 📄 许可证
 
 本项目基于 [CC0 1.0 Universal](LICENSE) 发布。
 
 ## 🌐 English Summary
+
+**2.1.11-preview.1 is a prerelease and may contain bugs**, including UI, compatibility and data-handling issues. It adds skin grouping, wishlist management, observed skull locations and highlighting, archive integrity tools, a structure exploration checklist, and performance/diagnostic improvements. Only compilation, packaging and package metadata were checked; automated regression and target-server testing have not been completed. Back up your collection, settings and referenced photos before trying it. Version 2.1.10 remains the stable release.
 
 **spark_fix** is a Fabric client compatibility-fix and utility suite for **Minecraft 26.2** (Java 25, Fabric Loader 0.19.3+), evolved from `warmaislandfix`. It fixes vanilla/mod edge cases (singleplayer exit hangs, boat item usage, TabTPS exit threads, ALI stalls, Chat Patches codecs, waypoint/locator bugs, Axiom Chinese labels/fonts, Iris 1.11.2 GUI item atlas depth, REI transfer/fallback, and printer freezes) and bundles optional modules: **adofaigo**, **REI Recipe Bridge**, **Better Litematica Settings**, **Structure Finder**, and **Collect Players** (3D player previews with ETF/EMF compatibility, per-skin stamped/ignored marks, drag-and-drop commemorative photos, and clean `meta/` metadata folders). Released under **CC0-1.0**.

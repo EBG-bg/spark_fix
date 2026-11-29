@@ -27,22 +27,27 @@ final class DiagnosticsScreen extends Screen {
     private static final DateTimeFormatter EXPORT_TIME = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss", Locale.ROOT)
             .withZone(ZoneId.systemDefault());
 
-    private enum Tab { TEXTURE, PERFORMANCE }
+    private static final DateTimeFormatter FAULT_TIME = DateTimeFormatter.ofPattern("MM-dd HH:mm:ss", Locale.ROOT)
+            .withZone(ZoneId.systemDefault());
+
+    private enum Tab { TEXTURE, FAULTS, PERFORMANCE }
 
     private final Screen parent;
     private Tab activeTab = Tab.TEXTURE;
     private boolean issuesOnly = true;
     private ItemTextureDiagnostics.Snapshot textureSnapshot;
+    private List<TextureFaultJournal.Fault> faultEntries = List.of();
     private RuntimeMetrics.Snapshot metricsSnapshot;
     private final List<EntryRow> rows = new ArrayList<>();
     private Component statusBanner = Component.empty();
     private int statusColor = IntegrationSettingsStyle.SECONDARY;
     private Path lastExportPath;
+    private Path lastFaultExportPath;
     private int panelLeft, panelWidth, viewportTop, viewportBottom, maxScroll, metricTicks;
     private double scroll, targetScroll;
     private long lastFrame;
     private boolean draggingScroll;
-    private Button textureTabBtn, perfTabBtn, exportBtn, refreshBtn;
+    private Button textureTabBtn, faultsTabBtn, perfTabBtn, exportBtn, retrySaveBtn, refreshBtn;
 
     DiagnosticsScreen(Screen parent) {
         super(Component.translatable("config.spark_fix.diagnostics.title"));
@@ -61,12 +66,15 @@ final class DiagnosticsScreen extends Screen {
         int right = left + contentWidth;
 
         int tabY = 38;
-        int tabWidth = Math.min(140, (contentWidth - 10) / 2);
+        int tabWidth = Math.max(1, Math.min(136, (contentWidth - 12) / 3));
         textureTabBtn = addRenderableWidget(new SettingsButton(left, tabY, tabWidth, 20,
                 Component.translatable("config.spark_fix.diagnostics.texture.tab"), () -> switchTab(Tab.TEXTURE)));
-        perfTabBtn = addRenderableWidget(new SettingsButton(left + tabWidth + 6, tabY, tabWidth, 20,
+        faultsTabBtn = addRenderableWidget(new SettingsButton(left + tabWidth + 6, tabY, tabWidth, 20,
+                Component.translatable("gui.spark_fix.diagnostics.fault_tab"), () -> switchTab(Tab.FAULTS)));
+        perfTabBtn = addRenderableWidget(new SettingsButton(left + (tabWidth + 6) * 2, tabY, tabWidth, 20,
                 Component.translatable("config.spark_fix.diagnostics.performance.tab"), () -> switchTab(Tab.PERFORMANCE)));
         textureTabBtn.active = activeTab != Tab.TEXTURE;
+        faultsTabBtn.active = activeTab != Tab.FAULTS;
         perfTabBtn.active = activeTab != Tab.PERFORMANCE;
 
         int subBarY = tabY + 26;
@@ -83,20 +91,27 @@ final class DiagnosticsScreen extends Screen {
             addRenderableWidget(filter);
             viewportTop = subBarY + 24 + font.lineHeight * 2 + 6;
         } else {
-            viewportTop = subBarY + font.lineHeight * 2 + 6;
+            viewportTop = subBarY + font.lineHeight * 2 + 10;
         }
 
         viewportBottom = Math.max(viewportTop + 20, height - 46);
         int footerY = height - 32;
-        int btnCount = activeTab == Tab.TEXTURE ? 3 : 2;
-        int btnWidth = Math.max(1, Math.min(126, (contentWidth - (btnCount - 1) * 6) / btnCount));
+        int btnCount = activeTab == Tab.FAULTS ? 4 : activeTab == Tab.TEXTURE ? 3 : 2;
+        int btnWidth = Math.max(1, Math.min(120, (contentWidth - (btnCount - 1) * 6) / btnCount));
         refreshBtn = addRenderableWidget(new SettingsButton(left, footerY, btnWidth, 20,
                 Component.translatable("gui.spark_fix.patch_monitor.refresh"), this::refreshNow));
         if (activeTab == Tab.TEXTURE) {
             exportBtn = addRenderableWidget(new SettingsButton(left + btnWidth + 6, footerY, btnWidth, 20,
                     Component.translatable("config.spark_fix.diagnostics.texture.export"), this::exportSnapshot));
+            retrySaveBtn = null;
+        } else if (activeTab == Tab.FAULTS) {
+            exportBtn = addRenderableWidget(new SettingsButton(left + btnWidth + 6, footerY, btnWidth, 20,
+                    Component.translatable("gui.spark_fix.diagnostics.fault_export"), this::exportFaultJournal));
+            retrySaveBtn = addRenderableWidget(new SettingsButton(left + (btnWidth + 6) * 2, footerY, btnWidth, 20,
+                    Component.translatable("gui.spark_fix.diagnostics.fault_retry_save"), this::retryFaultSave));
         } else {
             exportBtn = null;
+            retrySaveBtn = null;
         }
         addRenderableWidget(new SettingsButton(right - btnWidth, footerY, btnWidth, 20,
                 Component.translatable("config.spark_fix.done"), this::onClose));
@@ -119,6 +134,8 @@ final class DiagnosticsScreen extends Screen {
     private void refreshNow() {
         if (activeTab == Tab.TEXTURE) {
             textureSnapshot = ItemTextureDiagnostics.snapshot();
+        } else if (activeTab == Tab.FAULTS) {
+            faultEntries = TextureFaultJournal.faults();
         } else {
             metricsSnapshot = RuntimeMetrics.snapshot();
         }
@@ -152,10 +169,84 @@ final class DiagnosticsScreen extends Screen {
         if (exportBtn != null) exportBtn.active = false;
     }
 
+    private void exportFaultJournal() {
+        BackendOperations.State op = BackendOperations.state("diagnostic.faults.export");
+        if (op.loading()) return;
+        Path dir = FabricLoader.getInstance().getConfigDir().resolve("spark_fix").resolve("diagnostics");
+        String base = "item-texture-faults-" + EXPORT_TIME.format(Instant.now());
+        Path target = dir.resolve(base + ".json");
+        int suffix = 1;
+        while (Files.exists(target)) {
+            target = dir.resolve(base + "-" + (suffix++) + ".json");
+        }
+        final Path chosen = target;
+        lastFaultExportPath = chosen;
+        updateStatusFromOperation();
+        TextureFaultJournal.export(chosen).whenComplete((path, failure) -> {
+            if (minecraft != null) {
+                minecraft.execute(() -> {
+                    if (path != null) lastFaultExportPath = path;
+                    updateStatusFromOperation();
+                });
+            }
+        });
+        updateStatusFromOperation();
+    }
+
+    private void retryFaultSave() {
+        BackendOperations.State op = BackendOperations.state("diagnostic.faults.save");
+        if (op.loading()) return;
+        TextureFaultJournal.retrySave().whenComplete((path, failure) -> {
+            if (minecraft != null) {
+                minecraft.execute(() -> {
+                    faultEntries = TextureFaultJournal.faults();
+                    updateStatusFromOperation();
+                    rebuildRows();
+                });
+            }
+        });
+        updateStatusFromOperation();
+    }
+
     private void updateStatusFromOperation() {
-        if (activeTab != Tab.TEXTURE) {
+        if (activeTab == Tab.PERFORMANCE) {
             statusBanner = Component.translatable("config.spark_fix.diagnostics.performance.notice");
             statusColor = IntegrationSettingsStyle.SECONDARY;
+            return;
+        }
+        if (activeTab == Tab.FAULTS) {
+            BackendOperations.State loadState = BackendOperations.state("diagnostic.faults.load");
+            BackendOperations.State saveState = BackendOperations.state("diagnostic.faults.save");
+            BackendOperations.State exportState = BackendOperations.state("diagnostic.faults.export");
+            if (exportState.phase() == BackendOperations.Phase.RUNNING) {
+                statusBanner = Component.translatable("config.spark_fix.operation.running");
+                statusColor = IntegrationSettingsStyle.ACCENT;
+            } else if (exportState.phase() == BackendOperations.Phase.SUCCEEDED && lastFaultExportPath != null) {
+                String fileName = lastFaultExportPath.getFileName() != null
+                        ? lastFaultExportPath.getFileName().toString() : "item-texture-faults.json";
+                statusBanner = Component.translatable("gui.spark_fix.diagnostics.fault_export_ok", fileName);
+                statusColor = IntegrationSettingsStyle.SUCCESS;
+            } else if (exportState.phase() == BackendOperations.Phase.FAILED) {
+                statusBanner = Component.translatable("gui.spark_fix.diagnostics.fault_export_failed",
+                        BackendOperationText.errorText(exportState.errorCode()));
+                statusColor = IntegrationSettingsStyle.CONTROL_ERROR;
+            } else if (loadState.phase() == BackendOperations.Phase.FAILED) {
+                statusBanner = Component.translatable("gui.spark_fix.diagnostics.fault_load_failed");
+                statusColor = IntegrationSettingsStyle.CONTROL_ERROR;
+            } else if (saveState.phase() == BackendOperations.Phase.FAILED) {
+                statusBanner = Component.translatable("gui.spark_fix.diagnostics.fault_save_failed",
+                        BackendOperationText.errorText(saveState.errorCode()));
+                statusColor = IntegrationSettingsStyle.CONTROL_ERROR;
+            } else {
+                statusBanner = Component.translatable("gui.spark_fix.diagnostics.fault_scope");
+                statusColor = IntegrationSettingsStyle.SECONDARY;
+            }
+            if (exportBtn != null) exportBtn.active = !exportState.loading();
+            if (retrySaveBtn != null) {
+                boolean loadCorrupted = loadState.phase() == BackendOperations.Phase.FAILED;
+                retrySaveBtn.visible = saveState.phase() == BackendOperations.Phase.FAILED && !loadCorrupted;
+                retrySaveBtn.active = retrySaveBtn.visible && !saveState.loading();
+            }
             return;
         }
         BackendOperations.State state = BackendOperations.state("diagnostic.export");
@@ -199,6 +290,8 @@ final class DiagnosticsScreen extends Screen {
             if (exportBtn != null && exportBtn.active == state.loading()) {
                 updateStatusFromOperation();
             }
+        } else if (activeTab == Tab.FAULTS) {
+            updateStatusFromOperation();
         }
     }
 
@@ -251,6 +344,66 @@ final class DiagnosticsScreen extends Screen {
                         Component.literal(item.item() + (item.model() != null ? " [" + item.model() + "]" : "")),
                         Component.literal(detail.toString()),
                         hasMissing ? IntegrationSettingsStyle.CONTROL_ERROR : IntegrationSettingsStyle.MUTED, offset);
+            }
+        } else if (activeTab == Tab.FAULTS) {
+            if (faultEntries.isEmpty()) {
+                boolean loadFailed = BackendOperations.state("diagnostic.faults.load").phase() == BackendOperations.Phase.FAILED;
+                offset = addRow(
+                        Component.translatable(loadFailed
+                                ? "gui.spark_fix.diagnostics.fault_load_failed_title"
+                                : "gui.spark_fix.diagnostics.fault_empty_title"),
+                        Component.translatable(loadFailed
+                                ? "gui.spark_fix.diagnostics.fault_load_failed"
+                                : "gui.spark_fix.diagnostics.fault_empty_body"),
+                        loadFailed ? IntegrationSettingsStyle.CONTROL_ERROR : IntegrationSettingsStyle.SECONDARY, offset);
+            } else {
+                offset = addRow(
+                        Component.translatable("gui.spark_fix.diagnostics.fault_summary_title"),
+                        Component.translatable("gui.spark_fix.diagnostics.fault_summary_body", faultEntries.size()),
+                        IntegrationSettingsStyle.TITLE, offset);
+                for (TextureFaultJournal.Fault fault : faultEntries) {
+                    var item = fault.current();
+                    String heading = "[" + BackendOperationText.textureFaultKindText(fault.kind()).getString() + "] "
+                            + item.item() + (item.model() != null ? " (" + item.model() + ")" : "");
+                    StringBuilder body = new StringBuilder();
+                    body.append(Component.translatable("gui.spark_fix.diagnostics.fault_meta",
+                            fault.generation(), fault.observations(),
+                            FAULT_TIME.format(Instant.ofEpochMilli(fault.firstSeen())),
+                            FAULT_TIME.format(Instant.ofEpochMilli(fault.lastSeen()))).getString());
+                    if (fault.kind() == TextureFaultJournal.Kind.MISSING_QUAD_SPRITE) {
+                        List<String> missingSprites = item.quadSprites().stream()
+                                .filter(ItemTextureDiagnostics.Sprite::missing)
+                                .map(ItemTextureDiagnostics.Sprite::id)
+                                .limit(4)
+                                .toList();
+                        if (!missingSprites.isEmpty()) {
+                            body.append("\n").append(Component.translatable("gui.spark_fix.diagnostics.fault_missing_sprites",
+                                    String.join(", ", missingSprites)).getString());
+                        }
+                    } else if (fault.previous() != null) {
+                        body.append("\n").append(Component.translatable("gui.spark_fix.diagnostics.fault_reload_drop",
+                                fault.previous().layers(), fault.previous().quadSprites().size(), item.layers()).getString());
+                    }
+                    if (fault.currentPacks() != null && !fault.currentPacks().isEmpty()) {
+                        int shown = Math.min(4, fault.currentPacks().size());
+                        String packs = String.join(" -> ", fault.currentPacks().subList(0, shown))
+                                + (fault.currentPacks().size() > shown ? " … (+" + (fault.currentPacks().size() - shown) + ")" : "");
+                        body.append("\n").append(Component.translatable("gui.spark_fix.diagnostics.fault_packs", packs).getString());
+                    }
+                    if (fault.versions() != null && !fault.versions().isEmpty()) {
+                        String versions = fault.versions().entrySet().stream()
+                                .limit(5)
+                                .map(e -> e.getKey() + "=" + e.getValue())
+                                .reduce((a, b) -> a + ", " + b).orElse("");
+                        body.append("\n").append(Component.translatable("gui.spark_fix.diagnostics.fault_versions", versions).getString());
+                    }
+                    offset = addRow(
+                            Component.literal(heading),
+                            Component.literal(body.toString()),
+                            fault.kind() == TextureFaultJournal.Kind.MISSING_QUAD_SPRITE
+                                    ? IntegrationSettingsStyle.CONTROL_ERROR : IntegrationSettingsStyle.WARNING,
+                            offset);
+                }
             }
         } else if (activeTab == Tab.PERFORMANCE && metricsSnapshot != null) {
             if (metricsSnapshot.gauges().isEmpty() && metricsSnapshot.timings().isEmpty()) {

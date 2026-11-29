@@ -1,35 +1,32 @@
-# spark_fix 2.1.10
+# spark_fix 2.1.11 预览版 1
 
-这次更新加入 **Collect Players 玩家集邮档案**，补齐坐船交互与 REI 历史配方恢复，并改进配置保存和界面操作。
+> [!WARNING]
+> **这是预览版，可能存在功能、界面、兼容性及数据处理问题。** 本次根据新交付压缩包构建，仅完成编译打包与安装包核对，尚未运行自动化回归或目标服务器实测。升级前请备份 `config/spark_fix/`、`config/spark_fix.properties` 及合影引用的截图；需要稳定使用可继续使用 2.1.10。
 
-## 玩家集邮与皮肤档案
+## 新增与改进
 
-- 分服务器保存玩家账号名、TAB 显示名、皮肤原图和换肤历史，支持多服切换与离线查看。
-- 优先收集服务器提供或游戏已经加载的皮肤，兼容第三方皮肤站；资料不足时保留名字及可用头像。
-- 背包、容器和准星指向的头颅可自动建档并关联玩家；容器发现未集邮头颅时先询问，再批量勾选。
-- 支持集邮、忽略、备注、合影与回收站；每张历史皮肤也可独立标记，解除关联或合并旧目录后保留决定。
-- 支持带帽层的 3D 预览、拖动旋转、皮肤原图开关与 ETF / EMF 兼容；详情页按 **H** 查看皮肤历史，可直接拖入图片添加合影。
-- 改善目录迁移、HD 头像采样与元数据整理，同名冲突保留资料，保存失败可重试。
+- **皮肤合并与精确集邮**：相同图片自动去重，支持手动合并、选择代表图、查看成员与解除分组，保留原图；背包或已打开容器中观察到的头颅会在获取对应图片后自动标记该张皮肤，其他皮肤与手动取消、忽略决定保持原状态。玩家主列表的批量集邮仍需确认。
+- **头颅位置与高亮**：查看已观察到的存放位置并选择高亮，区分真实命中与开箱推测位置；不读取未打开箱子，离线记录不保证物品仍在原处。
+- **愿望单**：跟踪玩家上线、指定皮肤或新皮肤，提供通知列表、忽略、静音及冷却设置。
+- **档案管理**：接入完整 ZIP 导入导出、关联撤销、完整性检查与选定修复；失败可重试，修复会保留备份并列出未解决项目。
+- **结构探索清单**：支持已探索状态、收藏与备注，可单独删除已探索结构并恢复；探索记录独立于临时高亮保存。
+- **性能优化**：减少皮肤历史重复读盘和解码，改进区块快照复用、候选筛选、触发块索引及缓存分片与摘要去重。
+- **贴图诊断**：接入异常记录、导出、重试与运行指标。用于分析目标服务器实际问题，**不代表缺失贴图已经全部修复**。
 
-## 修复与操作改进
+## 下载与安装
 
-- **坐船交互**：补齐物品、烟花、方块和实体交互。
-- **REI**：修复已解锁配方在回退或重载后无法打开；已启用桥接时，局内打开自动捕获即可恢复历史，无需重连。
-- **Structure Finder / Xaero**：退出后保留扫描暂停状态，路径点名称与提示跟随客户端语言。
-- **adofaigo**：右键单击打开详细设置，一次右键长按并拖动即可调整延迟。
-- **设置与保存**：改进浮动标签、列表反馈及历史页操作；保存失败回滚。打印机归档失败时保留原主配置。
-- **Iris 兼容**：修复 Iris 1.11.2 的 GUI 物品图集深度冲突，修正可选补丁状态统计；安装模组即可使用，不附带自制资源包。
+安装附件 **`spark_fix-2.1.11-preview.1.jar`**。需要 **Minecraft 26.2 · Fabric Loader 0.19.3+ · Fabric API · Java 25**，仅安装在客户端。
 
-## 安装与升级
+替换旧的 `spark_fix` JAR，保留配置。`owo-lib` 为可选界面依赖；REI、Xaero、ETF / EMF 等功能需要相应模组。Collect Players 从暂停菜单中 Structure Finder 旁的头像按钮进入。
 
-需要 **Minecraft 26.2 · Fabric Loader 0.19.3+ · Fabric API · Java 25**，仅客户端安装。`owo-lib` 为可选界面依赖；REI、Xaero、ETF / EMF 功能需要相应模组。
+Collect Players ZIP 包含集邮档案和对应迁移资料；结构探索清单位于 `config/spark_fix/structure-scan-cache/` 下的 `.exploration.json`，不在集邮 ZIP 中，请单独保留。
 
-替换旧 JAR 并保留 `config/`。跨实例迁移集邮资料时复制完整 `config/spark_fix/collected/`，以及 `screenshots/` 中被合影引用的图片。启用 Collect Players 后，从暂停菜单中 Structure Finder 旁的头像按钮进入。
+## 验证与反馈
 
-完整说明见 [README.md](https://github.com/EBG-bg/spark_fix/blob/v2.1.10/README.md)，详细改动见 [CHANGELOG.md](https://github.com/EBG-bg/spark_fix/blob/v2.1.10/CHANGELOG.md)。
+本次只完成 Gradle Wrapper JAR 构建、安装包元数据及打包内容核对，**没有运行自动化测试，也没有启动游戏或本地服务器**。服务器资源包材质、光影重载、ETF / EMF / FA+ 动画、实际操作与迁移效果仍需在目标实例验证。
 
-## 验证范围
+遇到问题请附上复现步骤、`latest.log`，以及补丁监视或贴图诊断导出的信息。
 
-已完成 Gradle 构建、离线回归及安装包完整性检查。服务器资源包材质、光影重载、ETF / FA+ 动画和实际鼠标操作仍以目标客户端实测为准。
+完整说明见 [README.md](https://github.com/EBG-bg/spark_fix/blob/v2.1.11-preview.1/README.md)，详细改动见 [CHANGELOG.md](https://github.com/EBG-bg/spark_fix/blob/v2.1.11-preview.1/CHANGELOG.md)。
 
-已知问题：详情页皮肤历史读取失败时可能显示为空，错误提示仍待完善。
+**English:** This is a **2.1.11-preview.1 prerelease and may contain bugs**. It includes the new frontend delivery, collection management, skin grouping, skull-location highlighting, a structure exploration checklist, and performance/diagnostic improvements. Only compilation, packaging and package metadata were checked; automated regression and in-game testing were not run. Back up your data before trying it. Version 2.1.10 remains the stable release.

@@ -27,7 +27,7 @@ final class CollectSkinHistoryScreen extends Screen {
     private CollectedPlayerTextures textures;
     private CollectedPlayerModelPreview modelPreview;
     private List<CollectedSkinHistory.Entry> entries = List.of();
-    private Button prev, viewButton, next, stampButton, ignoreButton;
+    private Button prev, viewButton, next, stampButton, ignoreButton, mergeButton;
     private int current;
     private int panelLeft, panelWidth, imageSize, imageTop, footerY, markRowY;
     private static boolean prefer3dView;
@@ -55,15 +55,19 @@ final class CollectSkinHistoryScreen extends Screen {
         markRowY = footerY - 26;
         imageSize = Math.max(1, Math.min(148, Math.min(panelWidth - 32, height - 160)));
         imageTop = Math.max(38, (markRowY - 38 - imageSize - 28) / 2 + 38);
-        int markGap = 6;
-        int markWidth = Math.max(1, Math.min(130, (panelWidth - markGap) / 2));
-        int markLeft = width / 2 - markWidth - markGap / 2;
+        int markGap = 5;
+        int markWidth = Math.max(1, Math.min(110, (panelWidth - markGap * 2) / 3));
+        int totalMarkW = markWidth * 3 + markGap * 2;
+        int markLeft = width / 2 - totalMarkW / 2;
         stampButton = addRenderableWidget(new SettingsButton(markLeft, markRowY, markWidth, 18,
                 text("skin_mark_stamp_btn"), () -> toggleSkinMark(CollectedPlayerStore.SkinMark.STAMPED)));
         stampButton.setTooltip(Tooltip.create(text("skin_mark_stamp_hint")));
         ignoreButton = addRenderableWidget(new SettingsButton(markLeft + markWidth + markGap, markRowY, markWidth, 18,
                 text("skin_mark_ignore_btn"), () -> toggleSkinMark(CollectedPlayerStore.SkinMark.IGNORED)));
         ignoreButton.setTooltip(Tooltip.create(text("skin_mark_ignore_hint")));
+        mergeButton = addRenderableWidget(new SettingsButton(markLeft + (markWidth + markGap) * 2, markRowY, markWidth, 18,
+                text("skin_merge_open"), this::openSkinMerge));
+        mergeButton.setTooltip(Tooltip.create(text("skin_merge_open_hint")));
 
         int gap = panelWidth >= 200 ? 4 : 2;
         int buttonWidth = Math.max(1, (panelWidth - gap * 3) / 4);
@@ -130,6 +134,15 @@ final class CollectSkinHistoryScreen extends Screen {
         collector.setSkinMark(minecraft, server, player, entry.markKey(), next);
         update();
     }
+    private void openSkinMerge() {
+        if (loading || deleted || entries.isEmpty()) return;
+        minecraft.setScreenAndShow(new CollectSkinMergeScreen(this, server, player, entries, updated -> {
+            entries = updated == null ? List.of() : updated;
+            current = Math.min(current, Math.max(0, entries.size() - 1));
+            rawView = resolveRawView(currentSkin() != null, prefer3dView, SparkFixConfig.collectPlayersShowOriginalSkin());
+        }));
+    }
+
     private void update() {
         boolean allowOriginal = SparkFixConfig.collectPlayersShowOriginalSkin();
         prev.active = !loading && current > 0;
@@ -141,8 +154,8 @@ final class CollectSkinHistoryScreen extends Screen {
         boolean hasEntry = !loading && !failed && entry != null;
         boolean canMark = hasEntry && !deleted && !collector.stampPending(server, player.key());
         var mark = entry == null ? null : player.skinMark(entry.markKey());
-        stampButton.visible = ignoreButton.visible = hasEntry;
-        stampButton.active = ignoreButton.active = canMark;
+        stampButton.visible = ignoreButton.visible = mergeButton.visible = hasEntry;
+        stampButton.active = ignoreButton.active = mergeButton.active = canMark;
         stampButton.setMessage(text(mark == CollectedPlayerStore.SkinMark.STAMPED ? "skin_mark_stamped_btn" : "skin_mark_stamp_btn"));
         ignoreButton.setMessage(text(mark == CollectedPlayerStore.SkinMark.IGNORED ? "skin_mark_ignored_btn" : "skin_mark_ignore_btn"));
     }

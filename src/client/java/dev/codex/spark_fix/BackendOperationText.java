@@ -18,13 +18,17 @@ final class BackendOperationText {
             case "skin_not_found", "skin_access_denied", "skin_rate_limited", "skin_host_unavailable",
                     "skin_http_rejected", "skin_dns_failed", "skin_timeout", "skin_source_unavailable",
                     "skin_save_failed" -> "config.spark_fix.collect.skin_status.error." + normalized;
-            case "archive_preview_stale", "archive_preview_expired", "undo_conflict",
-                    "diagnostic_export_running" -> "config.spark_fix.operation.error." + normalized;
+            case "archive_preview_stale", "archive_preview_expired", "archive_import_running", "undo_conflict",
+                    "diagnostic_export_running", "diagnostic_not_ready", "diagnostic_journal_unreadable",
+                    "skin_merge_stale", "player_deleted", "location_stale",
+                    "structure_not_explored", "structure_stale",
+                    "wishlist_rule_limit", "collection_metadata_limit",
+                    "integrity_report_expired", "integrity_report_stale", "integrity_source_changed",
+                    "integrity_not_repairable", "integrity_batch_limit", "integrity_unsafe_file",
+                    "integrity_too_large", "network_disabled" -> "config.spark_fix.operation.error." + normalized;
             default -> "config.spark_fix.operation.error.generic";
         };
-        return key.endsWith(".generic")
-                ? Component.translatable(key)
-                : Component.translatable(key);
+        return Component.translatable(key);
     }
 
     static Component skinPhaseText(CollectPlayers.SkinPhase phase) {
@@ -45,6 +49,26 @@ final class BackendOperationText {
     static Component conflictKindText(String kind) {
         String normalized = kind == null ? "unknown" : kind.toLowerCase(Locale.ROOT);
         return Component.translatable("config.spark_fix.collect.import.conflict." + normalized);
+    }
+
+    static Component wishlistReasonText(CollectionWishlist.Reason reason) {
+        return Component.translatable("gui.spark_fix.collect_players.wishlist_reason_"
+                + reason.name().toLowerCase(Locale.ROOT));
+    }
+
+    static Component headLocationKindText(CollectedHeadLocations.Kind kind) {
+        return Component.translatable("gui.spark_fix.collect_players.location_kind_"
+                + kind.name().toLowerCase(Locale.ROOT));
+    }
+
+    static Component integrityKindText(CollectionIntegrity.Kind kind) {
+        return Component.translatable("gui.spark_fix.collect_players.integrity_kind_"
+                + kind.name().toLowerCase(Locale.ROOT));
+    }
+
+    static Component textureFaultKindText(TextureFaultJournal.Kind kind) {
+        return Component.translatable("gui.spark_fix.diagnostics.fault_kind_"
+                + kind.name().toLowerCase(Locale.ROOT));
     }
 
     static Component metricLabel(String key) {
