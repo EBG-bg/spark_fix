@@ -34,6 +34,10 @@ final class CollectedPlayerSkin {
     private static final Pattern CACHE_TEXTURE = Pattern.compile("skins/[0-9a-f]{40}");
     private static final Pattern DEFAULT_TEXTURE = Pattern.compile("textures/entity/player/(wide|slim)/(alex|ari|efe|kai|makena|noor|steve|sunny|zuri)\\.png");
     private static final int MAX_PROFILE_BYTES = 32 * 1024;
+    private record SuppliedSkin(String url, PlayerModelType model) { }
+    private static final SuppliedSkin NO_SUPPLIED_SKIN = new SuppliedSkin(null, null);
+    private static final java.util.LinkedHashMap<String, SuppliedSkin> SUPPLIED_SKINS = new java.util.LinkedHashMap<>(128, .75f, true);
+    private static int suppliedCharacters;
 
     private CollectedPlayerSkin() { }
 
@@ -215,44 +219,59 @@ final class CollectedPlayerSkin {
     }
 
     static String suppliedUrl(GameProfile profile) {
-        for (var skin : suppliedSkins(profile)) {
-            var url = skin.get("url");
-            if (url == null || !url.isJsonPrimitive() || !url.getAsJsonPrimitive().isString()) continue;
-            String value = url.getAsString();
-            if (CollectedSkinDownload.supported(resolve(null, value))) return value;
+        for (var property : profile.properties().get("textures")) {
+            String url = suppliedSkin(property.value()).url();
+            if (url != null) return url;
         }
         return null;
     }
 
     static PlayerModelType suppliedModel(GameProfile profile) {
-        for (var skin : suppliedSkins(profile)) {
-            var metadata = skin.get("metadata");
-            if (metadata == null || !metadata.isJsonObject()) continue;
-            var model = metadata.getAsJsonObject().get("model");
-            if (model == null || !model.isJsonPrimitive() || !model.getAsJsonPrimitive().isString()) continue;
-            if ("slim".equalsIgnoreCase(model.getAsString())) return PlayerModelType.SLIM;
-            if ("wide".equalsIgnoreCase(model.getAsString())) return PlayerModelType.WIDE;
+        for (var property : profile.properties().get("textures")) {
+            PlayerModelType model = suppliedSkin(property.value()).model();
+            if (model != null) return model;
         }
         return null;
     }
 
-    private static java.util.List<com.google.gson.JsonObject> suppliedSkins(GameProfile profile) {
-        var skins = new java.util.ArrayList<com.google.gson.JsonObject>();
-        for (var property : profile.properties().get("textures")) {
-            if (property.value().length() > MAX_PROFILE_BYTES) continue;
-            try {
-                var decoded = new String(Base64.getDecoder().decode(property.value()), StandardCharsets.UTF_8);
-                var root = JsonParser.parseString(decoded);
-                if (!root.isJsonObject()) continue;
-                var textures = root.getAsJsonObject().get("textures");
-                if (textures == null || !textures.isJsonObject()) continue;
-                var skin = textures.getAsJsonObject().get("SKIN");
-                if (skin != null && skin.isJsonObject()) skins.add(skin.getAsJsonObject());
-            } catch (JsonParseException | IllegalArgumentException malformed) {
-                // Ignore malformed server-supplied texture properties.
+    /** Cache immutable payload contents, not accounts or assumed skin-site URLs. */
+    private static synchronized SuppliedSkin suppliedSkin(String encoded) {
+        if (encoded.length() > MAX_PROFILE_BYTES) return NO_SUPPLIED_SKIN;
+        SuppliedSkin cached = SUPPLIED_SKINS.get(encoded);
+        if (cached != null) { RuntimeMetrics.add("collection.profile_cache_hits", 1); return cached; }
+        SuppliedSkin parsed = decodeSuppliedSkin(encoded);
+        RuntimeMetrics.add("collection.profile_decodes", 1);
+        SUPPLIED_SKINS.put(encoded, parsed); suppliedCharacters += encoded.length();
+        while (SUPPLIED_SKINS.size() > 1024 || suppliedCharacters > 512 * 1024)
+            suppliedCharacters -= SUPPLIED_SKINS.pollFirstEntry().getKey().length();
+        return parsed;
+    }
+
+    private static SuppliedSkin decodeSuppliedSkin(String encoded) {
+        try {
+            var root = JsonParser.parseString(new String(Base64.getDecoder().decode(encoded), StandardCharsets.UTF_8));
+            if (!root.isJsonObject()) return NO_SUPPLIED_SKIN;
+            var textures = root.getAsJsonObject().get("textures");
+            if (textures == null || !textures.isJsonObject()) return NO_SUPPLIED_SKIN;
+            var entry = textures.getAsJsonObject().get("SKIN");
+            if (entry == null || !entry.isJsonObject()) return NO_SUPPLIED_SKIN;
+            var skin = entry.getAsJsonObject(); var url = skin.get("url");
+            String value = url != null && url.isJsonPrimitive() && url.getAsJsonPrimitive().isString() ? url.getAsString() : null;
+            if (!CollectedSkinDownload.supported(resolve(null, value))) value = null;
+            PlayerModelType model = null;
+            var metadata = skin.get("metadata");
+            if (metadata != null && metadata.isJsonObject()) {
+                var shape = metadata.getAsJsonObject().get("model");
+                if (shape != null && shape.isJsonPrimitive() && shape.getAsJsonPrimitive().isString()) {
+                    if ("slim".equalsIgnoreCase(shape.getAsString())) model = PlayerModelType.SLIM;
+                    else if ("wide".equalsIgnoreCase(shape.getAsString())) model = PlayerModelType.WIDE;
+                }
             }
+            return new SuppliedSkin(value, model);
+        } catch (JsonParseException | IllegalArgumentException malformed) {
+            // Preserve the existing fallback for malformed server texture metadata.
+            return NO_SUPPLIED_SKIN;
         }
-        return skins;
     }
 
     static URI resolve(URI base, String text) {

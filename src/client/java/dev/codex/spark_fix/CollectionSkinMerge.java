@@ -13,21 +13,32 @@ final class CollectionSkinMerge {
     private CollectionSkinMerge() { }
 
     static Map<String, String> links(CollectedPlayerStore store, Server server, Player player, Player head) throws IOException {
+        return links(index(store, server), player, head);
+    }
+
+    /** One metadata pass per observation batch, instead of one full read per rule. */
+    static Map<String, Map<String, String>> index(CollectedPlayerStore store, Server server) throws IOException {
         var all = CollectionSidecar.read(store, server, FILE, Link.class);
-        var links = new LinkedHashMap<String, String>();
-        for (Player owner : head == null ? List.of(player) : List.of(head, player)) {
-            String prefix = owner.key() + "/";
-            for (var e : all.entrySet()) if (e.getKey().startsWith(prefix)) {
-                String key = e.getKey().substring(prefix.length());
-                if (!isValidSkinMarkKey(key)) throw new IOException("Invalid skin alias key");
-                links.put(key, e.getValue().target());
-            }
+        var owners = new HashMap<String, Map<String, String>>();
+        for (var e : all.entrySet()) {
+            int slash = e.getKey().indexOf('/');
+            if (slash <= 0 || !isValidSkinMarkKey(e.getKey().substring(slash + 1))) throw new IOException("Invalid skin alias key");
+            owners.computeIfAbsent(e.getKey().substring(0, slash), ignored -> new LinkedHashMap<>())
+                    .put(e.getKey().substring(slash + 1), e.getValue().target());
         }
+        return owners;
+    }
+
+    static Map<String, String> links(Map<String, Map<String, String>> all, Player player, Player head) throws IOException {
+        var links = new LinkedHashMap<String, String>();
+        if (head != null) links.putAll(all.getOrDefault(head.key(), Map.of()));
+        links.putAll(all.getOrDefault(player.key(), Map.of()));
         for (String key : links.keySet()) resolve(links, key);
         return links;
     }
 
     static String resolve(Map<String, String> links, String key) throws IOException {
+        if (!links.containsKey(key) || key.equals(links.get(key))) return key;
         Set<String> visited = new HashSet<>();
         while (links.containsKey(key) && !key.equals(links.get(key))) {
             if (!visited.add(key)) throw new IOException("Cyclic skin aliases");
