@@ -1,5 +1,11 @@
 # 2.1.11 开发交接
 
+## Collect Players 增量（2026-12-04，未发布）
+
+- 本轮接口以 [COLLECT_ALIASES_HANDOFF.md](COLLECT_ALIASES_HANDOFF.md) 为准：个人显示名/搜索别名、独立新皮肤订阅、通知版本号与开销优化。
+- 原界面的“新皮肤”提醒逻辑已修复；别名编辑/显示/搜索、仅新皮肤入口及 `wishlistRevision()` 刷新由前端接入。本轮未改 Screen 或样式。
+- 本地版本为 `2.1.11-preview.2-dev`，仅最小编译打包；未运行自动化测试，未推送或发布。
+
 ## 2.1.11-preview.1 预览交付（2026-11-30）
 
 - 根据桌面 `spark_fix.zip` 核对 16 个功能与界面文件，已与本地内容一致；压缩包 SHA256：`e83d0b10ee3fbcd3f69ae23c4d9b46ad602512c5b87f16555bf497ef749e458a`。

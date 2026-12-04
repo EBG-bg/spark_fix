@@ -201,7 +201,15 @@ final class CollectedPlayerStore {
     record Preview(Path path, long modifiedMillis) { }
     record StoredSkin(byte[] png, PlayerModelType model) { }
     record View(Player player, Preview head, Preview tab, Preview skin, Preview skullHead, Preview skullFace,
-                Preview skullSkin, boolean deleted, Preview stampPortrait, Player headOwner) { }
+                Preview skullSkin, boolean deleted, Preview stampPortrait, Player headOwner,
+                CollectionAliases.Names names, String searchText) {
+        View(Player player, Preview head, Preview tab, Preview skin, Preview skullHead, Preview skullFace,
+             Preview skullSkin, boolean deleted, Preview stampPortrait, Player headOwner) {
+            this(player, head, tab, skin, skullHead, skullFace, skullSkin, deleted, stampPortrait, headOwner,
+                    CollectionAliases.EMPTY, CollectionAliases.searchText(player, headOwner, CollectionAliases.EMPTY));
+        }
+        String displayName() { return names.displayName(player); }
+    }
     record ServerView(Server server, CollectedDisplayText motd, Preview icon, int stamped, int total) { }
     record Snapshot(ServerView server, List<View> players) { }
     private record Catalog(Server server, Map<String, Player> players, CollectedDisplayText motd, Map<String, Boolean> deleted) {
@@ -417,6 +425,7 @@ final class CollectedPlayerStore {
     boolean sameServer(Server a, Server b) { return index.sameServer(a, b); }
     Server preferredServer() throws IOException { index.load(); return index.preferred(); }
     void refreshArchive() throws IOException {
+        CollectionSidecar.invalidate(root);
         CollectedSkinHistory.invalidateAll();
         histories.clear();
         loaded.clear();
@@ -425,6 +434,7 @@ final class CollectedPlayerStore {
         index.refresh();
     }
     void selectServer(Server server) throws IOException {
+        CollectionSidecar.invalidate(root);
         CollectedSkinHistory.invalidateAll();
         histories.clear();
         index.refresh();
@@ -446,6 +456,7 @@ final class CollectedPlayerStore {
         invalidateAfterImport();
     }
     void invalidateAfterImport() {
+        CollectionSidecar.invalidate(root);
         CollectedSkinHistory.invalidateAll();
         histories.clear(); loaded.clear(); verifiedBundles.clear(); migratedMetadataDirs.clear(); index.invalidate();
     }
@@ -926,6 +937,7 @@ final class CollectedPlayerStore {
     private List<View> views(Catalog entry) throws IOException {
         Server server = entry.server();
         var headLinks = headLinks(entry);
+        var aliases = CollectionAliases.read(this, server);
         var hidden = new java.util.HashSet<>(headLinks.values());
         var views = new ArrayList<View>();
         for (Player raw : entry.players().values()) {
@@ -948,9 +960,11 @@ final class CollectedPlayerStore {
             Preview skullHead = skullSkin == null ? null : preview(skullSkin.head());
             Preview rawSkullSkin = preview(skullSkin == null
                     ? existingPath(server, previewOwner, ImageKind.SKULL_SKIN) : skullSkin.skin());
+            var names = CollectionAliases.effective(aliases, raw, headOwner);
             views.add(new View(player, head, preview(existingPath(server, player, ImageKind.TAB)),
                     skin, skullHead, preview(existingPath(server, previewOwner, ImageKind.SKULL_FACE)), rawSkullSkin,
-                    entry.isDeleted(player.key()), stampPortrait, headOwner));
+                    entry.isDeleted(player.key()), stampPortrait, headOwner, names,
+                    CollectionAliases.searchText(player, headOwner, names)));
         }
         return List.copyOf(views);
     }
@@ -1167,6 +1181,13 @@ final class CollectedPlayerStore {
     Map<String, Player> rawPlayers(Server server) throws IOException { return Map.copyOf(catalog(server).players()); }
     Map<String, Player> linkedHeads(Server server) throws IOException { return Map.copyOf(headLinks(catalog(server))); }
     boolean deleted(Server server, String key) throws IOException { return catalog(server).isDeleted(key); }
+
+    record Roster(Map<String, Player> players, Map<String, Player> linkedHeads, java.util.Set<String> deleted) { }
+    Roster roster(Server server) throws IOException {
+        Catalog c = catalog(server);
+        return new Roster(Map.copyOf(c.players()), Map.copyOf(headLinks(c)),
+                c.deleted() == null ? java.util.Set.of() : java.util.Set.copyOf(c.deleted().keySet()));
+    }
 
     /** Validate and remap references while the imported catalog is still outside the live archive. */
     void prepareImportedCatalog(Path file, Map<String, Server> targets, Map<String, String> photos,

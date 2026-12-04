@@ -29,17 +29,19 @@ final class CollectedServerIndex {
     private record LinkUndo(String token, long atMillis, Table before, Table after, String archiveFingerprint) { }
     record LinkUndoAction(String token, long atMillis, boolean available, String errorCode) { }
     private Table table;
-    private volatile Map<String, Binding> routes = Map.of();
+    private record Routes(Map<String, Binding> bindings, Map<String, List<Path>> directories) { }
+    private volatile Routes routes = new Routes(Map.of(), Map.of());
 
     CollectedServerIndex(Path root) { this.root = root; }
     Path directory(Server server) {
-        Binding b = routes.get(server.key());
+        Binding b = routes.bindings().get(server.key());
         return root.resolve(b == null ? server.folderName() : b.folder());
     }
     List<Path> directories(Server server) {
-        Server resolved = identity(server);
-        Binding binding = routes.get(resolved.key());
-        if (binding == null) return List.of(root.resolve(server.folderName()));
+        List<Path> saved = routes.directories().get(server.key());
+        return saved == null ? List.of(root.resolve(server.folderName())) : saved;
+    }
+    private List<Path> directories(Binding binding) {
         var folders = new LinkedHashSet<String>();
         folders.add(binding.folder());
         if (binding.archiveFolders() != null) folders.addAll(binding.archiveFolders());
@@ -52,12 +54,12 @@ final class CollectedServerIndex {
         return folders.stream().map(root::resolve).toList();
     }
     Server identity(Server server) {
-        Binding b = routes.get(server.key());
+        Binding b = routes.bindings().get(server.key());
         return b != null && !b.server().key().equals(server.key()) ? b.server() : server;
     }
     boolean sameServer(Server a, Server b) { return a != null && b != null && identity(a).key().equals(identity(b).key()); }
     Server preferred() {
-        var b = table.lastServer() == null ? null : routes.get(table.lastServer());
+        var b = table.lastServer() == null ? null : routes.bindings().get(table.lastServer());
         return b != null ? b.server() : table.servers().size() == 1 ? table.servers().getFirst().server() : null;
     }
     List<Server> servers() { return table.servers().stream().map(Binding::server).toList(); }
@@ -66,7 +68,7 @@ final class CollectedServerIndex {
         table = null;
         load();
     }
-    synchronized void invalidate() { table = null; routes = Map.of(); }
+    synchronized void invalidate() { table = null; routes = new Routes(Map.of(), Map.of()); }
 
     synchronized void load() throws IOException {
         if (table != null) return;
@@ -182,7 +184,7 @@ final class CollectedServerIndex {
 
     synchronized void remember(Server server, boolean select) throws IOException {
         server = identity(server);
-        Binding old = routes.get(server.key());
+        Binding old = routes.bindings().get(server.key());
         String last = select ? server.key() : table.lastServer();
         if (old != null && old.server().equals(server) && Objects.equals(last, table.lastServer())) return;
         var entries = new ArrayList<>(table.servers());
@@ -194,11 +196,11 @@ final class CollectedServerIndex {
 
     synchronized void link(Server collection, Server alias) throws IOException {
         load();
-        Binding binding = routes.get(collection.key());
+        Binding binding = routes.bindings().get(collection.key());
         if (binding == null || !binding.server().key().equals(collection.key())) {
             throw new IOException("The target collection is no longer available");
         }
-        Binding occupied = routes.get(alias.key());
+        Binding occupied = routes.bindings().get(alias.key());
         var servers = new ArrayList<>(table.servers());
         if (alias.key().equals(binding.server().key())) return;
         if (occupied == binding) return;
@@ -359,7 +361,12 @@ final class CollectedServerIndex {
             }
         }
         if (write) CollectedPlayerStore.write(root.resolve("servers.json"), JSON.toJson(next).getBytes(StandardCharsets.UTF_8));
-        routes = Map.copyOf(addresses);
+        var byServer = new HashMap<String, List<Path>>();
+        for (Binding b : next.servers()) byServer.put(b.server().key(), directories(b));
+        var archivePaths = new HashMap<String, List<Path>>();
+        addresses.forEach((key, binding) -> archivePaths.put(key, byServer.get(binding.server().key())));
+        // Publish paths and address routes together so skin workers cannot mix two index generations.
+        routes = new Routes(Map.copyOf(addresses), Map.copyOf(archivePaths));
         table = next;
     }
 
