@@ -20,7 +20,7 @@ final class BackendOperationText {
                     "skin_save_failed" -> "config.spark_fix.collect.skin_status.error." + normalized;
             case "archive_preview_stale", "archive_preview_expired", "archive_import_running", "undo_conflict",
                     "diagnostic_export_running", "diagnostic_not_ready", "diagnostic_journal_unreadable",
-                    "skin_merge_stale", "player_deleted", "player_stale", "location_stale",
+                    "skin_merge_stale", "player_deleted", "player_missing", "player_stale", "location_stale",
                     "structure_not_explored", "structure_stale", "structure_nothing_to_retry",
                     "structure_retry_conflict", "structure_edit_pending",
                     "wishlist_rule_limit", "wishlist_rule_stale", "collection_metadata_limit",

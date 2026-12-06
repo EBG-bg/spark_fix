@@ -9,6 +9,7 @@ import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
+import net.minecraft.util.FormattedCharSequence;
 import org.lwjgl.glfw.GLFW;
 
 import java.time.Instant;
@@ -49,7 +50,9 @@ final class StructureExplorationScreen extends Screen {
     private int statusColor = IntegrationSettingsStyle.SECONDARY;
     private boolean loading;
     private boolean mutating;
+    private boolean showingUnsavedBanner;
     private int loadRequest;
+    private int mutationRequest;
     private int panelLeft, panelWidth, viewportTop, viewportBottom, maxScroll;
     private double scroll, targetScroll;
     private long lastFrame;
@@ -122,12 +125,33 @@ final class StructureExplorationScreen extends Screen {
     }
 
     private void updateRetryButton() {
-        if (retrySaveBtn == null) return;
         var saveState = BackendOperations.state("structure.exploration_save");
         var exploration = StructureFinder.exploration();
-        retrySaveBtn.visible = saveState.phase() == BackendOperations.Phase.FAILED
-                && exploration != null && exploration.canRetrySave();
-        retrySaveBtn.active = retrySaveBtn.visible && !saveState.loading() && !mutating;
+        boolean canRetry = exploration != null && exploration.canRetrySave();
+        boolean failedOrCancelled = saveState.phase() == BackendOperations.Phase.FAILED
+                || saveState.phase() == BackendOperations.Phase.CANCELLED;
+        if (retrySaveBtn != null) {
+            retrySaveBtn.visible = canRetry;
+            retrySaveBtn.active = canRetry && !saveState.loading() && !mutating;
+            if (canRetry) {
+                retrySaveBtn.setMessage(text(failedOrCancelled ? "retry_save" : "save_now"));
+                retrySaveBtn.setTooltip(Tooltip.create(text(failedOrCancelled ? "retry_save_hint" : "save_now_hint")));
+            } else {
+                retrySaveBtn.setTooltip(null);
+            }
+        }
+        if (!loading && !mutating) {
+            if (canRetry && failedOrCancelled) {
+                if (!showingUnsavedBanner) {
+                    status = text("unsaved_failed_banner", BackendOperationText.errorText(saveState.errorCode()));
+                    statusColor = IntegrationSettingsStyle.CONTROL_ERROR;
+                    showingUnsavedBanner = true;
+                }
+            } else if (showingUnsavedBanner) {
+                showingUnsavedBanner = false;
+                updateSummaryStatus();
+            }
+        }
     }
 
     private void cycleFilter(int delta) {
@@ -163,11 +187,14 @@ final class StructureExplorationScreen extends Screen {
             loading = false;
             if (error != null) {
                 allEntries = List.of();
-                status = text("load_failed", BackendOperationText.errorText(BackendOperations.errorCode(error)));
-                statusColor = IntegrationSettingsStyle.CONTROL_ERROR;
+                if (!mutating) {
+                    showingUnsavedBanner = false;
+                    status = text("load_failed", BackendOperationText.errorText(BackendOperations.errorCode(error)));
+                    statusColor = IntegrationSettingsStyle.CONTROL_ERROR;
+                }
             } else {
                 allEntries = list == null ? List.of() : list;
-                updateSummaryStatus();
+                if (!mutating) updateSummaryStatus();
             }
             rebuildCards();
             updateRetryButton();
@@ -175,6 +202,17 @@ final class StructureExplorationScreen extends Screen {
     }
 
     private void updateSummaryStatus() {
+        var exploration = StructureFinder.exploration();
+        var saveState = BackendOperations.state("structure.exploration_save");
+        if (exploration != null && exploration.canRetrySave()
+                && (saveState.phase() == BackendOperations.Phase.FAILED
+                    || saveState.phase() == BackendOperations.Phase.CANCELLED)) {
+            status = text("unsaved_failed_banner", BackendOperationText.errorText(saveState.errorCode()));
+            statusColor = IntegrationSettingsStyle.CONTROL_ERROR;
+            showingUnsavedBanner = true;
+            return;
+        }
+        showingUnsavedBanner = false;
         if (allEntries.isEmpty()) {
             status = text(filter == Filter.DELETED ? "empty_deleted" : "empty");
             statusColor = IntegrationSettingsStyle.SECONDARY;
@@ -191,18 +229,22 @@ final class StructureExplorationScreen extends Screen {
     private void retrySave() {
         StructureExploration exploration = StructureFinder.exploration();
         if (exploration == null || mutating) return;
+        int mutationGen = ++mutationRequest;
         mutating = true;
+        showingUnsavedBanner = false;
         status = Component.translatable("config.spark_fix.operation.running");
         statusColor = IntegrationSettingsStyle.ACCENT;
         updateRetryButton();
         exploration.retrySave().whenComplete((ignored, error) -> minecraft.execute(() -> {
+            if (mutationGen == mutationRequest) mutating = false;
             if (minecraft.gui.screen() != this) return;
-            mutating = false;
             if (StructureFinder.exploration() != exploration) { loadEntries(); return; }
             if (error != null) {
+                showingUnsavedBanner = false;
                 status = text("save_failed", BackendOperationText.errorText(BackendOperations.errorCode(error)));
                 statusColor = IntegrationSettingsStyle.CONTROL_ERROR;
             } else {
+                showingUnsavedBanner = false;
                 status = text("save_ok");
                 statusColor = IntegrationSettingsStyle.SUCCESS;
                 loadEntries();
@@ -215,15 +257,19 @@ final class StructureExplorationScreen extends Screen {
                              java.util.function.Function<StructureExploration, java.util.concurrent.CompletableFuture<StructureExploration.Entry>> op) {
         StructureExploration exploration = StructureFinder.exploration();
         if (exploration == null || mutating) return;
+        int mutationGen = ++mutationRequest;
         mutating = true;
+        showingUnsavedBanner = false;
         status = Component.translatable("config.spark_fix.operation.running");
         statusColor = IntegrationSettingsStyle.ACCENT;
         rebuildCards();
+        updateRetryButton();
         op.apply(exploration).whenComplete((updated, error) -> minecraft.execute(() -> {
+            if (mutationGen == mutationRequest) mutating = false;
             if (minecraft.gui.screen() != this) return;
-            mutating = false;
             if (StructureFinder.exploration() != exploration) { loadEntries(); return; }
             if (error != null) {
+                showingUnsavedBanner = false;
                 status = text("save_failed", BackendOperationText.errorText(BackendOperations.errorCode(error)));
                 statusColor = IntegrationSettingsStyle.CONTROL_ERROR;
                 rebuildCards();
@@ -382,10 +428,28 @@ final class StructureExplorationScreen extends Screen {
             graphics.fill(x, viewportTop, x + 2, viewportBottom, 0x30FFFFFF);
             IntegrationSettingsStyle.roundedRect(graphics, x - 1, y, 4, thumb, 4, 0xBFFFFFFF);
         }
+        int statusWidth = Math.max(1, panelWidth - 28);
+        if (font.width(status) > statusWidth
+                && mouseX >= panelLeft + 14 && mouseX < panelLeft + 14 + statusWidth
+                && mouseY >= 64 && mouseY < 64 + font.lineHeight) {
+            graphics.setTooltipForNextFrame(font, font.split(status, Math.min(panelWidth, 280)), mouseX, mouseY);
+        }
+    }
+
+    @Override
+    public void removed() {
+        loadRequest++;
+        loading = false;
     }
 
     @Override
     public void onClose() {
+        StructureExploration exploration = StructureFinder.exploration();
+        var saveState = BackendOperations.state("structure.exploration_save");
+        if (exploration != null && (exploration.canRetrySave() || saveState.loading() || mutating)) {
+            minecraft.setScreenAndShow(new UnsavedLeaveScreen());
+            return;
+        }
         minecraft.setScreenAndShow(parent);
     }
 
@@ -570,6 +634,108 @@ final class StructureExplorationScreen extends Screen {
             String subtitle = structureDisplayName(entry.type()).getString() + " (" + entry.x() + ", " + entry.y() + ", " + entry.z() + ")";
             graphics.text(font, IntegrationSettingsStyle.fit(font, subtitle, boxWidth - 28),
                     boxLeft + 14, boxTop + 28, IntegrationSettingsStyle.SECONDARY, false);
+        }
+
+        @Override
+        public void onClose() {
+            minecraft.setScreenAndShow(StructureExplorationScreen.this);
+        }
+    }
+
+    private final class UnsavedLeaveScreen extends Screen {
+        private int boxLeft, boxTop, boxWidth, boxHeight;
+        private Button saveActionBtn;
+        private List<FormattedCharSequence> bodyLines = List.of();
+        private int bodyColor = IntegrationSettingsStyle.WARNING;
+
+        UnsavedLeaveScreen() {
+            super(text("unsaved_leave_title"));
+        }
+
+        @Override
+        protected void init() {
+            clearWidgets();
+            boxWidth = Math.min(430, Math.max(240, width - 32));
+            int innerW = Math.max(1, boxWidth - 28);
+            refreshState(innerW);
+            int bodyHeight = Math.max((font.lineHeight + 2) * 5, bodyLines.size() * (font.lineHeight + 2));
+            boxHeight = Math.min(height - 24, 34 + bodyHeight + 44);
+            boxLeft = (width - boxWidth) / 2;
+            boxTop = (height - boxHeight) / 2;
+
+            int left = boxLeft + 14;
+            int btnY = boxTop + boxHeight - 30;
+            int gap = 6;
+            int btnW = Math.max(1, (innerW - gap * 2) / 3);
+            int lastW = Math.max(1, innerW - (btnW + gap) * 2);
+            saveActionBtn = addRenderableWidget(new SettingsButton(left, btnY, btnW, 20,
+                    text("retry_save"), this::retryFromModal));
+            addRenderableWidget(new SettingsButton(left + btnW + gap, btnY, btnW, 20,
+                    text("unsaved_leave_confirm"), () -> minecraft.setScreenAndShow(parent)));
+            addRenderableWidget(new SettingsButton(left + (btnW + gap) * 2, btnY, lastW, 20,
+                    CommonComponents.GUI_CANCEL, this::onClose));
+            refreshState(innerW);
+        }
+
+        @Override
+        protected void repositionElements() {
+            rebuildWidgets();
+        }
+
+        @Override
+        public void tick() {
+            super.tick();
+            refreshState(Math.max(1, boxWidth - 28));
+        }
+
+        private void refreshState(int innerW) {
+            StructureExploration exploration = StructureFinder.exploration();
+            var saveState = BackendOperations.state("structure.exploration_save");
+            boolean canRetry = exploration != null && exploration.canRetrySave();
+            boolean running = saveState.loading() || mutating;
+            boolean failedOrCancelled = saveState.phase() == BackendOperations.Phase.FAILED
+                    || saveState.phase() == BackendOperations.Phase.CANCELLED;
+            Component body;
+            if (running) {
+                body = text("unsaved_leave_saving_body");
+                bodyColor = IntegrationSettingsStyle.ACCENT;
+            } else if (canRetry && failedOrCancelled) {
+                body = text("unsaved_leave_failed_body", BackendOperationText.errorText(saveState.errorCode()));
+                bodyColor = IntegrationSettingsStyle.CONTROL_ERROR;
+            } else if (canRetry) {
+                body = text("unsaved_leave_pending_body");
+                bodyColor = IntegrationSettingsStyle.WARNING;
+            } else {
+                body = text("save_ok");
+                bodyColor = IntegrationSettingsStyle.SUCCESS;
+            }
+            bodyLines = font.split(body, innerW);
+            if (saveActionBtn != null) {
+                saveActionBtn.setMessage(text(failedOrCancelled ? "retry_save" : "save_now"));
+                saveActionBtn.active = canRetry && !running;
+            }
+        }
+
+        private void retryFromModal() {
+            StructureExploration exploration = StructureFinder.exploration();
+            var saveState = BackendOperations.state("structure.exploration_save");
+            if (exploration == null || !exploration.canRetrySave() || saveState.loading() || mutating) return;
+            minecraft.setScreenAndShow(StructureExplorationScreen.this);
+            retrySave();
+        }
+
+        @Override
+        public void extractBackground(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
+            super.extractBackground(graphics, mouseX, mouseY, delta);
+            IntegrationSettingsStyle.sheet(graphics, boxLeft, boxTop, boxWidth, boxHeight);
+            IntegrationSettingsStyle.title(graphics, font, title, boxLeft + 14, boxTop + 12, boxWidth - 28);
+            int y = boxTop + 30;
+            int maxY = boxTop + boxHeight - 36;
+            for (FormattedCharSequence line : bodyLines) {
+                if (y + font.lineHeight > maxY) break;
+                graphics.text(font, line, boxLeft + 14, y, bodyColor, false);
+                y += font.lineHeight + 2;
+            }
         }
 
         @Override

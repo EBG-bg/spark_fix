@@ -36,8 +36,10 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
 
 import static dev.codex.spark_fix.CollectPlayersScreen.text;
 
@@ -61,12 +63,18 @@ final class CollectPlayerDetailsScreen extends Screen {
     private CollectedPlayerStore.Player linkTarget;
     private CollectedPlayerStore.LinkEvidence linkEvidence;
     private String linkEvidenceKey;
+    private String linkEvidenceFailedKey;
     private int linkEvidenceRequest;
+    private boolean linkEvidenceLoading;
+    private boolean linkEvidenceFailed;
+    private boolean linkEvidenceCancelled;
+    private boolean linkEvidenceManualRetry;
+    private String linkEvidenceErrorCode;
     private boolean present;
     private int left, panelWidth, footer, portraitColumn, portraitSize;
     private Button portraitButton, copyUuidButton, aliasButton, linkButton, wishlistButton, locationsButton;
     private Button skinStampButton, skinIgnoreButton, skinMergeButton, historyButton;
-    private Button retryHistoryButton, retrySkinButton;
+    private Button retryHistoryButton, retrySkinButton, retryLinkEvidenceButton;
     private Button photosButton, openPhotoButton, removePhotoButton, saveButton;
     private EditBox noteField;
     private String note;
@@ -100,6 +108,7 @@ final class CollectPlayerDetailsScreen extends Screen {
     private Component cachedSkinDetailLine;
     private int cachedSkinDetailColor = IntegrationSettingsStyle.SECONDARY;
     private Component cachedLinkEvidenceLine;
+    private int cachedLinkEvidenceColor = IntegrationSettingsStyle.SECONDARY;
     private int statusRefreshTicks;
     private int photoDropRequest;
     private boolean rotatingPortrait;
@@ -166,6 +175,11 @@ final class CollectPlayerDetailsScreen extends Screen {
         retrySkinButton = addRenderableWidget(new SettingsButton(left, 53 + portraitSize + 4,
                 Math.min(portraitColumn, 118), 16,
                 Component.translatable("config.spark_fix.collect.skin_status.retry"), this::retrySkinDownload));
+        Component retryEvidenceLabel = Component.translatable("config.spark_fix.collect.link_reason.retry");
+        int retryEvidenceW = Math.min(96, Math.max(52, font.width(retryEvidenceLabel) + 16));
+        retryLinkEvidenceButton = addRenderableWidget(new SettingsButton(left + panelWidth - retryEvidenceW,
+                footer - 19, retryEvidenceW, 13, retryEvidenceLabel, this::retryLinkEvidence));
+        retryLinkEvidenceButton.visible = false;
 
         noteField = addRenderableWidget(new SettingsSearchBox(font, left, footer - 60, panelWidth, 20,
                 text("detail_note"), text("detail_note_hint")));
@@ -231,35 +245,137 @@ final class CollectPlayerDetailsScreen extends Screen {
             selectedPortrait = portraits.isEmpty() ? null : portraits.getFirst().kind();
         }
         if (!showOriginalSkin) historyRawView = false;
-        requestSkinHistory();
-        requestModelPreview();
-        requestLinkEvidence();
         linkRecord = view.player().uuid() == null && view.player().source() == CollectedPlayerStore.Source.HEAD
                 ? view.player() : view.headOwner();
         linkTarget = present && linkRecord != null && linkRecord.headLink() == null && !view.deleted()
                 ? collector.headLinkTarget(linkRecord) : null;
+        requestSkinHistory();
+        requestModelPreview();
+        requestLinkEvidence();
         updateControls();
     }
 
     private void requestLinkEvidence() {
-        if (!present) return;
-        String key = serverKey + ":" + view.player().key() + ":" + collector.archiveRevision();
-        if (key.equals(linkEvidenceKey)) return;
+        if (!present) {
+            linkEvidenceRequest++;
+            linkEvidenceKey = null;
+            linkEvidenceFailedKey = null;
+            linkEvidence = null;
+            linkEvidenceLoading = false;
+            linkEvidenceFailed = false;
+            linkEvidenceCancelled = false;
+            linkEvidenceManualRetry = false;
+            linkEvidenceErrorCode = null;
+            refreshLinkEvidenceDisplay();
+            return;
+        }
+        var player = view.player();
+        String key = serverKey + ":" + player.key() + ":" + collector.archiveRevision()
+                + ":" + Objects.toString(player.headLink(), "") + ":" + player.separate()
+                + ":" + view.deleted()
+                + ":" + (view.headOwner() == null ? "" : view.headOwner().key()
+                        + ":" + Objects.toString(view.headOwner().headLink(), "")
+                        + ":" + view.headOwner().separate());
+        if (key.equals(linkEvidenceKey) || key.equals(linkEvidenceFailedKey)) {
+            refreshLinkEvidenceDisplay();
+            return;
+        }
+        loadLinkEvidence(key, false);
+    }
+
+    private void retryLinkEvidence() {
+        if (!present || linkEvidenceLoading) return;
+        linkEvidenceKey = null;
+        linkEvidenceFailedKey = null;
+        var player = view.player();
+        String key = serverKey + ":" + player.key() + ":" + collector.archiveRevision()
+                + ":" + Objects.toString(player.headLink(), "") + ":" + player.separate()
+                + ":" + view.deleted()
+                + ":" + (view.headOwner() == null ? "" : view.headOwner().key()
+                        + ":" + Objects.toString(view.headOwner().headLink(), "")
+                        + ":" + view.headOwner().separate());
+        loadLinkEvidence(key, true);
+    }
+
+    private void loadLinkEvidence(String key, boolean manualRetry) {
         linkEvidenceKey = key;
+        linkEvidenceFailedKey = null;
         int request = ++linkEvidenceRequest;
-        collector.linkEvidence(serverKey, view.player().key()).whenComplete((evidence, error) -> minecraft.execute(() -> {
+        String targetKey = view.player().key();
+        String opKey = "collection.link_evidence:" + serverKey + "/" + targetKey;
+        linkEvidenceLoading = true;
+        linkEvidenceFailed = false;
+        linkEvidenceCancelled = false;
+        linkEvidenceManualRetry = manualRetry;
+        linkEvidenceErrorCode = null;
+        refreshLinkEvidenceDisplay();
+        updateControls();
+        collector.linkEvidence(serverKey, targetKey).whenComplete((evidence, error) -> minecraft.execute(() -> {
             if (request != linkEvidenceRequest || minecraft.gui.screen() != this) return;
-            if (error == null) {
+            linkEvidenceLoading = false;
+            linkEvidenceManualRetry = false;
+            if (error != null) {
+                linkEvidence = null;
+                linkEvidenceKey = null;
+                linkEvidenceFailedKey = key;
+                Throwable cause = error;
+                while ((cause instanceof CompletionException || cause instanceof ExecutionException)
+                        && cause.getCause() != null) {
+                    cause = cause.getCause();
+                }
+                var opState = BackendOperations.state(opKey);
+                if (cause instanceof CancellationException
+                        || opState.phase() == BackendOperations.Phase.CANCELLED) {
+                    linkEvidenceCancelled = true;
+                    linkEvidenceFailed = false;
+                    linkEvidenceErrorCode = null;
+                } else {
+                    linkEvidenceFailed = true;
+                    linkEvidenceCancelled = false;
+                    String code = BackendOperations.errorCode(cause);
+                    if ((code == null || code.isBlank()) && opState.errorCode() != null) {
+                        code = opState.errorCode();
+                    }
+                    linkEvidenceErrorCode = code;
+                }
+                SparkFixClient.LOGGER.debug("Could not read link evidence for {}", targetKey, error);
+            } else {
                 linkEvidence = evidence;
-                cachedLinkEvidenceLine = evidence != null
-                        && evidence.reason() != CollectedPlayerStore.LinkReason.NOT_A_HEAD
-                        && evidence.reason() != CollectedPlayerStore.LinkReason.UUID_IDENTITY
-                        ? Component.translatable("config.spark_fix.collect.link_reason.label",
-                                BackendOperationText.linkReasonText(evidence.reason()))
-                        : null;
-                updateControls();
+                linkEvidenceFailed = false;
+                linkEvidenceCancelled = false;
+                linkEvidenceErrorCode = null;
+                linkEvidenceFailedKey = null;
             }
+            refreshLinkEvidenceDisplay();
+            updateControls();
         }));
+    }
+
+    private void refreshLinkEvidenceDisplay() {
+        if (linkEvidenceLoading) {
+            boolean showLoading = linkEvidenceManualRetry || linkRecord != null
+                    || view.player().uuid() == null || view.headOwner() != null;
+            cachedLinkEvidenceLine = showLoading
+                    ? Component.translatable("config.spark_fix.collect.link_reason.loading")
+                    : null;
+            cachedLinkEvidenceColor = IntegrationSettingsStyle.ACCENT;
+        } else if (linkEvidenceFailed) {
+            cachedLinkEvidenceLine = Component.translatable("config.spark_fix.collect.link_reason.failed",
+                    BackendOperationText.errorText(linkEvidenceErrorCode));
+            cachedLinkEvidenceColor = IntegrationSettingsStyle.CONTROL_ERROR;
+        } else if (linkEvidenceCancelled) {
+            cachedLinkEvidenceLine = Component.translatable("config.spark_fix.collect.link_reason.cancelled");
+            cachedLinkEvidenceColor = IntegrationSettingsStyle.WARNING;
+        } else if (linkEvidence != null
+                && linkEvidence.reason() != CollectedPlayerStore.LinkReason.NOT_A_HEAD
+                && linkEvidence.reason() != CollectedPlayerStore.LinkReason.UUID_IDENTITY) {
+            cachedLinkEvidenceLine = Component.translatable("config.spark_fix.collect.link_reason.label",
+                    BackendOperationText.linkReasonText(linkEvidence.reason()));
+            cachedLinkEvidenceColor = IntegrationSettingsStyle.SECONDARY;
+        } else {
+            cachedLinkEvidenceLine = null;
+            cachedLinkEvidenceColor = IntegrationSettingsStyle.SECONDARY;
+        }
     }
 
     private void requestSkinHistory() {
@@ -364,9 +480,19 @@ final class CollectPlayerDetailsScreen extends Screen {
             linkButton.setMessage(fitButton(linkButton, text(canUnlink ? "detail_unlink" : "detail_link")));
             Component linkHint = canUnlink ? text("detail_unlink_hint") : linkTarget == null ? null
                     : text("detail_link_hint", linkTarget.name(), linkTarget.uuid().toString());
-            if (linkEvidence != null) {
-                Component evidenceLine = Component.translatable("config.spark_fix.collect.link_reason.label",
+            Component evidenceLine = null;
+            if (linkEvidenceLoading) {
+                evidenceLine = Component.translatable("config.spark_fix.collect.link_reason.loading");
+            } else if (linkEvidenceFailed) {
+                evidenceLine = Component.translatable("config.spark_fix.collect.link_reason.failed",
+                        BackendOperationText.errorText(linkEvidenceErrorCode));
+            } else if (linkEvidenceCancelled) {
+                evidenceLine = Component.translatable("config.spark_fix.collect.link_reason.cancelled");
+            } else if (linkEvidence != null) {
+                evidenceLine = Component.translatable("config.spark_fix.collect.link_reason.label",
                         BackendOperationText.linkReasonText(linkEvidence.reason()));
+            }
+            if (evidenceLine != null) {
                 linkHint = linkHint == null ? evidenceLine : linkHint.copy().append("\n").append(evidenceLine);
             }
             linkButton.setTooltip(linkHint == null ? null : Tooltip.create(linkHint));
@@ -399,6 +525,17 @@ final class CollectPlayerDetailsScreen extends Screen {
 
         noteField.visible = hasDetails;
         noteField.setEditable(editable && !pending);
+        if (retryLinkEvidenceButton != null) {
+            boolean showEvidenceRetry = present && !linkEvidenceLoading
+                    && (linkEvidenceFailed || linkEvidenceCancelled);
+            retryLinkEvidenceButton.visible = showEvidenceRetry;
+            retryLinkEvidenceButton.active = showEvidenceRetry;
+            int detailY = noteField.visible ? footer - 71 : footer - 16;
+            retryLinkEvidenceButton.setX(left + panelWidth - retryLinkEvidenceButton.getWidth());
+            retryLinkEvidenceButton.setY(detailY - 3);
+            retryLinkEvidenceButton.setTooltip(showEvidenceRetry && cachedLinkEvidenceLine != null
+                    ? Tooltip.create(cachedLinkEvidenceLine) : null);
+        }
         photosButton.visible = openPhotoButton.visible = removePhotoButton.visible = hasDetails;
         fitAction(photosButton, text("detail_photo_choose"));
         fitAction(openPhotoButton, text("detail_photo_open"));
@@ -890,6 +1027,7 @@ final class CollectPlayerDetailsScreen extends Screen {
             detailColor = cachedSkinDetailColor;
         } else if (cachedLinkEvidenceLine != null) {
             detailLine = cachedLinkEvidenceLine;
+            detailColor = cachedLinkEvidenceColor;
         } else if (!noteField.visible && !showedShowcase) {
             detailLine = text("detail_unstamped_hint");
         }
@@ -899,7 +1037,10 @@ final class CollectPlayerDetailsScreen extends Screen {
         }
         if (detailLine != null) {
             int detailY = noteField.visible ? footer - 71 : footer - 16;
-            line(graphics, detailLine, left, detailY, panelWidth, mouseX, mouseY, detailColor);
+            int detailWidth = retryLinkEvidenceButton != null && retryLinkEvidenceButton.visible
+                    ? Math.max(1, panelWidth - retryLinkEvidenceButton.getWidth() - 6)
+                    : panelWidth;
+            line(graphics, detailLine, left, detailY, detailWidth, mouseX, mouseY, detailColor);
         }
     }
 
@@ -1362,6 +1503,11 @@ final class CollectPlayerDetailsScreen extends Screen {
         photoDropRequest++;
         skinsRequest++;
         skinsLoadKey = null;
+        linkEvidenceRequest++;
+        linkEvidenceKey = null;
+        linkEvidenceFailedKey = null;
+        linkEvidenceLoading = false;
+        linkEvidenceManualRetry = false;
         photoImporting = false;
         if (textures != null) textures.clear();
         clearModelPreview();
