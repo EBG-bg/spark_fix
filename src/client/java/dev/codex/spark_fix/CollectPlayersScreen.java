@@ -27,6 +27,7 @@ import org.lwjgl.glfw.GLFW;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
@@ -72,6 +73,7 @@ final class CollectPlayersScreen extends Screen {
     private ServerData selection;
     private List<CollectedPlayerStore.View> displayed = List.of();
     private long revision = -1;
+    private long wishlistRevision = -1;
     private long archiveRevision = -1;
     private Set<UUID> previousOnline = Set.of();
     private int viewTicks;
@@ -134,6 +136,7 @@ final class CollectPlayersScreen extends Screen {
         int trashWidth = Math.min(panelWidth / 3, 16 + Math.max(font.width(text("recycle_open")), font.width(text("recycle_back"))));
         search = addRenderableWidget(new SettingsSearchBox(font, left, 77, 1, 19, text("search"), text("search")));
         search.setMaxLength(CollectedPlayerStore.MAX_TAB_NAME);
+        search.setTooltip(Tooltip.create(text("alias_search_box_hint")));
         search.setValue(filter);
         search.setResponder(ignored -> rebuildRows());
         int trashLeft = left + panelWidth - trashWidth;
@@ -193,6 +196,11 @@ final class CollectPlayersScreen extends Screen {
             if (displayed != collector.views() || (!recycleBin && stampFilter == StampFilter.NOW
                     && !collector.onlinePlayers().equals(previousOnline))) rebuildRows();
             updateStatus();
+        }
+        long currentWishlistRevision = collector.wishlistRevision();
+        if (wishlistRevision != currentWishlistRevision) {
+            wishlistRevision = currentWishlistRevision;
+            refreshWishlistBadge(true);
         }
     }
 
@@ -265,24 +273,44 @@ final class CollectPlayersScreen extends Screen {
             serverKey = key;
         }
         displayed = collector.views();
-        recycledCount = (int) displayed.stream().filter(CollectedPlayerStore.View::deleted).count();
-        activeCount = displayed.size() - recycledCount;
-        stampedCount = (int) displayed.stream().filter(view -> !view.deleted() && view.player().stamped()).count();
         previousOnline = collector.onlinePlayers();
-        nowCount = (int) displayed.stream().filter(view -> !view.deleted() && canStampNow(view.player())).count();
-        String filter = search.getValue().strip().toLowerCase(Locale.ROOT);
+        CollectionAliases.Query query = CollectPlayers.playerSearch(search.getValue());
+        int recycled = 0;
+        int stamped = 0;
+        int now = 0;
+        var matchedViews = new ArrayList<CollectedPlayerStore.View>();
+        for (var view : displayed) {
+            var player = view.player();
+            if (view.deleted()) {
+                recycled++;
+                if (recycleBin && query.matches(view)) matchedViews.add(view);
+            } else {
+                if (player.stamped()) stamped++;
+                boolean canNow = canStampNow(player);
+                if (canNow) now++;
+                if (!recycleBin && stampFilter.includes(player, canNow) && query.matches(view)) {
+                    matchedViews.add(view);
+                }
+            }
+        }
+        recycledCount = recycled;
+        activeCount = displayed.size() - recycled;
+        stampedCount = stamped;
+        nowCount = now;
+        matchedViews.sort(Comparator.comparing(CollectedPlayerStore.View::displayName, String.CASE_INSENSITIVE_ORDER));
         double scroll = sameServer ? list.scrollAmount() : 0;
         Row selected = sameServer ? list.getSelected() : null;
         boolean focused = getFocused() == list;
         int previousIndex = selected != null && focused ? list.children().indexOf(selected) : -1;
-        List<Row> matches = displayed.stream().filter(view -> view.deleted() == recycleBin)
-                .filter(view -> recycleBin || stampFilter.includes(view.player(), canStampNow(view.player())))
-                .filter(view -> matchesName(view.player(), filter))
-                .sorted(Comparator.comparing(view -> view.player().name(), String.CASE_INSENSITIVE_ORDER))
-                .map(Row::new).toList();
+        List<Row> matches = new ArrayList<>(matchedViews.size());
+        Row next = null;
+        String selectedKey = selected == null ? null : selected.player().key();
+        for (var view : matchedViews) {
+            Row row = new Row(view);
+            matches.add(row);
+            if (selectedKey != null && selectedKey.equals(row.player().key())) next = row;
+        }
         list.replaceEntries(matches);
-        Row next = selected == null ? null : matches.stream()
-                .filter(row -> selected.player().key().equals(row.player().key())).findFirst().orElse(null);
         if (next == null && previousIndex >= 0 && !matches.isEmpty()) next = matches.get(Math.min(previousIndex, matches.size() - 1));
         list.setFocused(focused ? next : null);
         list.setSelected(next);
@@ -292,12 +320,6 @@ final class CollectPlayersScreen extends Screen {
     private boolean canStampNow(CollectedPlayerStore.Player player) {
         return !player.stamped() && !player.ignored() && player.uuid() != null && previousOnline.contains(player.uuid())
                 && !player.uuid().equals(minecraft.getGameProfile().id());
-    }
-
-    private static boolean matchesName(CollectedPlayerStore.Player player, String filter) {
-        return filter.isEmpty() || player.name().toLowerCase(Locale.ROOT).contains(filter)
-                || (player.tabName() != null && player.tabName().toLowerCase(Locale.ROOT).contains(filter))
-                || (player.uuid() != null && player.uuid().toString().contains(filter));
     }
 
     void showInvalidServer() {
@@ -428,6 +450,7 @@ final class CollectPlayersScreen extends Screen {
         }
         if (!force && Objects.equals(wishlistLoadedServer, key)) return;
         wishlistLoadedServer = key;
+        wishlistRevision = collector.wishlistRevision();
         int generation = ++wishlistRequest;
         collector.wishlist(key).whenComplete((snap, error) -> minecraft.execute(() -> {
             if (generation != wishlistRequest || minecraft.gui.screen() != this) return;
@@ -575,6 +598,8 @@ final class CollectPlayersScreen extends Screen {
     private final class Row extends ObjectSelectionList.Entry<Row> {
         private final CollectedPlayerStore.View data;
         private final String ownerServer = serverKey;
+        private final boolean hasCustomMain;
+        private final boolean hasCustomNames;
         private final Component name;
         private final Component tabName;
         private final boolean awaitingHeadReview;
@@ -593,10 +618,25 @@ final class CollectPlayersScreen extends Screen {
         Row(CollectedPlayerStore.View data) {
             this.data = data;
             awaitingHeadReview = collector.needsHeadLinkReview(player());
+            var names = data.names();
+            hasCustomMain = names != null && !names.mainNames().isEmpty();
+            hasCustomNames = hasCustomMain || (names != null && !names.aliases().isEmpty());
             var styled = player().tabStyle();
-            name = player().name().isEmpty() ? text("unknown_head_owner")
-                    : styled != null && player().tabName() == null ? styled.component() : Component.literal(player().name());
-            tabName = player().tabName() == null ? null : text("tab_name", styled == null ? player().tabName() : styled.component());
+            if (hasCustomMain) {
+                name = CollectedDisplayText.label(data.displayName());
+                if (player().name().isEmpty()) {
+                    tabName = player().tabName() == null ? null : text("tab_name", styled == null ? player().tabName() : styled.component());
+                } else if (player().tabName() != null) {
+                    tabName = Component.literal(player().name()).append("  \u00b7  ")
+                            .append(text("tab_name", styled == null ? player().tabName() : styled.component()));
+                } else {
+                    tabName = Component.literal(player().name());
+                }
+            } else {
+                name = player().name().isEmpty() ? text("unknown_head_owner")
+                        : styled != null && player().tabName() == null ? styled.component() : Component.literal(player().name());
+                tabName = player().tabName() == null ? null : text("tab_name", styled == null ? player().tabName() : styled.component());
+            }
             headPortrait = (data.skin() != null || data.head() != null)
                     ? new CollectPlayers.ModulePortrait(data.skin(), data.head()) : null;
             skullPortrait = (data.skullSkin() != null || data.skullHead() != null)
@@ -607,9 +647,11 @@ final class CollectPlayersScreen extends Screen {
         private int actionX() { return getContentRight() - CHECK_SIZE - 2; }
         private int checkX() { return actionX() - CHECK_SIZE - 5; }
         private int historyX() { return (data.deleted() ? actionX() : checkX()) - CHECK_SIZE - 5; }
-        private int ignoreX() { return historyX() - CHECK_SIZE - 5; }
+        private int aliasX() { return historyX() - CHECK_SIZE - 5; }
+        private boolean hasAliasAction() { return !data.deleted(); }
+        private int ignoreX() { return (hasAliasAction() ? aliasX() : historyX()) - CHECK_SIZE - 5; }
         private boolean hasIgnoreAction() { return !data.deleted() && (stampFilter == StampFilter.NOW || player().ignored()); }
-        private int textRight() { return hasIgnoreAction() ? ignoreX() : historyX(); }
+        private int textRight() { return hasIgnoreAction() ? ignoreX() : hasAliasAction() ? aliasX() : historyX(); }
         private int checkY() { return getContentYMiddle() - CHECK_SIZE / 2; }
 
         private boolean overPortrait(double x, double y) {
@@ -621,6 +663,7 @@ final class CollectPlayersScreen extends Screen {
         }
 
         private void openHistory() { minecraft.setScreenAndShow(new CollectSkinHistoryScreen(CollectPlayersScreen.this, ownerServer, player())); }
+        private void openAliases() { minecraft.setScreenAndShow(new CollectPlayerAliasEditorScreen(CollectPlayersScreen.this, ownerServer, data)); }
         private void toggleStamp() { collector.setStamped(minecraft, ownerServer, player(), !player().stamped()); }
         private void toggleDeleted() { collector.setDeleted(minecraft, ownerServer, player(), !data.deleted()); }
         private void toggleIgnored() { collector.setIgnored(minecraft, ownerServer, player(), !player().ignored()); }
@@ -640,6 +683,7 @@ final class CollectPlayersScreen extends Screen {
             if (click.button() == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
                 if (overAction(click.x(), click.y(), actionX())) toggleDeleted();
                 else if (overAction(click.x(), click.y(), historyX())) { openHistory(); return true; }
+                else if (hasAliasAction() && overAction(click.x(), click.y(), aliasX())) { openAliases(); return true; }
                 else if (!data.deleted() && overAction(click.x(), click.y(), checkX())) toggleStamp();
                 else if (hasIgnoreAction() && overAction(click.x(), click.y(), ignoreX())) toggleIgnored();
                 else if (overPortrait(click.x(), click.y()) || (doubleClick && click.x() < textRight())) {
@@ -653,6 +697,7 @@ final class CollectPlayersScreen extends Screen {
 
         @Override public boolean keyPressed(KeyEvent event) {
             if (event.key() == GLFW.GLFW_KEY_H) { openHistory(); return true; }
+            if (event.key() == GLFW.GLFW_KEY_A && hasAliasAction()) { openAliases(); return true; }
             if (event.key() == GLFW.GLFW_KEY_I && hasIgnoreAction()) { toggleIgnored(); return true; }
             if (event.key() == GLFW.GLFW_KEY_ENTER || event.key() == GLFW.GLFW_KEY_KP_ENTER) { openDetails(); return true; }
             if (!data.deleted() && event.key() == GLFW.GLFW_KEY_DELETE) { toggleDeleted(); return true; }
@@ -708,6 +753,7 @@ final class CollectPlayersScreen extends Screen {
                     y + (tabName == null ? 21 : 27), IntegrationSettingsStyle.MUTED);
 
             boolean ignoreHovered = hasIgnoreAction() && underMouse && overAction(mouseX, mouseY, ignoreX());
+            boolean aliasHovered = hasAliasAction() && underMouse && overAction(mouseX, mouseY, aliasX());
             boolean checkHovered = !data.deleted() && underMouse && overAction(mouseX, mouseY, checkX());
             boolean actionHovered = underMouse && overAction(mouseX, mouseY, actionX());
             boolean pending = collector.stampPending(ownerServer, player().key());
@@ -728,6 +774,7 @@ final class CollectPlayersScreen extends Screen {
             graphics.fill(hx + 11, hy, hx + 12, hy + 9, ink);
             graphics.fill(hx + 4, hy + 4, hx + 5, hy + 8, ink);
             graphics.fill(hx + 4, hy + 7, hx + 7, hy + 8, ink);
+            if (hasAliasAction()) aliasIcon(graphics, aliasHovered);
             recycleIcon(graphics, actionHovered || (data.deleted() && focused), pending);
             if (hasIgnoreAction()) ignoreIcon(graphics, ignoreHovered, pending);
             boolean nameHovered = mouseX >= textX && ((mouseY >= nameY && mouseY < nameY + font.lineHeight
@@ -735,6 +782,8 @@ final class CollectPlayersScreen extends Screen {
                     && mouseY < y + 15 + font.lineHeight && mouseX < textX + font.width(display)));
             if (historyHovered) {
                 graphics.setTooltipForNextFrame(font, text("history_open"), mouseX, mouseY);
+            } else if (aliasHovered) {
+                graphics.setTooltipForNextFrame(font, text("alias_open_hint"), mouseX, mouseY);
             } else if (actionHovered) {
                 graphics.setTooltipForNextFrame(font, text(pending ? "recycle_saving" : data.deleted() ? "recycle_restore" : "recycle_move"), mouseX, mouseY);
             } else if (checkHovered) {
@@ -748,7 +797,16 @@ final class CollectPlayersScreen extends Screen {
                 if (cachedTooltipWidth != tipWidth) {
                     cachedTooltipWidth = tipWidth;
                     var info = name.copy();
-                    if (tabName != null) info.append("\n").append(tabName);
+                    if (hasCustomMain && !player().name().isEmpty()) {
+                        info.append("\n").append(text("alias_account_line", player().name()));
+                    }
+                    if (player().tabName() != null) {
+                        var styled = player().tabStyle();
+                        info.append("\n").append(text("tab_name", styled == null ? player().tabName() : styled.component()));
+                    }
+                    if (data.names() != null && !data.names().aliases().isEmpty()) {
+                        info.append("\n").append(text("alias_tooltip_aliases", String.join(", ", data.names().aliases())));
+                    }
                     if (player().uuid() != null) info.append("\nUUID: ").append(player().uuid().toString());
                     info.append("\n").append(text(player().name().isEmpty() ? "copy_uuid" : "copy_hint"));
                     cachedTooltipLines = font.split(info, tipWidth);
@@ -787,6 +845,20 @@ final class CollectPlayersScreen extends Screen {
             graphics.blit(RenderPipelines.GUI_TEXTURED, picture.id, x, y, 0, 0, size, size,
                     sourceSize, sourceSize, sourceSize, sourceSize);
             return true;
+        }
+
+        private void aliasIcon(GuiGraphicsExtractor graphics, boolean highlighted) {
+            int x = aliasX(), y = checkY();
+            int color = highlighted || hasCustomNames ? IntegrationSettingsStyle.ACCENT : IntegrationSettingsStyle.SECONDARY;
+            if (highlighted) IntegrationSettingsStyle.roundedRect(graphics, x, y, CHECK_SIZE, CHECK_SIZE, 5, IntegrationSettingsStyle.ACCENT_SOFT);
+            // Crisp tag glyph: angled label silhouette with dot hole.
+            graphics.fill(x + 3, y + 5, x + 10, y + 6, color);
+            graphics.fill(x + 3, y + 11, x + 10, y + 12, color);
+            graphics.fill(x + 3, y + 6, x + 4, y + 11, color);
+            graphics.fill(x + 10, y + 6, x + 12, y + 7, color);
+            graphics.fill(x + 12, y + 7, x + 14, y + 10, color);
+            graphics.fill(x + 10, y + 10, x + 12, y + 11, color);
+            graphics.fill(x + 6, y + 8, x + 8, y + 9, color);
         }
 
         private void ignoreIcon(GuiGraphicsExtractor graphics, boolean highlighted, boolean pending) {

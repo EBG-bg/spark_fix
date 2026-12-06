@@ -47,6 +47,7 @@ final class CollectSkinMergeScreen extends Screen {
     private double scroll, targetScroll;
     private long lastFrame;
     private boolean draggingScroll;
+    private final RightDragSelection dragSelection = new RightDragSelection();
 
     CollectSkinMergeScreen(Screen parent, String serverKey, CollectedPlayerStore.Player player,
                            List<CollectedSkinHistory.Entry> initialEntries,
@@ -64,6 +65,7 @@ final class CollectSkinMergeScreen extends Screen {
         clearWidgets();
         cards.clear();
         draggingScroll = false;
+        dragSelection.reset();
         if (textures == null) textures = new CollectedPlayerTextures(minecraft);
         panelWidth = Math.min(600, Math.max(240, width - 24));
         panelLeft = (width - panelWidth) / 2;
@@ -78,6 +80,7 @@ final class CollectSkinMergeScreen extends Screen {
 
         mergeBtn = addRenderableWidget(new SettingsButton(left, footerY, btnW, 20,
                 text("skin_merge_apply", selectedKeys.size()), this::applyMerge));
+        mergeBtn.setTooltip(Tooltip.create(text("drag_select_hint")));
         clearSelBtn = addRenderableWidget(new SettingsButton(left + btnW + gap, footerY, btnW, 20,
                 text("integrity_clear_selection"), this::clearSelection));
         refreshBtn = addRenderableWidget(new SettingsButton(left + (btnW + gap) * 2, footerY, btnW, 20,
@@ -315,6 +318,7 @@ final class CollectSkinMergeScreen extends Screen {
     }
 
     private void rebuildCards() {
+        dragSelection.reset();
         for (EntryCard c : cards) c.detach();
         cards.clear();
         int contentWidth = Math.max(1, panelWidth - 36);
@@ -349,6 +353,14 @@ final class CollectSkinMergeScreen extends Screen {
 
     @Override
     public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
+        if (event.button() == GLFW.GLFW_MOUSE_BUTTON_RIGHT && canDragSelect()
+                && event.y() >= viewportTop && event.y() < viewportBottom) {
+            int row = selectionRow(event.x(), event.y());
+            if (row >= 0) {
+                dragSelection.begin(row, selectedKeys.contains(cards.get(row).entry.markKey()), System.nanoTime());
+                return true;
+            }
+        }
         if (event.button() == GLFW.GLFW_MOUSE_BUTTON_LEFT && maxScroll > 0) {
             int trackX = panelLeft + panelWidth - 10;
             if (event.x() >= trackX - 3 && event.x() <= trackX + 6
@@ -366,6 +378,10 @@ final class CollectSkinMergeScreen extends Screen {
 
     @Override
     public boolean mouseDragged(MouseButtonEvent event, double dx, double dy) {
+        if (event.button() == GLFW.GLFW_MOUSE_BUTTON_RIGHT && dragSelection.pending()) {
+            paintSelection(event.x(), event.y(), System.nanoTime());
+            return true;
+        }
         if (draggingScroll) {
             updateScrollFromMouse(event.y());
             return true;
@@ -375,6 +391,11 @@ final class CollectSkinMergeScreen extends Screen {
 
     @Override
     public boolean mouseReleased(MouseButtonEvent event) {
+        if (event.button() == GLFW.GLFW_MOUSE_BUTTON_RIGHT && dragSelection.pending()) {
+            paintSelection(event.x(), event.y(), System.nanoTime());
+            dragSelection.reset();
+            return true;
+        }
         draggingScroll = false;
         return super.mouseReleased(event);
     }
@@ -383,6 +404,42 @@ final class CollectSkinMergeScreen extends Screen {
         int trackH = Math.max(1, viewportBottom - viewportTop);
         double ratio = Math.clamp((mouseY - viewportTop) / trackH, 0.0, 1.0);
         targetScroll = scroll = ratio * maxScroll;
+    }
+
+    private boolean canDragSelect() {
+        return minecraft.isWindowActive() && !busy && inspectingKey == null
+                && collector.target() != null && serverKey.equals(collector.target().key());
+    }
+
+    private int selectionRow(double x, double y) {
+        if (x < panelLeft + 14 || x >= panelLeft + panelWidth - 22 || cards.isEmpty()) return -1;
+        double contentY = Math.clamp(y, viewportTop, viewportBottom - 1) - viewportTop + Math.round(scroll);
+        for (int i = 0; i < cards.size(); i++) {
+            var card = cards.get(i);
+            if (contentY >= card.y && contentY < card.y + card.height) return i;
+        }
+        return -1;
+    }
+
+    private void paintSelection(double x, double y, long now) {
+        if (!canDragSelect()) { dragSelection.reset(); return; }
+        if (dragSelection.update(selectionRow(x, y), now, (index, selected) -> {
+            if (index >= cards.size()) return;
+            String key = cards.get(index).entry.markKey();
+            if (selected) { selectedKeys.add(key); if (keepKey == null) keepKey = key; }
+            else { selectedKeys.remove(key); if (Objects.equals(keepKey, key)) keepKey = selectedKeys.isEmpty() ? null : selectedKeys.iterator().next(); }
+        })) {
+            for (var card : cards) {
+                if (card.selectBtn == null) continue;
+                String label = selectedKeys.contains(card.entry.markKey()) ? "✓" : "";
+                if (!label.equals(card.selectBtn.getMessage().getString())) card.selectBtn.setMessage(Component.literal(label));
+                boolean keep = Objects.equals(keepKey, card.entry.markKey());
+                Component keepLabel = text(keep ? "skin_merge_is_keep" : "skin_merge_set_keep");
+                if (!keepLabel.equals(card.keepBtn.getMessage())) card.keepBtn.setMessage(keepLabel);
+                card.keepBtn.active = !busy && !keep;
+            }
+            updateButtons();
+        }
     }
 
     @Override
@@ -397,6 +454,7 @@ final class CollectSkinMergeScreen extends Screen {
     @Override
     public void extractRenderState(GuiGraphicsExtractor g, int mx, int my, float delta) {
         long now = System.nanoTime();
+        double elapsed = lastFrame == 0 ? 0 : Math.min(0.1, (now - lastFrame) / 1_000_000_000.0);
         if (lastFrame != 0) {
             double step = Math.min(1.0, (now - lastFrame) / 45_000_000.0);
             scroll += (targetScroll - scroll) * step;
@@ -404,6 +462,20 @@ final class CollectSkinMergeScreen extends Screen {
         }
         lastFrame = now;
         syncCardButtons();
+        // Vanilla only guarantees left-button drag forwarding. Sample right-drag
+        // coordinates here too, so the gesture works without releasing/re-pressing.
+        if (dragSelection.pending()) {
+            if (!canDragSelect() || !minecraft.isWindowActive()
+                    || GLFW.glfwGetMouseButton(minecraft.getWindow().handle(), GLFW.GLFW_MOUSE_BUTTON_RIGHT) != GLFW.GLFW_PRESS) {
+                dragSelection.reset();
+            } else {
+                paintSelection(mx, my, now);
+                if (mx >= panelLeft + 14 && mx < panelLeft + panelWidth - 22) {
+                    double movement = dragSelection.scrollStep(my, viewportTop, viewportBottom, elapsed);
+                    if (movement != 0) { targetScroll = scroll = Math.clamp(scroll + movement, 0, maxScroll); syncCardButtons(); paintSelection(mx, my, now); }
+                }
+            }
+        }
 
         super.extractRenderState(g, mx, my, delta);
 
@@ -450,6 +522,7 @@ final class CollectSkinMergeScreen extends Screen {
 
     @Override
     public void removed() {
+        dragSelection.reset();
         if (textures != null) textures.clear();
     }
 

@@ -164,6 +164,13 @@ final class CollectedPlayerSkin {
     record Fetched(byte[] png, String url) { }
     static Fetched fetchWithSource(MinecraftSessionService session, Proxy proxy, GameProfile profile, Rendered rendered,
                                    CollectedPlayerStore.Player player, boolean alreadySaved) throws IOException {
+        try (var request = new SkinRequest(30)) {
+            return fetchWithSource(session, proxy, profile, rendered, player, alreadySaved, request);
+        }
+    }
+    static Fetched fetchWithSource(MinecraftSessionService session, Proxy proxy, GameProfile profile, Rendered rendered,
+                                   CollectedPlayerStore.Player player, boolean alreadySaved, SkinRequest request) throws IOException {
+        request.check();
         if (rendered != null) {
             byte[] raw = readOriginal(rendered);
             if (raw != null) return new Fetched(raw, rendered.url());
@@ -172,20 +179,20 @@ final class CollectedPlayerSkin {
         String supplied = profile == null ? null : suppliedUrl(profile);
         String loadedUrl = rendered == null ? null : rendered.url();
         if (loadedUrl != null) {
-            byte[] skin = fetchUrl(loadedUrl, proxy);
+            byte[] skin = fetchUrl(loadedUrl, proxy, request);
             if (skin != null) return new Fetched(skin, loadedUrl);
         }
-        if (supplied != null && !supplied.equals(loadedUrl)) return fetchedUrl(supplied, proxy);
+        if (supplied != null && !supplied.equals(loadedUrl)) return fetchedUrl(supplied, proxy, request);
         // A status response only contains an ID and a name. Any public lookup
         // must agree with both; never guess an account for a live/default avatar.
         if (alreadySaved || player.source() != CollectedPlayerStore.Source.STATUS || player.uuid() == null || player.uuid().version() != 4) return null;
-        var result = session.fetchProfile(player.uuid(), true);
+        var result = request.blocking(() -> session.fetchProfile(player.uuid(), true));
         if (result == null || !player.uuid().equals(result.profile().id()) || !player.name().equalsIgnoreCase(result.profile().name())) return null;
         var textures = session.getTextures(result.profile());
-        return textures.signatureState() != SignatureState.INVALID && textures.skin() != null ? fetchedUrl(textures.skin().getUrl(), proxy) : null;
+        return textures.signatureState() != SignatureState.INVALID && textures.skin() != null ? fetchedUrl(textures.skin().getUrl(), proxy, request) : null;
     }
-    private static Fetched fetchedUrl(String url, Proxy proxy) throws IOException {
-        byte[] bytes = fetchUrl(url, proxy);
+    private static Fetched fetchedUrl(String url, Proxy proxy, SkinRequest request) throws IOException {
+        byte[] bytes = fetchUrl(url, proxy, request);
         return bytes == null ? null : new Fetched(bytes, url);
     }
 
@@ -280,23 +287,35 @@ final class CollectedPlayerSkin {
         catch (IllegalArgumentException malformed) { return null; }
     }
 
-    private static byte[] fetchUrl(String url, Proxy proxy) throws IOException {
+    private static byte[] fetchUrl(String url, Proxy proxy, SkinRequest request) throws IOException {
+        request.check();
         URI uri = resolve(null, url);
         if (!CollectedSkinDownload.supported(uri)) return null;
         if (MOJANG_HOST.equalsIgnoreCase(uri.getHost()) && uri.getRawQuery() == null && MOJANG_TEXTURE.matcher(uri.getRawPath()).matches()) {
-            var connection = (HttpURLConnection) URI.create("https://" + MOJANG_HOST + uri.getRawPath()).toURL().openConnection(proxy);
-            connection.setInstanceFollowRedirects(false);
-            connection.setConnectTimeout(5000);
-            connection.setReadTimeout(5000);
-            try {
-                int status = connection.getResponseCode();
-                if (status != 200) throw SkinFetchException.http(status, connection.getHeaderField("Retry-After"));
-                try (var input = connection.getInputStream()) { return readPng(input); }
-            } finally { connection.disconnect(); }
+            uri = URI.create("https://" + MOJANG_HOST + uri.getRawPath());
+            if (!Proxy.NO_PROXY.equals(proxy)) {
+                URI proxied = uri;
+                return request.blocking(() -> {
+                    var connection = (HttpURLConnection) proxied.toURL().openConnection(proxy);
+                    connection.setInstanceFollowRedirects(false);
+                    connection.setConnectTimeout(5000);
+                    connection.setReadTimeout(5000);
+                    try {
+                        request.check();
+                        int status = connection.getResponseCode();
+                        if (status != 200) throw SkinFetchException.http(status, connection.getHeaderField("Retry-After"));
+                        try (var input = new java.io.FilterInputStream(connection.getInputStream()) {
+                            @Override public int read(byte[] bytes, int offset, int length) throws IOException {
+                                request.check(); return super.read(bytes, offset, length);
+                            }
+                        }) { return readPng(input); }
+                    } finally { connection.disconnect(); }
+                });
+            }
         }
         // A configured game proxy is respected: rely on the client's already-loaded skin instead of bypassing it.
         if (!Proxy.NO_PROXY.equals(proxy)) return null;
-        byte[] png = CollectedSkinDownload.fetch(uri);
+        byte[] png = CollectedSkinDownload.fetch(uri, request);
         return png == null ? null : CollectedPlayerImages.checkedSkin(png);
     }
 

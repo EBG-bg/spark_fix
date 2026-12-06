@@ -31,57 +31,93 @@ import java.net.Proxy;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 
 /** Downloads public textures from the selected game server's profile, without forwarding credentials. */
 final class CollectedSkinDownload {
     private static final int TIMEOUT_MS = 5_000;
     private static final com.google.common.cache.Cache<String, InetAddress> PUBLIC_DNS = CacheBuilder.newBuilder()
             .maximumSize(32).expireAfterWrite(1, TimeUnit.MINUTES).build();
-    private static final java.util.concurrent.ConcurrentHashMap<URI, CompletableFuture<byte[]>> PENDING = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.Map<URI, SharedDownload> PENDING = new java.util.HashMap<>();
+    private static final java.util.concurrent.ThreadPoolExecutor DOWNLOADS = new java.util.concurrent.ThreadPoolExecutor(
+            2, 2, 30, TimeUnit.SECONDS, new java.util.concurrent.ArrayBlockingQueue<>(16),
+            Thread.ofPlatform().daemon().name("spark-fix-skin-download-", 1).factory());
+    static { DOWNLOADS.allowCoreThreadTimeOut(true); }
 
     private CollectedSkinDownload() { }
 
     static byte[] fetch(URI uri) throws IOException {
+        try (var request = new SkinRequest(30)) { return fetch(uri, request); }
+    }
+
+    static byte[] fetch(URI uri, SkinRequest request) throws IOException {
+        request.check();
         if (!supported(uri)) return null;
-        var own = new CompletableFuture<byte[]>();
-        var pending = PENDING.putIfAbsent(uri, own);
+        SharedDownload shared;
+        boolean created;
+        synchronized (PENDING) {
+            shared = PENDING.get(uri);
+            created = shared == null;
+            if (created) { shared = new SharedDownload(uri); PENDING.put(uri, shared); }
+            shared.users++;
+        }
+        SharedDownload subscribed = shared;
+        var released = new java.util.concurrent.atomic.AtomicBoolean();
+        Runnable release = () -> { if (released.compareAndSet(false, true)) subscribed.release(); };
         long started = System.nanoTime();
         boolean failed = false;
-        try {
-            if (pending == null) {
-                try {
-                    byte[] bytes = fetchDirect(uri);
-                    own.complete(bytes);
-                    return bytes;
-                } catch (IOException | RuntimeException | Error failure) { own.completeExceptionally(failure); throw failure; }
-            }
-            try {
-                byte[] bytes = pending.get();
-                return bytes == null ? null : bytes.clone();
-            } catch (InterruptedException interrupted) {
-                Thread.currentThread().interrupt();
-                throw new java.io.InterruptedIOException("Skin lookup interrupted");
-            } catch (ExecutionException failure) {
-                if (failure.getCause() instanceof IOException io) throw io;
-                throw new IOException("Shared skin lookup failed", failure.getCause());
-            }
+        try (var registration = request.onCancel(release)) {
+            if (created) shared.start();
+            byte[] bytes = request.await(shared.result);
+            return bytes == null ? null : bytes.clone();
         } catch (IOException | RuntimeException failure) { failed = true; throw failure; }
         finally {
-            if (pending == null) PENDING.remove(uri, own);
-            RuntimeMetrics.record(pending == null ? "collection.skin_download" : "collection.skin_download_wait", started, failed);
-            RuntimeMetrics.gauge("collection.skin_requests", PENDING.size());
+            release.run();
+            RuntimeMetrics.record(created ? "collection.skin_download" : "collection.skin_download_wait", started, failed);
+            synchronized (PENDING) { RuntimeMetrics.gauge("collection.skin_requests", PENDING.size()); }
         }
     }
 
-    private static byte[] fetchDirect(URI uri) throws IOException {
+    private static final class SharedDownload {
+        final URI uri;
+        final SkinRequest request = new SkinRequest(30);
+        final CompletableFuture<byte[]> result = new CompletableFuture<>();
+        volatile java.util.concurrent.Future<?> task;
+        int users; // Protected by PENDING.
+        SharedDownload(URI uri) { this.uri = uri; }
+        void start() {
+            try {
+                task = DOWNLOADS.submit(() -> {
+                    try { request.check(); result.complete(fetchDirect(uri, request)); }
+                    catch (Exception failure) { result.completeExceptionally(failure); }
+                    finally { request.close(); synchronized (PENDING) { PENDING.remove(uri, this); } }
+                });
+                if (result.isCancelled()) { task.cancel(true); DOWNLOADS.remove((Runnable) task); }
+            } catch (java.util.concurrent.RejectedExecutionException full) {
+                result.completeExceptionally(new IOException("Skin download queue is full", full));
+                request.close();
+                synchronized (PENDING) { PENDING.remove(uri, this); }
+            }
+        }
+        void release() {
+            synchronized (PENDING) {
+                if (--users != 0 || result.isDone()) return;
+                PENDING.remove(uri, this);
+            }
+            // One subscriber leaving must not stop a download another subscriber still needs.
+            request.cancel(); result.cancel(false);
+            var running = task;
+            if (running != null) { running.cancel(true); DOWNLOADS.remove((Runnable) running); }
+        }
+    }
+
+    private static byte[] fetchDirect(URI uri, SkinRequest request) throws IOException {
         for (int redirects = 0; redirects <= 2; redirects++) {
+            request.check();
             if (!supported(uri)) return null;
-            InetAddress address = resolvePublic(uri.getHost());
+            InetAddress address = resolvePublic(uri.getHost(), request);
             if (address == null) return null;
-            Reply reply = request(uri, address);
+            Reply reply = request(uri, address, request, CollectedPlayerImages.MAX_SKIN_PNG_BYTES, "image/png");
             if (reply.status == 200) return reply.bytes;
             if (reply.status == 301 || reply.status == 302 || reply.status == 303 || reply.status == 307 || reply.status == 308) {
                 URI redirect = reply.location == null ? null : CollectedPlayerSkin.resolve(uri, reply.location);
@@ -102,9 +138,9 @@ final class CollectedSkinDownload {
 
     private static boolean tls(URI uri) { return "https".equalsIgnoreCase(uri.getScheme()); }
 
-    private static InetAddress resolvePublic(String host) throws IOException {
+    private static InetAddress resolvePublic(String host, SkinRequest request) throws IOException {
         boolean synthetic = false;
-        for (InetAddress resolved : InetAddress.getAllByName(host)) {
+        for (InetAddress resolved : request.blocking(() -> InetAddress.getAllByName(host))) {
             if (publicAddress(resolved)) return resolved;
             byte[] ip = resolved.getAddress();
             // Some local DNS proxies use the benchmarking ranges as placeholders.
@@ -116,40 +152,57 @@ final class CollectedSkinDownload {
         if (cached != null) return cached;
         // Query only a public hostname, never the texture path. Do not dial the placeholder.
         for (String type : new String[]{"A", "AAAA"}) {
-            InetAddress address = publicDns(host, type);
+            request.check();
+            InetAddress address = publicDns(host, type, request);
             if (address != null) { PUBLIC_DNS.put(host, address); return address; }
         }
         return null;
     }
 
-    private static InetAddress publicDns(String host, String type) throws IOException {
+    private static InetAddress publicDns(String host, String type, SkinRequest request) throws IOException {
         var uri = URI.create("https://cloudflare-dns.com/dns-query?type=" + type + "&name=" + host);
-        var connection = (HttpURLConnection) uri.toURL().openConnection(Proxy.NO_PROXY);
-        connection.setInstanceFollowRedirects(false);
-        connection.setConnectTimeout(3_000);
-        connection.setReadTimeout(3_000);
-        connection.setRequestProperty("Accept", "application/dns-json");
-        try {
-            if (connection.getResponseCode() != 200) return null;
-            try (var input = connection.getInputStream()) {
-                byte[] bytes = input.readNBytes(16_385);
-                if (bytes.length > 16_384) return null;
-                var root = JsonParser.parseString(new String(bytes, StandardCharsets.UTF_8));
-                if (!root.isJsonObject()) return null;
-                var answers = root.getAsJsonObject().get("Answer");
-                if (answers == null || !answers.isJsonArray()) return null;
-                for (var element : answers.getAsJsonArray()) {
-                    if (!element.isJsonObject()) continue;
-                    var data = element.getAsJsonObject().get("data");
-                    if (data == null || !data.isJsonPrimitive() || !data.getAsJsonPrimitive().isString()) continue;
-                    String value = data.getAsString();
-                    if (!InetAddresses.isInetAddress(value)) continue;
-                    var address = InetAddresses.forString(value);
-                    if (publicAddress(address)) return address;
+        // Preserve the existing trusted DoH route: a local DNS proxy may also
+        // synthesize this fixed resolver's address. Texture URLs still dial only
+        // checked public addresses. Isolate the blocking resolver transport so
+        // cancellation releases skin workers even while a native call unwinds.
+        byte[] bytes = request.blocking(() -> {
+            var connection = (HttpURLConnection) uri.toURL().openConnection(Proxy.NO_PROXY);
+            connection.setInstanceFollowRedirects(false);
+            connection.setConnectTimeout(3_000);
+            connection.setReadTimeout(3_000);
+            connection.setRequestProperty("Accept", "application/dns-json");
+            try {
+                request.check();
+                if (connection.getResponseCode() != 200) return null;
+                try (var input = connection.getInputStream(); var output = new java.io.ByteArrayOutputStream()) {
+                    byte[] buffer = new byte[2048];
+                    while (true) {
+                        request.check();
+                        int count = input.read(buffer, 0, Math.min(buffer.length, 16_385 - output.size()));
+                        if (count < 0) return output.toByteArray();
+                        output.write(buffer, 0, count);
+                        if (output.size() > 16_384) return null;
+                    }
                 }
-            } catch (JsonParseException malformed) { return null; }
-            return null;
-        } finally { connection.disconnect(); }
+            } finally { connection.disconnect(); }
+        });
+        if (bytes == null) return null;
+        try {
+            var root = JsonParser.parseString(new String(bytes, StandardCharsets.UTF_8));
+            if (!root.isJsonObject()) return null;
+            var answers = root.getAsJsonObject().get("Answer");
+            if (answers == null || !answers.isJsonArray()) return null;
+            for (var element : answers.getAsJsonArray()) {
+                if (!element.isJsonObject()) continue;
+                var data = element.getAsJsonObject().get("data");
+                if (data == null || !data.isJsonPrimitive() || !data.getAsJsonPrimitive().isString()) continue;
+                String value = data.getAsString();
+                if (!InetAddresses.isInetAddress(value)) continue;
+                var address = InetAddresses.forString(value);
+                if (publicAddress(address)) return address;
+            }
+        } catch (JsonParseException malformed) { return null; }
+        return null;
     }
 
     static boolean publicAddress(InetAddress address) {
@@ -169,7 +222,8 @@ final class CollectedSkinDownload {
 
     private record Reply(int status, String location, String retryAfter, byte[] bytes) { }
 
-    private static Reply request(URI uri, InetAddress address) throws IOException {
+    private static Reply request(URI uri, InetAddress address, SkinRequest scope, int maxBytes, String accept) throws IOException {
+        scope.check();
         boolean tls = tls(uri);
         int port = uri.getPort() != -1 ? uri.getPort() : tls ? 443 : 80;
         String host = uri.getHost();
@@ -188,7 +242,7 @@ final class CollectedSkinDownload {
                             channel.pipeline().addLast(new SslHandler(engine));
                         }
                         channel.pipeline().addLast(new HttpClientCodec(),
-                                new HttpObjectAggregator(CollectedPlayerImages.MAX_SKIN_PNG_BYTES),
+                                new HttpObjectAggregator(maxBytes),
                                 new SimpleChannelInboundHandler<FullHttpResponse>() {
                                     @Override protected void channelRead0(ChannelHandlerContext ctx, FullHttpResponse message) {
                                         if (!message.decoderResult().isSuccess()) {
@@ -211,25 +265,20 @@ final class CollectedSkinDownload {
                                 });
                     }
                 }).connect(new InetSocketAddress(address, port)); // Dial the checked address, while retaining the original TLS host.
-        try {
+        try (var registration = scope.onCancel(() -> connection.channel().close())) {
             connection.addListener(future -> {
                 if (!future.isSuccess()) { response.completeExceptionally(future.cause()); return; }
                 String path = uri.getRawPath();
                 if (path == null || path.isEmpty()) path = "/";
                 if (uri.getRawQuery() != null) path += "?" + uri.getRawQuery();
                 var request = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, path);
-                request.headers().set(HttpHeaderNames.HOST, host).set(HttpHeaderNames.ACCEPT, "image/png")
+                request.headers().set(HttpHeaderNames.HOST, host).set(HttpHeaderNames.ACCEPT, accept)
                         .set(HttpHeaderNames.USER_AGENT, "SparkFix/Minecraft").set(HttpHeaderNames.CONNECTION, "close");
                 connection.channel().writeAndFlush(request).addListener(written -> {
                     if (!written.isSuccess()) response.completeExceptionally(written.cause());
                 });
             });
-            return response.get(TIMEOUT_MS, TimeUnit.MILLISECONDS);
-        } catch (ExecutionException | TimeoutException error) {
-            throw new IOException("Could not download player skin", error);
-        } catch (InterruptedException error) {
-            Thread.currentThread().interrupt();
-            throw new IOException("Player skin download interrupted", error);
+            return scope.await(response, TIMEOUT_MS);
         } finally {
             connection.channel().close();
         }

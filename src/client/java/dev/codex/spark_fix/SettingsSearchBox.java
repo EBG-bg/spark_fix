@@ -30,6 +30,15 @@ class SettingsSearchBox extends EditBox {
         setHint(Component.empty());
     }
 
+    @Override
+    public void setWidth(int width) {
+        if (getWidth() == width) return;
+        super.setWidth(width);
+        // EditBox keeps its horizontal scroll offset when only the width changes.
+        // Reflow restored text at the new width without changing the selection or value.
+        moveCursorTo(getCursorPosition(), true);
+    }
+
     void setInvalid(boolean invalid) {
         this.invalid = invalid;
     }

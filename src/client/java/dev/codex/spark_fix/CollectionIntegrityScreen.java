@@ -50,6 +50,7 @@ final class CollectionIntegrityScreen extends Screen {
     private double scroll, targetScroll;
     private long lastFrame;
     private boolean draggingScroll;
+    private final RightDragSelection dragSelection = new RightDragSelection();
 
     CollectionIntegrityScreen(Screen parent, String serverKey) {
         super(text("integrity_title"));
@@ -62,6 +63,7 @@ final class CollectionIntegrityScreen extends Screen {
         clearWidgets();
         cards.clear();
         draggingScroll = false;
+        dragSelection.reset();
         panelWidth = Math.min(640, Math.max(240, width - 24));
         panelLeft = (width - panelWidth) / 2;
         int left = panelLeft + 14;
@@ -78,6 +80,7 @@ final class CollectionIntegrityScreen extends Screen {
                 text(report == null ? "integrity_scan" : "integrity_rescan"), this::runScan));
         selectAllBtn = addRenderableWidget(new SettingsButton(left + scanW + gap, 38, selW, 20,
                 text("integrity_select_all"), this::selectRepairable));
+        selectAllBtn.setTooltip(Tooltip.create(text("drag_select_hint")));
         clearSelBtn = addRenderableWidget(new SettingsButton(left + scanW + selW + gap * 2, 38, clrW, 20,
                 text("integrity_clear_selection"), this::clearSelection));
         allowNetworkBox = Checkbox.builder(text("integrity_allow_network"), font)
@@ -121,7 +124,11 @@ final class CollectionIntegrityScreen extends Screen {
     private void indexPlayerNames() {
         var map = new HashMap<String, String>();
         for (var view : collector.views()) {
-            if (!view.player().name().isBlank()) map.put(view.player().key(), view.player().name());
+            String display = CollectedDisplayText.label(view.displayName()).getString();
+            String label = !view.names().mainNames().isEmpty() && !view.player().name().isBlank()
+                    ? display + " (" + view.player().name() + ")"
+                    : !view.player().name().isBlank() ? view.player().name() : display;
+            if (!label.isBlank()) map.put(view.player().key(), label);
             if (view.headOwner() != null && !view.headOwner().name().isBlank()) {
                 map.put(view.headOwner().key(), view.headOwner().name());
             }
@@ -256,11 +263,23 @@ final class CollectionIntegrityScreen extends Screen {
                 for (String raw : result.unresolved()) {
                     unresolvedLines.add(parseUnresolved(raw));
                 }
-                if (result.repaired() > 0) {
+                if (result.rescanRequired()) {
                     reportConsumed = true;
                     selectedIds.clear();
                 }
-                if (result.unresolved().isEmpty()) {
+                if (!result.changedPaths().isEmpty() && !result.unresolved().isEmpty() && result.repaired() == 0) {
+                    status = text("integrity_result_restore_failed", result.changedPaths().size());
+                    statusColor = IntegrationSettingsStyle.CONTROL_ERROR;
+                    for (String path : result.changedPaths()) unresolvedLines.add(new UnresolvedLine(path,
+                            BackendOperationText.errorText("INTEGRITY_ROLLBACK_FAILED")));
+                } else if (result.repaired() == 0 && result.rescanRequired()
+                        && result.unresolved().stream().anyMatch(item -> item.endsWith(":INTEGRITY_REPORT_STALE"))) {
+                    status = text("integrity_repair_failed", BackendOperationText.errorText("INTEGRITY_REPORT_STALE"));
+                    statusColor = IntegrationSettingsStyle.WARNING;
+                } else if (result.repaired() == 0 && result.rescanRequired() && !result.unresolved().isEmpty()) {
+                    status = text("integrity_result_rolled_back");
+                    statusColor = IntegrationSettingsStyle.WARNING;
+                } else if (result.unresolved().isEmpty()) {
                     status = text("integrity_result_ok", result.repaired());
                     statusColor = IntegrationSettingsStyle.SUCCESS;
                 } else {
@@ -312,6 +331,7 @@ final class CollectionIntegrityScreen extends Screen {
     }
 
     private void rebuildCards() {
+        dragSelection.reset();
         for (IssueCard c : cards) c.detach();
         cards.clear();
         int contentWidth = Math.max(1, panelWidth - 36);
@@ -355,6 +375,14 @@ final class CollectionIntegrityScreen extends Screen {
 
     @Override
     public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
+        if (event.button() == GLFW.GLFW_MOUSE_BUTTON_RIGHT && canDragSelect()
+                && event.y() >= viewportTop && event.y() < viewportBottom) {
+            int row = selectionRow(event.x(), event.y());
+            if (row >= 0 && cards.get(row).issue.repairable()) {
+                dragSelection.begin(row, selectedIds.contains(cards.get(row).issue.id()), System.nanoTime());
+                return true;
+            }
+        }
         if (event.button() == GLFW.GLFW_MOUSE_BUTTON_LEFT && maxScroll > 0) {
             int trackX = panelLeft + panelWidth - 10;
             if (event.x() >= trackX - 3 && event.x() <= trackX + 6
@@ -372,6 +400,10 @@ final class CollectionIntegrityScreen extends Screen {
 
     @Override
     public boolean mouseDragged(MouseButtonEvent event, double dx, double dy) {
+        if (event.button() == GLFW.GLFW_MOUSE_BUTTON_RIGHT && dragSelection.pending()) {
+            paintSelection(event.x(), event.y(), System.nanoTime());
+            return true;
+        }
         if (draggingScroll) {
             updateScrollFromMouse(event.y());
             return true;
@@ -381,6 +413,11 @@ final class CollectionIntegrityScreen extends Screen {
 
     @Override
     public boolean mouseReleased(MouseButtonEvent event) {
+        if (event.button() == GLFW.GLFW_MOUSE_BUTTON_RIGHT && dragSelection.pending()) {
+            paintSelection(event.x(), event.y(), System.nanoTime());
+            dragSelection.reset();
+            return true;
+        }
         draggingScroll = false;
         return super.mouseReleased(event);
     }
@@ -389,6 +426,37 @@ final class CollectionIntegrityScreen extends Screen {
         int trackH = Math.max(1, viewportBottom - viewportTop);
         double ratio = Math.clamp((mouseY - viewportTop) / trackH, 0.0, 1.0);
         targetScroll = scroll = ratio * maxScroll;
+    }
+
+    private boolean canDragSelect() {
+        return minecraft.isWindowActive() && report != null && !reportConsumed && !scanning && !repairing
+                && collector.target() != null && serverKey.equals(collector.target().key());
+    }
+
+    private int selectionRow(double x, double y) {
+        if (x < panelLeft + 14 || x >= panelLeft + panelWidth - 22) return -1;
+        double contentY = Math.clamp(y, viewportTop, viewportBottom - 1) - viewportTop + Math.round(scroll);
+        for (int i = 0; i < cards.size(); i++) {
+            var card = cards.get(i);
+            if (contentY >= card.y && contentY < card.y + card.height) return i;
+        }
+        return -1;
+    }
+
+    private void paintSelection(double x, double y, long now) {
+        if (!canDragSelect()) { dragSelection.reset(); return; }
+        if (dragSelection.update(selectionRow(x, y), now, (index, selected) -> {
+            if (index >= cards.size()) return;
+            var card = cards.get(index);
+            if (!card.issue.repairable()) return;
+            if (!selected) selectedIds.remove(card.issue.id());
+            else if (selectedIds.size() < MAX_REPAIR_BATCH) selectedIds.add(card.issue.id());
+            else if (!selectedIds.contains(card.issue.id())) {
+                status = text("integrity_batch_capped", MAX_REPAIR_BATCH);
+                statusColor = IntegrationSettingsStyle.WARNING;
+            }
+            card.selectBtn.setMessage(Component.literal(selectedIds.contains(card.issue.id()) ? "✓" : ""));
+        })) updateButtons();
     }
 
     @Override
@@ -403,6 +471,7 @@ final class CollectionIntegrityScreen extends Screen {
     @Override
     public void extractRenderState(GuiGraphicsExtractor g, int mx, int my, float delta) {
         long now = System.nanoTime();
+        double elapsed = lastFrame == 0 ? 0 : Math.min(0.1, (now - lastFrame) / 1_000_000_000.0);
         if (lastFrame != 0) {
             double step = Math.min(1.0, (now - lastFrame) / 45_000_000.0);
             scroll += (targetScroll - scroll) * step;
@@ -410,6 +479,18 @@ final class CollectionIntegrityScreen extends Screen {
         }
         lastFrame = now;
         syncCardButtons();
+        if (dragSelection.pending()) {
+            if (!canDragSelect() || !minecraft.isWindowActive()
+                    || GLFW.glfwGetMouseButton(minecraft.getWindow().handle(), GLFW.GLFW_MOUSE_BUTTON_RIGHT) != GLFW.GLFW_PRESS) {
+                dragSelection.reset();
+            } else {
+                paintSelection(mx, my, now);
+                if (mx >= panelLeft + 14 && mx < panelLeft + panelWidth - 22) {
+                    double movement = dragSelection.scrollStep(my, viewportTop, viewportBottom, elapsed);
+                    if (movement != 0) { targetScroll = scroll = Math.clamp(scroll + movement, 0, maxScroll); syncCardButtons(); paintSelection(mx, my, now); }
+                }
+            }
+        }
 
         super.extractRenderState(g, mx, my, delta);
 
@@ -474,8 +555,11 @@ final class CollectionIntegrityScreen extends Screen {
 
     @Override
     public void onClose() {
+        dragSelection.reset();
         minecraft.setScreenAndShow(parent);
     }
+
+    @Override public void removed() { dragSelection.reset(); }
 
     @Override
     public boolean isPauseScreen() {

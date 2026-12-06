@@ -124,7 +124,9 @@ final class StructureExplorationScreen extends Screen {
     private void updateRetryButton() {
         if (retrySaveBtn == null) return;
         var saveState = BackendOperations.state("structure.exploration_save");
-        retrySaveBtn.visible = saveState.phase() == BackendOperations.Phase.FAILED && StructureFinder.exploration() != null;
+        var exploration = StructureFinder.exploration();
+        retrySaveBtn.visible = saveState.phase() == BackendOperations.Phase.FAILED
+                && exploration != null && exploration.canRetrySave();
         retrySaveBtn.active = retrySaveBtn.visible && !saveState.loading() && !mutating;
     }
 
@@ -196,12 +198,14 @@ final class StructureExplorationScreen extends Screen {
         exploration.retrySave().whenComplete((ignored, error) -> minecraft.execute(() -> {
             if (minecraft.gui.screen() != this) return;
             mutating = false;
+            if (StructureFinder.exploration() != exploration) { loadEntries(); return; }
             if (error != null) {
                 status = text("save_failed", BackendOperationText.errorText(BackendOperations.errorCode(error)));
                 statusColor = IntegrationSettingsStyle.CONTROL_ERROR;
             } else {
                 status = text("save_ok");
                 statusColor = IntegrationSettingsStyle.SUCCESS;
+                loadEntries();
             }
             updateRetryButton();
         }));
@@ -218,6 +222,7 @@ final class StructureExplorationScreen extends Screen {
         op.apply(exploration).whenComplete((updated, error) -> minecraft.execute(() -> {
             if (minecraft.gui.screen() != this) return;
             mutating = false;
+            if (StructureFinder.exploration() != exploration) { loadEntries(); return; }
             if (error != null) {
                 status = text("save_failed", BackendOperationText.errorText(BackendOperations.errorCode(error)));
                 statusColor = IntegrationSettingsStyle.CONTROL_ERROR;

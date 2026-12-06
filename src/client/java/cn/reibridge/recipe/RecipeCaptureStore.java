@@ -630,7 +630,7 @@ public final class RecipeCaptureStore {
         CompletableFuture<SnapshotData> pending = WRITER.latestSnapshot(path);
         CompletableFuture<ReadResult> read = pending == null
                 ? WRITER.maintenance(() -> readCache(server, path))
-                : WRITER.maintenance(() -> prepareRead(pending.join(), false));
+                : pending.thenCompose(snapshot -> WRITER.maintenance(() -> prepareRead(snapshot, false)));
         loading = new LoadState(read);
         return true;
     }
@@ -1032,6 +1032,7 @@ public final class RecipeCaptureStore {
                 Thread.ofPlatform().daemon(true).name("spark_fix-recipe-cache").factory()
         );
         private boolean running;
+        private boolean closing;
         private boolean stopped;
         private long retryAfterNanos;
 
@@ -1054,7 +1055,7 @@ public final class RecipeCaptureStore {
         }
 
         synchronized void submitSnapshot(Path path, CompletableFuture<SnapshotData> bytes) {
-            if (stopped) {
+            if (closing || stopped) {
                 throw new IllegalStateException("Recipe cache writer has stopped");
             }
             latest.put(path, bytes);
@@ -1080,7 +1081,7 @@ public final class RecipeCaptureStore {
         }
 
         synchronized void retryFailedWrites() {
-            if (!stopped && !running && !latest.isEmpty() && System.nanoTime() - retryAfterNanos >= 0) {
+            if (!closing && !stopped && !running && !latest.isEmpty() && System.nanoTime() - retryAfterNanos >= 0) {
                 pending.putAll(latest);
                 startWriter();
             }
@@ -1201,26 +1202,39 @@ public final class RecipeCaptureStore {
         }
 
         void shutdown() {
+            CompletableFuture<?>[] dependencies;
             synchronized (this) {
-                if (stopped) {
+                if (closing || stopped) {
                     return;
                 }
+                closing = true;
+                dependencies = latest.values().toArray(CompletableFuture[]::new);
+            }
+            // A snapshot may still depend on a queued read/merge. Keep the executor
+            // accepting those continuations until all submitted snapshots are ready.
+            // This runs outside the writer lock and only from client shutdown.
+            try { CompletableFuture.allOf(dependencies).join(); }
+            catch (CompletionException | java.util.concurrent.CancellationException failure) {
+                LOGGER.warn("A pending recipe snapshot could not be prepared during shutdown", failure);
+            }
+            synchronized (this) {
                 pending.putAll(latest);
                 startWriter();
-                // Reads already in this queue can complete pending merged snapshots. Drain
-                // again after them before terminating; no registry work is performed here.
                 executor.execute(this::writePending);
                 stopped = true;
                 executor.shutdown();
             }
-            try {
-                if (!executor.awaitTermination(5, TimeUnit.SECONDS)) {
-                    LOGGER.warn("Recipe cache writer is still finishing during shutdown");
+            boolean interrupted = false;
+            while (!executor.isTerminated()) {
+                try {
+                    if (!executor.awaitTermination(1, TimeUnit.MINUTES)) {
+                        LOGGER.warn("Waiting for captured recipes to finish saving during shutdown");
+                    }
+                } catch (InterruptedException exception) {
+                    interrupted = true;
                 }
-            } catch (InterruptedException exception) {
-                Thread.currentThread().interrupt();
-                LOGGER.warn("Interrupted while finishing recipe cache writes", exception);
             }
+            if (interrupted) Thread.currentThread().interrupt();
         }
     }
 }

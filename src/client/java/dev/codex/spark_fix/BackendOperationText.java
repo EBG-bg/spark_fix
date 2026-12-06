@@ -20,12 +20,15 @@ final class BackendOperationText {
                     "skin_save_failed" -> "config.spark_fix.collect.skin_status.error." + normalized;
             case "archive_preview_stale", "archive_preview_expired", "archive_import_running", "undo_conflict",
                     "diagnostic_export_running", "diagnostic_not_ready", "diagnostic_journal_unreadable",
-                    "skin_merge_stale", "player_deleted", "location_stale",
-                    "structure_not_explored", "structure_stale",
-                    "wishlist_rule_limit", "collection_metadata_limit",
+                    "skin_merge_stale", "player_deleted", "player_stale", "location_stale",
+                    "structure_not_explored", "structure_stale", "structure_nothing_to_retry",
+                    "structure_retry_conflict", "structure_edit_pending",
+                    "wishlist_rule_limit", "wishlist_rule_stale", "collection_metadata_limit",
+                    "alias_limit", "alias_invalid",
                     "integrity_report_expired", "integrity_report_stale", "integrity_source_changed",
                     "integrity_not_repairable", "integrity_batch_limit", "integrity_unsafe_file",
-                    "integrity_too_large", "network_disabled" -> "config.spark_fix.operation.error." + normalized;
+                    "integrity_too_large", "integrity_rollback_failed", "integrity_partial",
+                    "integrity_repair_running", "network_disabled" -> "config.spark_fix.operation.error." + normalized;
             default -> "config.spark_fix.operation.error.generic";
         };
         return Component.translatable(key);

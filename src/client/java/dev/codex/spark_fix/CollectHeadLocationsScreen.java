@@ -244,13 +244,14 @@ final class CollectHeadLocationsScreen extends Screen {
         for (Card c : cards) c.detach();
         cards.clear();
         String needle = query.strip().toLowerCase(Locale.ROOT);
+        CollectionAliases.Query aliasQuery = CollectPlayers.playerSearch(query);
         int contentWidth = Math.max(1, panelWidth - 36);
         int y = 0;
         for (var sighting : sightings) {
             if (onlyFilterPlayer && filterPlayerKey != null && !matchesFilterPlayer(sighting)) continue;
             var view = viewsByKey.get(sighting.playerKey());
             String playerName = playerDisplayName(sighting, view);
-            if (!needle.isEmpty() && !matchesQuery(sighting, playerName, needle)) continue;
+            if (!needle.isEmpty() && !matchesQuery(sighting, view, aliasQuery, playerName, needle)) continue;
             Card card = new Card(sighting, view, playerName, y, contentWidth);
             cards.add(card);
             y += card.height + 6;
@@ -271,11 +272,21 @@ final class CollectHeadLocationsScreen extends Screen {
     }
 
     private static String playerDisplayName(CollectedHeadLocations.Sighting sighting, CollectedPlayerStore.View view) {
-        if (view != null && !view.player().name().isBlank()) return view.player().name();
+        if (view != null) {
+            String display = CollectedDisplayText.label(view.displayName()).getString();
+            if (!display.isBlank()) {
+                if (!view.names().mainNames().isEmpty() && !view.player().name().isBlank()) {
+                    return display + " (" + view.player().name() + ")";
+                }
+                return display;
+            }
+        }
         return sighting.playerKey();
     }
 
-    private static boolean matchesQuery(CollectedHeadLocations.Sighting sighting, String playerName, String needle) {
+    private static boolean matchesQuery(CollectedHeadLocations.Sighting sighting, CollectedPlayerStore.View view,
+                                        CollectionAliases.Query aliasQuery, String playerName, String needle) {
+        if (view != null && aliasQuery.matches(view)) return true;
         var p = sighting.place();
         return playerName.toLowerCase(Locale.ROOT).contains(needle)
                 || sighting.playerKey().toLowerCase(Locale.ROOT).contains(needle)

@@ -33,15 +33,20 @@ import java.util.concurrent.atomic.AtomicLong;
 final class CollectedPlayerModelPreview {
     private static final Method EMF_LOCK = emfMethod("lockEntityToVanillaModel");
     private static final Method EMF_UNLOCK = emfMethod("unlockEntityToVanillaModel");
+    private static final Quaternionf ROTATE_Z_PI = new Quaternionf().rotateZ((float) Math.PI);
+    private static final Quaternionf IDENTITY_QUAT = new Quaternionf();
     private static final AtomicInteger NEXT_ENTITY_ID = new AtomicInteger(-1);
     private static final AtomicLong NEXT_TEXTURE = new AtomicLong();
     private final Minecraft client;
     private final PreviewPlayer entity;
     private final Identifier skinTexture;
     private final UUID previewUuid;
+    private Vector3f cachedTranslation;
+    private float cachedTargetY = Float.NaN;
     private boolean emfLocked;
     private boolean etfFeatureDetected;
     private boolean etfBootstrapped;
+    private int etfProbeTicks;
     private boolean closed;
     private int rotation = 22;
 
@@ -109,7 +114,6 @@ final class CollectedPlayerModelPreview {
 
     boolean draw(GuiGraphicsExtractor graphics, int x, int y, int size, int mouseX, int mouseY, float delta) {
         if (closed || size <= 0) return false;
-        updateEmfPriority();
         float bodyYaw = 180f + rotation;
         float headTurn = headLookYaw(x, size, mouseX);
         float headPitch = headLookPitch(y, size, mouseY);
@@ -145,11 +149,14 @@ final class CollectedPlayerModelPreview {
         state.scale = 1f;
         state.shadowRadius = 0f;
         float targetY = headCenterTranslationY(state.boundingBoxHeight);
+        if (targetY != cachedTargetY) {
+            cachedTargetY = targetY;
+            // Extracted GUI states may retain this value; never mutate an already published vector.
+            cachedTranslation = new Vector3f(0f, targetY, 0f);
+        }
         // Scale 1.25 * size frames the 0.527-block head+hat at ~75% of the portrait box without clipping corners.
         float entityScale = size * 1.25f;
-        graphics.entity(state, entityScale, new Vector3f(0f, targetY, 0f),
-                new Quaternionf().rotateZ((float) Math.PI),
-                new Quaternionf().rotateX(0f), x, y, x + size, y + size);
+        graphics.entity(state, entityScale, cachedTranslation, ROTATE_Z_PI, IDENTITY_QUAT, x, y, x + size, y + size);
         return true;
     }
 
@@ -161,7 +168,16 @@ final class CollectedPlayerModelPreview {
         entity.setYHeadRot(bodyYaw);
     }
 
-    void tick() { entity.tickCount++; }
+    void tick() {
+        if (closed) return;
+        entity.tickCount++;
+        // Probe on ticks instead of every rendered frame. Keep a sparse late probe
+        // for asynchronously initialized ETF textures, and retry a failed EMF lock.
+        int tick = etfProbeTicks++;
+        int interval = tick < 40 ? 10 : 100;
+        if (EtfHandles.LOADED && ((!etfBootstrapped && !etfFeatureDetected) || etfFeatureDetected != emfLocked)
+                && tick % interval == 0) updateEmfPriority();
+    }
 
     void close() {
         if (closed) return;

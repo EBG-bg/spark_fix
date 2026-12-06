@@ -64,7 +64,7 @@ final class CollectPlayerDetailsScreen extends Screen {
     private int linkEvidenceRequest;
     private boolean present;
     private int left, panelWidth, footer, portraitColumn, portraitSize;
-    private Button portraitButton, copyUuidButton, linkButton, wishlistButton, locationsButton;
+    private Button portraitButton, copyUuidButton, aliasButton, linkButton, wishlistButton, locationsButton;
     private Button skinStampButton, skinIgnoreButton, skinMergeButton, historyButton;
     private Button retryHistoryButton, retrySkinButton;
     private Button photosButton, openPhotoButton, removePhotoButton, saveButton;
@@ -133,6 +133,9 @@ final class CollectPlayerDetailsScreen extends Screen {
             if (id != null) minecraft.keyboardHandler.setClipboard(id.toString());
         }));
         copyUuidButton.setTooltip(Tooltip.create(text("detail_copy_uuid")));
+        aliasButton = addRenderableWidget(new SettingsButton(identityX, 76, 40, 18,
+                text("alias_open_short"), this::openPlayerAliases));
+        aliasButton.setTooltip(Tooltip.create(text("alias_open_hint")));
         linkButton = addRenderableWidget(new SettingsButton(identityX + identityButtonWidth + 4, 76,
                 Math.max(1, identityWidth - identityButtonWidth - 4), 18, Component.empty(), this::toggleHeadLink));
         wishlistButton = addRenderableWidget(new SettingsButton(identityX, 76, 40, 18,
@@ -346,6 +349,8 @@ final class CollectPlayerDetailsScreen extends Screen {
         portraitButton.setTooltip(canCyclePortrait ? Tooltip.create(text("detail_switch_portrait")) : null);
         portraitButton.active = canCyclePortrait;
         copyUuidButton.visible = view.player().uuid() != null;
+        aliasButton.visible = present && !view.deleted();
+        aliasButton.active = aliasButton.visible;
         linkButton.visible = canUnlink || linkTarget != null;
         linkButton.active = present && !pending && (canUnlink || linkTarget != null);
         wishlistButton.visible = present && !view.deleted();
@@ -354,6 +359,7 @@ final class CollectPlayerDetailsScreen extends Screen {
         locationsButton.active = present;
         layoutIdentityRow();
         if (copyUuidButton.visible) fitAction(copyUuidButton, text("detail_uuid_short"));
+        if (aliasButton.visible) fitAction(aliasButton, text("alias_open_short"));
         if (linkButton.visible) {
             linkButton.setMessage(fitButton(linkButton, text(canUnlink ? "detail_unlink" : "detail_link")));
             Component linkHint = canUnlink ? text("detail_unlink_hint") : linkTarget == null ? null
@@ -508,8 +514,9 @@ final class CollectPlayerDetailsScreen extends Screen {
     private void layoutIdentityRow() {
         int identityX = left + portraitColumn + 10;
         int identityWidth = Math.max(1, panelWidth - portraitColumn - 10);
-        List<Button> visibleButtons = new ArrayList<>(4);
+        List<Button> visibleButtons = new ArrayList<>(5);
         if (copyUuidButton.visible) visibleButtons.add(copyUuidButton);
+        if (aliasButton.visible) visibleButtons.add(aliasButton);
         if (linkButton.visible) visibleButtons.add(linkButton);
         if (wishlistButton.visible) visibleButtons.add(wishlistButton);
         if (locationsButton.visible) visibleButtons.add(locationsButton);
@@ -526,6 +533,11 @@ final class CollectPlayerDetailsScreen extends Screen {
             b.setWidth(w);
             x += w + gap;
         }
+    }
+
+    private void openPlayerAliases() {
+        if (!present || view.deleted()) return;
+        minecraft.setScreenAndShow(new CollectPlayerAliasEditorScreen(this, serverKey, view));
     }
 
     private void openPlayerWishlist() {
@@ -816,13 +828,38 @@ final class CollectPlayerDetailsScreen extends Screen {
         int identityX = left + portraitColumn + 10;
         int identityWidth = panelWidth - portraitColumn - 10;
         var player = view.player();
-        var name = player.name().isEmpty() ? text("unknown_head_owner") : Component.literal(player.name());
-        line(graphics, name, identityX, 29, identityWidth, mouseX, mouseY, IntegrationSettingsStyle.TITLE);
-        if (player.tabName() != null) {
-            Component tabName = player.tabStyle() != null ? player.tabStyle().component() : Component.literal(player.tabName());
-            line(graphics, text("tab_name", tabName), identityX, 41, identityWidth, mouseX, mouseY, IntegrationSettingsStyle.SECONDARY);
+        var names = view.names();
+        boolean hasCustomMain = names != null && !names.mainNames().isEmpty();
+        Component realName = player.name().isEmpty() ? text("unknown_head_owner") : Component.literal(player.name());
+        Component primaryName = hasCustomMain ? CollectedDisplayText.label(view.displayName()) : realName;
+        graphics.text(font, CollectedDisplayText.fit(font, primaryName, identityWidth), identityX, 29, IntegrationSettingsStyle.TITLE);
+        boolean hoveringName = mouseX >= identityX && mouseX < identityX + identityWidth
+                && mouseY >= 29 && mouseY < 29 + font.lineHeight;
+        if (hoveringName && (font.width(primaryName) > identityWidth || hasCustomMain
+                || (names != null && !names.aliases().isEmpty()))) {
+            var tip = primaryName.copy();
+            if (hasCustomMain) tip.append("\n").append(text("alias_account_line", realName));
+            if (names != null && !names.aliases().isEmpty()) {
+                tip.append("\n").append(text("alias_tooltip_aliases", String.join(", ", names.aliases())));
+            }
+            graphics.setTooltipForNextFrame(font, font.split(tip, Math.min(panelWidth, 260)), mouseX, mouseY);
         }
-        int uuidY = player.tabName() == null ? 41 : 53;
+        int uuidY;
+        if (hasCustomMain) {
+            Component accountLine = text("alias_account_line", realName);
+            if (player.tabName() != null) {
+                Component tabName = player.tabStyle() != null ? player.tabStyle().component() : Component.literal(player.tabName());
+                accountLine = accountLine.copy().append("  \u00b7  ").append(text("tab_name", tabName));
+            }
+            line(graphics, accountLine, identityX, 41, identityWidth, mouseX, mouseY, IntegrationSettingsStyle.SECONDARY);
+            uuidY = 53;
+        } else {
+            if (player.tabName() != null) {
+                Component tabName = player.tabStyle() != null ? player.tabStyle().component() : Component.literal(player.tabName());
+                line(graphics, text("tab_name", tabName), identityX, 41, identityWidth, mouseX, mouseY, IntegrationSettingsStyle.SECONDARY);
+            }
+            uuidY = player.tabName() == null ? 41 : 53;
+        }
         if (player.uuid() != null) {
             line(graphics, Component.literal("UUID: " + player.uuid()), identityX, uuidY, identityWidth, mouseX, mouseY, IntegrationSettingsStyle.SECONDARY);
         } else {

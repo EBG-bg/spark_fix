@@ -12,7 +12,9 @@ final class CollectionIntegrity {
     enum Kind { MISSING_ORIGINAL, INVALID_ORIGINAL, MISSING_PREVIEW, INVALID_PREVIEW, BUNDLE_MISMATCH, MISSING_PHOTO, INVALID_PHOTO }
     record Issue(String id, String playerKey, String relativePath, Kind kind, boolean repairable, boolean requiresDownload) { }
     record Report(String token, long at, int filesChecked, List<Issue> issues) { }
-    record RepairResult(int repaired, List<String> unresolved, Path backup) { }
+    record RepairResult(int repaired, List<String> unresolved, Path backup, List<String> changedPaths, boolean rescanRequired) {
+        RepairResult(int repaired, List<String> unresolved, Path backup) { this(repaired, unresolved, backup, List.of(), repaired > 0); }
+    }
     private record Image(Path path, ImageKind kind, String pixelHash) { }
     private record Work(Issue issue, Path target, String before, Path source, String sourceBefore,
                         String url, String expected, boolean generateHead, Path marker, String markerBefore,
@@ -147,9 +149,13 @@ final class CollectionIntegrity {
         return new Plan(token, report.work().stream().filter(w -> selected.contains(w.issue().id())).toList());
     }
     static PreparedPlan prepare(Plan plan, boolean allowNetwork, java.net.Proxy proxy) throws IOException {
+        try (var request = new SkinRequest(120)) { return prepare(plan, allowNetwork, proxy, request); }
+    }
+    static PreparedPlan prepare(Plan plan, boolean allowNetwork, java.net.Proxy proxy, SkinRequest request) throws IOException {
         var repairs = new ArrayList<Prepared>(); var unresolved = new ArrayList<String>();
         long preparedBytes = 0;
         for (Work w : plan.work()) {
+            request.check();
             try {
                 byte[] png;
                 if (w.source() != null) {
@@ -157,7 +163,7 @@ final class CollectionIntegrity {
                     png = readImage(w.source(), ImageKind.SKIN);
                 } else {
                     if (!allowNetwork || !java.net.Proxy.NO_PROXY.equals(proxy)) { unresolved.add(w.issue().id() + ":NETWORK_DISABLED"); continue; }
-                    png = CollectedSkinDownload.fetch(java.net.URI.create(w.url()));
+                    png = CollectedSkinDownload.fetch(java.net.URI.create(w.url()), request);
                     if (png == null) throw new CollectionOperationException("SKIN_SOURCE_UNAVAILABLE");
                     validate(png, ImageKind.SKIN);
                 }
@@ -177,6 +183,7 @@ final class CollectionIntegrity {
             throw new CollectionOperationException("INTEGRITY_REPORT_EXPIRED");
         var unresolved = new ArrayList<>(prepared.unresolved());
         Path backup = store.directory(server).resolve("repair-backups").resolve(UUID.randomUUID().toString());
+        var expected = new LinkedHashMap<Path, String>();
         // Validate every dependency before the first write. The report is a capability, not a path supplied by the UI.
         for (Prepared p : prepared.repairs()) {
             Work w = p.work();
@@ -186,33 +193,87 @@ final class CollectionIntegrity {
                     || w.marker() != null && !signature(w.marker()).equals(w.markerBefore())
                     || w.source() != null && !signature(w.source()).equals(w.sourceBefore()))
                 throw new CollectionOperationException("INTEGRITY_REPORT_STALE");
+            expected.put(w.target(), w.before());
+            expected.put(w.raw(), w.rawBefore());
+            expected.put(w.preview(), w.previewBefore());
+            if (w.marker() != null) expected.put(w.marker(), w.markerBefore());
         }
-        Set<Path> backedUp = new HashSet<>(); int repaired = 0;
-        for (Prepared p : prepared.repairs()) {
-            Work w = p.work();
-            backup(store.root(), backup, w.target(), backedUp);
-            if (w.marker() != null) backup(store.root(), backup, w.marker(), backedUp);
-            CollectedPlayerStore.write(w.target(), p.png()); repaired++;
-        }
-        for (Prepared p : prepared.repairs()) {
-            Work w = p.work();
-            // Restoring a missing original also requires a preview made from that original, never an unrelated portrait.
-            if (!w.generateHead()) {
-                backup(store.root(), backup, w.preview(), backedUp);
-                CollectedPlayerStore.write(w.preview(), CollectedPlayerImages.head(p.png()));
+        var outputs = new LinkedHashMap<Path, byte[]>();
+        var attempted = new ArrayList<Path>();
+        Set<Path> backedUp = new HashSet<>();
+        try {
+            // Prepare every PNG and marker before changing any archive file.
+            for (Prepared p : prepared.repairs()) {
+                outputs.put(p.work().target(), p.png());
+                if (!p.work().generateHead()) outputs.put(p.work().preview(), CollectedPlayerImages.head(p.png()));
             }
-            if (w.marker() == null) continue;
-            String marker = "v2\n" + Files.size(w.raw()) + ":" + CollectionFiles.digest(w.raw())
-                    + "\n" + Files.size(w.preview()) + ":" + CollectionFiles.digest(w.preview()) + "\n";
-            CollectedPlayerStore.write(w.marker(), marker.getBytes(StandardCharsets.UTF_8));
+            for (Prepared p : prepared.repairs()) {
+                Work w = p.work();
+                if (w.marker() == null) continue;
+                byte[] raw = outputs.containsKey(w.raw()) ? outputs.get(w.raw()) : readImage(w.raw(), ImageKind.SKIN);
+                byte[] head = outputs.containsKey(w.preview()) ? outputs.get(w.preview()) : readImage(w.preview(), ImageKind.HEAD);
+                String marker = "v2\n" + raw.length + ":" + bytesHash(raw) + "\n" + head.length + ":" + bytesHash(head) + "\n";
+                outputs.put(w.marker(), marker.getBytes(StandardCharsets.UTF_8));
+            }
+            if (outputs.isEmpty()) return new RepairResult(0, List.copyOf(unresolved), null);
+            for (Path path : outputs.keySet()) {
+                backup(store.root(), backup, path, backedUp);
+                String saved = backedUp.contains(path)
+                        ? signature(CollectionFiles.resolve(backup, CollectionFiles.relative(store.root(), path))) : "missing";
+                if (!saved.equals(expected.get(path))) throw new CollectionOperationException("INTEGRITY_REPORT_STALE");
+            }
+            // The receipt also records files that did not exist before the repair.
+            var receipt = new LinkedHashMap<String, Boolean>();
+            for (Path path : outputs.keySet()) receipt.put(CollectionFiles.relative(store.root(), path), backedUp.contains(path));
+            CollectedPlayerStore.write(backup.resolve("repair-files.json"), new com.google.gson.GsonBuilder().setPrettyPrinting()
+                    .create().toJson(receipt).getBytes(StandardCharsets.UTF_8));
+            for (var output : outputs.entrySet()) {
+                if (!signature(output.getKey()).equals(expected.get(output.getKey())))
+                    throw new CollectionOperationException("INTEGRITY_REPORT_STALE");
+                attempted.add(output.getKey()); // write() can fail during cleanup after the replacement committed.
+                CollectedPlayerStore.write(output.getKey(), output.getValue());
+            }
+            reports.remove(prepared.token());
+            return new RepairResult(prepared.repairs().size(), List.copyOf(unresolved), backup,
+                    attempted.stream().map(path -> CollectionFiles.relative(store.root(), path)).toList(), true);
+        } catch (IOException | RuntimeException failure) {
+            SparkFixClient.LOGGER.warn("Collection repair failed; restoring changed files from {}", backup, failure);
+            var remaining = new ArrayList<String>();
+            for (int i = attempted.size() - 1; i >= 0; i--) {
+                Path path = attempted.get(i);
+                try {
+                    String current = signature(path), replacement = bytesHash(outputs.get(path));
+                    Path original = CollectionFiles.resolve(backup, CollectionFiles.relative(store.root(), path));
+                    if (backedUp.contains(path)) {
+                        if (current.equals(CollectionFiles.digest(original))) continue;
+                        if (!current.equals(replacement)) throw new IOException("Repair file changed externally: " + path);
+                        CollectedPlayerStore.write(path, Files.readAllBytes(original));
+                    } else {
+                        if (current.equals("missing")) continue;
+                        if (!current.equals(replacement)) throw new IOException("Repair file changed externally: " + path);
+                        Files.delete(path);
+                    }
+                } catch (IOException | RuntimeException rollback) {
+                    remaining.add(CollectionFiles.relative(store.root(), path));
+                    failure.addSuppressed(rollback);
+                    SparkFixClient.LOGGER.warn("Could not restore repair file {}; backup retained at {}", path, backup, rollback);
+                }
+            }
+            String code = remaining.isEmpty() ? BackendOperations.errorCode(failure) : "INTEGRITY_ROLLBACK_FAILED";
+            for (Prepared p : prepared.repairs()) unresolved.add(p.work().issue().id() + ":" + code);
+            boolean rescan = !attempted.isEmpty() || "INTEGRITY_REPORT_STALE".equals(code);
+            if (rescan) reports.remove(prepared.token());
+            return new RepairResult(0, List.copyOf(unresolved), Files.isDirectory(backup) ? backup : null,
+                    List.copyOf(remaining), rescan);
+        } finally {
+            if (!attempted.isEmpty()) store.invalidateHistory();
         }
-        store.invalidateHistory(); if (repaired > 0) reports.remove(prepared.token());
-        return new RepairResult(repaired, List.copyOf(unresolved), backedUp.isEmpty() ? null : backup);
     }
     private static void backup(Path root, Path backup, Path source, Set<Path> saved) throws IOException {
-        if (!Files.exists(source) || !saved.add(source)) return;
+        if (saved.contains(source) || Files.notExists(source)) return;
         Path output = CollectionFiles.resolve(backup, CollectionFiles.relative(root, source));
         Files.createDirectories(output.getParent()); Files.copy(source, output, StandardCopyOption.COPY_ATTRIBUTES);
+        saved.add(source);
     }
     private static boolean markerMatches(Path marker, Path raw, Path head) throws IOException {
         if (!Files.exists(marker)) return true;

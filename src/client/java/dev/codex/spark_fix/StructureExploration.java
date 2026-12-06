@@ -23,8 +23,11 @@ public final class StructureExploration {
     private final CompletableFuture<Void> ready;
     private final Map<String, String> byPiece = new HashMap<>();
     private LinkedHashMap<String, Entry> entries = new LinkedHashMap<>();
+    private record PendingEdit(Entry before, Entry desired) { }
+    private final Map<String, PendingEdit> failedEdits = new LinkedHashMap<>();
+    private volatile boolean manualRetryPending;
     private ScheduledFuture<?> pending;
-    private boolean dirty;
+    private volatile boolean dirty;
     private volatile boolean closed;
 
     StructureExploration(Path file) {
@@ -117,21 +120,28 @@ public final class StructureExploration {
     }
     @FunctionalInterface private interface Edit { Entry apply(Entry entry) throws IOException; }
     private CompletableFuture<Entry> edit(String id, Edit edit) {
+        if (closed) return CompletableFuture.failedFuture(new CancellationException("Exploration context changed"));
         long request = BackendOperations.begin("structure.exploration_save");
         var future = CompletableFuture.supplyAsync(() -> {
             ready.join();
-            if (closed) throw new CancellationException("Exploration context changed");
+            // Already accepted writes belong to this checklist even if the world changes.
             Entry old = entries.get(id);
             try {
                 if (old == null || old.mergedInto() != null) throw new CollectionOperationException("STRUCTURE_STALE");
                 Entry next = edit.apply(old);
                 var staged = new LinkedHashMap<>(entries); staged.put(id, next);
-                CollectionSidecar.write(file, staged);
+                try { CollectionSidecar.write(file, staged); }
+                catch (IOException | RuntimeException failure) {
+                    failedEdits.put(id, new PendingEdit(old, next)); manualRetryPending = true; throw failure;
+                }
                 entries = staged; dirty = false;
+                failedEdits.remove(id);
+                manualRetryPending = !failedEdits.isEmpty();
                 return next;
             } catch (IOException failure) { throw new CompletionException(failure); }
         }, IO);
-        future.whenComplete((value, failure) -> BackendOperations.finish("structure.exploration_save", request, false, failure));
+        future.whenComplete((value, failure) -> BackendOperations.finish("structure.exploration_save", request, false,
+                failure != null ? failure : manualRetryPending ? new CollectionOperationException("STRUCTURE_EDIT_PENDING") : null));
         return future.copy();
     }
     private void saveObserved() {
@@ -141,24 +151,50 @@ public final class StructureExploration {
     private void save() throws IOException {
         pending = null;
         if (!dirty) return;
-        long request = BackendOperations.begin("structure.exploration_save");
+        // An automatic observation save must not erase a failed manual edit's retry state.
+        long request = failedEdits.isEmpty() ? BackendOperations.begin("structure.exploration_save") : 0;
         try { CollectionSidecar.write(file, entries); dirty = false;
-            BackendOperations.finish("structure.exploration_save", request, entries.isEmpty(), null);
+            if (request != 0) BackendOperations.finish("structure.exploration_save", request, entries.isEmpty(), null);
         } catch (IOException | RuntimeException failure) {
-            BackendOperations.finish("structure.exploration_save", request, false, failure);
+            if (request != 0) BackendOperations.finish("structure.exploration_save", request, false, failure);
             throw failure;
         }
     }
-    public CompletableFuture<Void> retrySave() { return CompletableFuture.runAsync(() -> {
-        ready.join();
-        if (closed) throw new CancellationException("Exploration context changed");
-        try { save(); } catch (IOException failure) { throw new CompletionException(failure); }
-    }, IO); }
+    /** Whether this world's checklist still has an actual operation to save. */
+    public boolean canRetrySave() { return !closed && (dirty || manualRetryPending); }
+
+    public CompletableFuture<Void> retrySave() {
+        if (closed) return CompletableFuture.failedFuture(new CancellationException("Exploration context changed"));
+        long request = BackendOperations.begin("structure.exploration_save");
+        var future = CompletableFuture.runAsync(() -> {
+            ready.join();
+            try {
+                if (failedEdits.isEmpty() && !dirty) throw new CollectionOperationException("STRUCTURE_NOTHING_TO_RETRY");
+                var staged = new LinkedHashMap<>(entries);
+                for (var edit : failedEdits.values()) {
+                    Entry before = edit.before(), desired = edit.desired(), current = staged.get(before.id());
+                    if (current == null || current.mergedInto() != null || current.status() != before.status()
+                            || current.favorite() != before.favorite() || current.deleted() != before.deleted()
+                            || !current.note().equals(before.note()))
+                        throw new CollectionOperationException("STRUCTURE_RETRY_CONFLICT");
+                    staged.put(current.id(), new Entry(current.id(), current.type(), current.x(), current.y(), current.z(),
+                            current.firstSeen(), System.currentTimeMillis(), desired.status(), desired.favorite(),
+                            desired.note(), desired.deleted(), current.mergedInto(), current.pieces()));
+                }
+                CollectionSidecar.write(file, staged);
+                entries = staged; dirty = false; failedEdits.clear(); manualRetryPending = false;
+            } catch (IOException failure) { throw new CompletionException(failure); }
+        }, IO);
+        future.whenComplete((unused, failure) -> BackendOperations.finish("structure.exploration_save", request, false, failure));
+        return future.copy();
+    }
     void close() {
         closed = true;
         IO.execute(() -> {
             if (pending != null) { pending.cancel(false); pending = null; }
             if (!ready.isCompletedExceptionally()) saveObserved();
+            if (!failedEdits.isEmpty()) SparkFixClient.LOGGER.warn(
+                    "Closing exploration checklist with {} unsaved manual edits for {}", failedEdits.size(), file);
         });
     }
     static void shutdown() {

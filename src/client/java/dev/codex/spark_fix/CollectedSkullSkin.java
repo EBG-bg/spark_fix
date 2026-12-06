@@ -79,6 +79,11 @@ final class CollectedSkullSkin {
 
     /* Read local material first; only a supplied image URL can trigger an HTTP request. */
     static Result fetch(Request request, Proxy proxy) throws IOException {
+        try (var scope = new SkinRequest(30)) { return fetch(request, proxy, scope); }
+    }
+
+    static Result fetch(Request request, Proxy proxy, SkinRequest scope) throws IOException {
+        scope.check();
         if (request == null) return null;
         Result flat = null;
         IOException localFailure = null;
@@ -106,7 +111,7 @@ final class CollectedSkullSkin {
         // Respect an explicit Minecraft proxy as the normal third-party skin downloader does.
         if (request.url() != null && Proxy.NO_PROXY.equals(proxy)) {
             try {
-                byte[] png = CollectedSkinDownload.fetch(CollectedPlayerSkin.resolve(null, request.url()));
+                byte[] png = CollectedSkinDownload.fetch(CollectedPlayerSkin.resolve(null, request.url()), scope);
                 if (png != null) {
                     var image = image(png, request.model());
                     if (image.head() != null || flat == null) return new Result(image.skin(), image.head(), image.face(), image.model(), request.url());

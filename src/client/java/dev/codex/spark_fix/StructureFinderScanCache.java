@@ -131,6 +131,9 @@ final class StructureFinderScanCache implements AutoCloseable {
 
     private final Path file;
     private final Path historyFile;
+    private final Path historyRecoveryFile;
+    private boolean historyReadable = true;
+    private boolean historyRecoveryReadable = true;
     private final Path partsDirectory;
     private final String rules;
     private final ScheduledExecutorService io = IO;
@@ -154,6 +157,7 @@ final class StructureFinderScanCache implements AutoCloseable {
     StructureFinderScanCache(Path file, String rules, Path historyFile) {
         this.file = Objects.requireNonNull(file).toAbsolutePath().normalize();
         this.historyFile = Objects.requireNonNull(historyFile).toAbsolutePath().normalize();
+        this.historyRecoveryFile = this.historyFile.resolveSibling(this.historyFile.getFileName() + ".pending");
         this.partsDirectory = this.file.resolveSibling(this.file.getFileName() + ".parts");
         this.rules = Objects.requireNonNull(rules);
         if (rules.length() > 4096) throw new IllegalArgumentException("Invalid cache rules identifier");
@@ -273,7 +277,12 @@ final class StructureFinderScanCache implements AutoCloseable {
 
     private void load() {
         var loaded = new LinkedHashMap<Long, Entry>(128, 0.75F, true);
-        var history = loadHistory();
+        var originalHistory = loadHistory(historyFile);
+        var pendingHistory = loadHistory(historyRecoveryFile);
+        historyReadable = originalHistory.complete();
+        historyRecoveryReadable = pendingHistory.complete();
+        var history = originalHistory.entries();
+        pendingHistory.entries().forEach((key, state) -> mergeObservation(history, key, state));
         boolean sharded = false;
         if (Files.isRegularFile(file)) {
             try (var input = new LimitedInputStream(new GZIPInputStream(Files.newInputStream(file)));
@@ -322,8 +331,8 @@ final class StructureFinderScanCache implements AutoCloseable {
             partitions.clear();
             for (Entry entry : entries.values()) partitionEntries(partition(entry.chunk())).put(entry.chunk(), entry);
             if (!sharded) dirtyParts.set(0, PARTS);
-            historyDirty |= migrated;
-            if (migrated || !sharded && !loaded.isEmpty()) {
+            historyDirty |= migrated || pendingHistory.exists();
+            if (migrated || pendingHistory.exists() || !sharded && !loaded.isEmpty()) {
                 // A read-only migration must survive close or a switch to another rules file.
                 revision++;
                 if (!closed) scheduleSave();
@@ -533,10 +542,13 @@ final class StructureFinderScanCache implements AutoCloseable {
         return changed;
     }
 
-    private LinkedHashMap<String, Observation> loadHistory() {
+    private record HistoryRead(LinkedHashMap<String, Observation> entries, boolean complete, boolean exists) { }
+
+    private HistoryRead loadHistory(Path source) {
         var history = new LinkedHashMap<String, Observation>(128, 0.75F, true);
-        if (!Files.isRegularFile(historyFile)) return history;
-        try (var input = new LimitedInputStream(new GZIPInputStream(Files.newInputStream(historyFile)));
+        if (Files.notExists(source)) return new HistoryRead(history, true, false);
+        boolean complete = true;
+        try (var input = new LimitedInputStream(new GZIPInputStream(Files.newInputStream(source)));
              var reader = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8))) {
             String header = readLine(reader);
             if (header == null || JsonParser.parseString(header).getAsJsonObject().get("format").getAsInt() != 1) {
@@ -552,17 +564,45 @@ final class StructureFinderScanCache implements AutoCloseable {
                     mergeObservation(history, key, new Observation(item.get(1).getAsLong(), item.get(2).getAsBoolean()));
                 } catch (RuntimeException exception) { malformed++; }
             }
-            if (malformed != 0) LOGGER.warn("Ignored {} invalid Structure Finder discovery records", malformed);
+            if (malformed != 0) {
+                complete = false;
+                LOGGER.warn("Preserving {} invalid Structure Finder discovery records in {}", malformed, source.getFileName());
+            }
         } catch (IOException | RuntimeException exception) {
+            complete = false;
             LOGGER.warn("Could not fully read Structure Finder discovery history {}; valid records remain available",
-                    historyFile.getFileName(), exception);
+                    source.getFileName(), exception);
         }
-        return history;
+        return new HistoryRead(history, complete, true);
     }
 
     private void saveHistory(Map<String, Observation> history) throws IOException {
-        Files.createDirectories(historyFile.getParent());
-        Path temporary = Files.createTempFile(historyFile.getParent(), "discovery-", ".tmp");
+        if (!historyReadable) {
+            // Recheck transient failures before committing. A still unreadable original
+            // stays untouched; new observations go to a separately recoverable overlay.
+            var reread = loadHistory(historyFile);
+            historyReadable = reread.complete();
+            var merged = reread.entries();
+            history.forEach((key, state) -> mergeObservation(merged, key, state));
+            history = merged;
+            synchronized (this) {
+                reread.entries().forEach((key, state) -> mergeObservation(observations, key, state));
+            }
+        }
+        if (!historyRecoveryReadable) {
+            Path backup = historyRecoveryFile.resolveSibling(historyRecoveryFile.getFileName()
+                    + ".unreadable-" + java.util.UUID.randomUUID());
+            Files.copy(historyRecoveryFile, backup, StandardCopyOption.COPY_ATTRIBUTES);
+            historyRecoveryReadable = true;
+            LOGGER.warn("Preserved unreadable discovery recovery data at {}", backup);
+        }
+        writeHistory(historyReadable ? historyFile : historyRecoveryFile, history);
+        if (historyReadable) Files.deleteIfExists(historyRecoveryFile);
+    }
+
+    private static void writeHistory(Path destination, Map<String, Observation> history) throws IOException {
+        Files.createDirectories(destination.getParent());
+        Path temporary = Files.createTempFile(destination.getParent(), "discovery-", ".tmp");
         try {
             try (var writer = new BufferedWriter(new OutputStreamWriter(
                     new GZIPOutputStream(Files.newOutputStream(temporary)), StandardCharsets.UTF_8))) {
@@ -577,9 +617,9 @@ final class StructureFinderScanCache implements AutoCloseable {
                 }
             }
             try {
-                Files.move(temporary, historyFile, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                Files.move(temporary, destination, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
             } catch (AtomicMoveNotSupportedException exception) {
-                Files.move(temporary, historyFile, StandardCopyOption.REPLACE_EXISTING);
+                Files.move(temporary, destination, StandardCopyOption.REPLACE_EXISTING);
             }
         } finally { Files.deleteIfExists(temporary); }
     }
