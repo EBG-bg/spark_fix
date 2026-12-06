@@ -21,6 +21,7 @@
 
 > [!NOTE]
 > 本模组源自 `warmaislandfix`，最初用于 [沃玛岛服务器](https://www.warma.fans/mc)。未触发目标问题时尽量保持原版与原模组行为。本页说明 **2.1.11-preview.1 预览版**，稳定版为 **2.1.10**，公开下载以 GitHub Releases 为准。
+> 本项目为纯 AI 制作（README 仅做轻度人工调整），作者：**DianBing、Codex**。
 
 > [!WARNING]
 > **2.1.11-preview.1 为预览版，可能存在功能、界面、兼容性及数据处理问题。** 本次仅完成编译打包与安装包核对，未运行自动化回归或目标服务器实测。升级前请备份 `config/spark_fix/`、`config/spark_fix.properties` 及合影引用的截图；需要稳定使用可继续使用 2.1.10。
