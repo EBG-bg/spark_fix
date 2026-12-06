@@ -19,6 +19,7 @@ import org.lwjgl.glfw.GLFW;
 import javax.imageio.ImageIO;
 import javax.imageio.ImageReader;
 import javax.imageio.stream.ImageInputStream;
+import java.awt.Desktop;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.nio.file.AtomicMoveNotSupportedException;
@@ -93,6 +94,7 @@ final class CollectPlayerDetailsScreen extends Screen {
     private int skinsRequest;
     private String skinsLoadKey;
     private String selectedSkinKey;
+    private int skinLocationRequest;
     private int skinPageOffset;
     private boolean viewingHistorySkin;
     private boolean historyRawView;
@@ -107,6 +109,8 @@ final class CollectPlayerDetailsScreen extends Screen {
     private boolean dropStatusError;
     private Component cachedSkinDetailLine;
     private int cachedSkinDetailColor = IntegrationSettingsStyle.SECONDARY;
+    private Component skinLocationNotice;
+    private int skinLocationNoticeColor = IntegrationSettingsStyle.CONTROL_ERROR;
     private Component cachedLinkEvidenceLine;
     private int cachedLinkEvidenceColor = IntegrationSettingsStyle.SECONDARY;
     private int statusRefreshTicks;
@@ -451,6 +455,41 @@ final class CollectPlayerDetailsScreen extends Screen {
         return skinEntries.getFirst();
     }
 
+    private void openSkinLocation(CollectedSkinHistory.Entry entry) {
+        if (entry == null || entry.preview() == null || entry.preview().path() == null) return;
+        skinLocationNotice = null;
+        Path image = (entry.skin() == null ? entry.preview().path() : entry.skin()).toAbsolutePath().normalize();
+        Path directory = image.getParent();
+        if (directory == null) return;
+        int request = ++skinLocationRequest;
+        CompletableFuture.supplyAsync(() -> Files.isRegularFile(image) && Files.isDirectory(directory),
+                Util.nonCriticalIoPool()).whenComplete((available, failure) -> minecraft.execute(() -> {
+            if (request != skinLocationRequest || minecraft.gui.screen() != this) return;
+            if (failure != null || !Boolean.TRUE.equals(available)) {
+                SparkFixClient.LOGGER.warn("Could not locate collected skin image {} in folder {}", image, directory, failure);
+                skinLocationNotice = text("skin_location_missing");
+                return;
+            }
+            try {
+                if (Desktop.isDesktopSupported()) {
+                    var desktop = Desktop.getDesktop();
+                    if (desktop.isSupported(Desktop.Action.BROWSE_FILE_DIR)) {
+                        try {
+                            desktop.browseFileDirectory(image.toFile());
+                            return;
+                        } catch (UnsupportedOperationException ignored) {
+                            // Some desktop providers report support but do not implement the action.
+                        }
+                    }
+                }
+                Util.getPlatform().openPath(directory);
+            } catch (RuntimeException openFailure) {
+                SparkFixClient.LOGGER.warn("Could not open collected skin folder {}", directory, openFailure);
+                skinLocationNotice = text("skin_location_open_failed");
+            }
+        }));
+    }
+
     private void updateControls() {
         if (saveButton == null) return;
         boolean pending = pending();
@@ -624,6 +663,7 @@ final class CollectPlayerDetailsScreen extends Screen {
 
     private void selectSkinEntry(CollectedSkinHistory.Entry entry) {
         if (entry == null) return;
+        skinLocationNotice = null;
         String key = entry.markKey();
         if (viewingHistorySkin && key.equals(selectedSkinKey)) {
             if (entry.skin() != null && SparkFixConfig.collectPlayersShowOriginalSkin()) {
@@ -1022,6 +1062,9 @@ final class CollectPlayerDetailsScreen extends Screen {
         } else if (photoMissing) {
             detailLine = text("detail_photo_missing");
             detailColor = IntegrationSettingsStyle.CONTROL_ERROR;
+        } else if (skinLocationNotice != null) {
+            detailLine = skinLocationNotice;
+            detailColor = skinLocationNoticeColor;
         } else if (cachedSkinDetailLine != null) {
             detailLine = cachedSkinDetailLine;
             detailColor = cachedSkinDetailColor;
@@ -1176,7 +1219,8 @@ final class CollectPlayerDetailsScreen extends Screen {
                             .append("\n").append(text("history_date", STAMP_TIME.format(
                                     Instant.ofEpochMilli(entry.firstSeen()).atZone(ZoneId.systemDefault()))))
                             .append("\n").append(text("skin_mark_status_line", text(markKey)))
-                            .append("\n").append(text("skin_mark_note"));
+                            .append("\n").append(text("skin_mark_note"))
+                            .append("\n").append(text("skin_location_hint"));
                     cachedHoverSkinLines = font.split(tip, tipWidth);
                 }
                 graphics.setTooltipForNextFrame(font, cachedHoverSkinLines, mouseX, mouseY);
@@ -1402,6 +1446,23 @@ final class CollectPlayerDetailsScreen extends Screen {
     }
 
     @Override public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
+        if (event.button() == GLFW.GLFW_MOUSE_BUTTON_RIGHT && hasSkinPanel() && !skinEntries.isEmpty()) {
+            int identityX = left + portraitColumn + 10;
+            int identityWidth = Math.max(1, panelWidth - portraitColumn - 10);
+            int stripY = skinStripY();
+            int tileSize = skinTileSize();
+            int visible = skinVisibleCount(identityWidth, tileSize);
+            int shown = Math.min(visible, skinEntries.size() - skinPageOffset);
+            if (event.y() >= stripY && event.y() < stripY + tileSize) {
+                for (int i = 0; i < shown; i++) {
+                    int tx = identityX + i * (tileSize + 4);
+                    if (event.x() >= tx && event.x() < tx + tileSize) {
+                        openSkinLocation(skinEntries.get(skinPageOffset + i));
+                        return true;
+                    }
+                }
+            }
+        }
         if (event.button() == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
             if (modelPreview != null) {
                 int x = left + (portraitColumn - portraitSize) / 2;
@@ -1502,6 +1563,7 @@ final class CollectPlayerDetailsScreen extends Screen {
     @Override public void removed() {
         photoDropRequest++;
         skinsRequest++;
+        skinLocationRequest++;
         skinsLoadKey = null;
         linkEvidenceRequest++;
         linkEvidenceKey = null;
