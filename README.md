@@ -20,6 +20,7 @@
 
 > [!NOTE]
 > 本模组源自 `warmaislandfix`，最初用于 [沃玛岛服务器](https://www.warma.fans/mc)。未触发目标问题时尽量保持原版与原模组行为。当前公开版本为 **2.1.11**，下载以 GitHub Releases 为准。
+> 本项目为纯 AI 制作（README 仅做轻度人工调整），作者：**DianBing、Codex**。
 
 > [!WARNING]
 > 升级到 **2.1.11** 前请备份 `config/spark_fix/`、`config/spark_fix.properties` 及合影引用的截图。探索清单保存失败的手动修改仅在当前世界会话内暂留，切世界或重启游戏前请及时重试保存；部分新交互尚未覆盖全量自动化回归，遇到问题请附日志与复现步骤反馈。完整说明见 [RELEASE_NOTES.md](RELEASE_NOTES.md)。
