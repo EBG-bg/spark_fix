@@ -21,7 +21,6 @@
 
 > [!NOTE]
 > 本模组源自 `warmaislandfix`，最初用于 [沃玛岛服务器](https://www.warma.fans/mc)。未触发目标问题时尽量保持原版与原模组行为。本页说明 **2.1.11-preview.1 预览版**，稳定版为 **2.1.10**，公开下载以 GitHub Releases 为准。
-> 本项目为纯 AI 制作（README 仅做轻度人工调整），作者：**DianBing、Codex**。
 
 > [!WARNING]
 > **2.1.11-preview.1 为预览版，可能存在功能、界面、兼容性及数据处理问题。** 本次仅完成编译打包与安装包核对，未运行自动化回归或目标服务器实测。升级前请备份 `config/spark_fix/`、`config/spark_fix.properties` 及合影引用的截图；需要稳定使用可继续使用 2.1.10。
@@ -100,7 +99,7 @@
 - 收藏项与其他设置可独立搜索、按分类筛选并各自切换「只看已修改」；宽屏显示分类标签，窄屏自动折叠为下拉菜单。
 - 数字输入框在按 Enter、失焦或切回滑条后校验生效，无效值自动恢复原值并提示允许范围；关闭设置页或切换子页时保存，失败时列出未保存项并提供重试。
 - 打印机设置按模组来源分支保存至 `config/spark_fix/printer-settings.json`（当前生效值仍写入 `config/litematica-printer.json`）；归档写入失败时保留原主配置，修复目录后可重试。
-- 个人别名保存在 `config/spark_fix/常用别名_自定义.json`；可将 [常用别名_默认_蓝图.json](_artifacts/config-presets/2026-09-27/常用别名_默认_蓝图.json) 放入 `config/spark_fix/` 追加搜索词，自制格式见 [别名包说明](_artifacts/config-presets/README.md)。
+- 个人别名保存在 `config/spark_fix/常用别名_自定义.json`；JSON 格式为稳定配置项 key 到别名数组的映射，只需填写要补充的搜索别名。
 
 </details>
 
