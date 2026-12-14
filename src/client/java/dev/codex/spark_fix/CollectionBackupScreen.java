@@ -13,6 +13,7 @@ import net.minecraft.util.Util;
 import java.io.IOException;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
@@ -44,6 +45,7 @@ final class CollectionBackupScreen extends Screen {
     private Button exportBtn, keepBtn, pruneBtn, previewBtn, confirmImportBtn, discardBtn, integrityBtn;
     private int keepIndex;
     private boolean pruning;
+    private CollectionArchiveTransfer.PreviewRequest previewRequest;
     private CollectionArchiveTransfer.ImportPreview currentPreview;
     private List<Path> discoveredArchives = List.of();
     private final List<Button> archivePickButtons = new ArrayList<>();
@@ -77,10 +79,12 @@ final class CollectionBackupScreen extends Screen {
         pruneBtn = addRenderableWidget(new SettingsButton(left + exportWidth + topBtnGap * 2 + keepWidth, 38, pruneWidth, 20,
                 Component.translatable("config.spark_fix.collect.backup.prune"), this::preparePrune));
 
+        String previousPath = archivePathField == null ? "" : archivePathField.getValue();
         archivePathField = addRenderableWidget(new SettingsSearchBox(font, left, 76, contentWidth, 20,
                 Component.translatable("config.spark_fix.collect.import.path_label"),
                 Component.translatable("config.spark_fix.collect.import.path_hint")));
-        archivePathField.setMaxLength(512);
+        archivePathField.setMaxLength(32767);
+        archivePathField.setValue(previousPath);
 
         int half = Math.max(1, (contentWidth - 6) / 2);
         previewBtn = addRenderableWidget(new SettingsButton(left, 102, half, 20,
@@ -102,6 +106,13 @@ final class CollectionBackupScreen extends Screen {
                 CommonComponents.GUI_BACK, this::onClose));
 
         scanArchives();
+        archivePathField.setResponder(value -> {
+            if (previewRequest != null) {
+                releasePreview();
+                status = Component.empty();
+            }
+            updateActionStates();
+        });
         updateActionStates();
     }
 
@@ -175,18 +186,33 @@ final class CollectionBackupScreen extends Screen {
     }
 
     private void previewImport() {
-        String raw = archivePathField.getValue().trim();
-        if (raw.isEmpty() || BackendOperations.state("collection.import_preview").loading()) return;
+        if (pruning || BackendOperations.state("collection.import").loading()) return;
+        releasePreview();
+        Path archive;
+        try {
+            archive = CollectionArchiveTransfer.PreviewRequest.parsePath(archivePathField.getValue());
+        } catch (InvalidPathException invalid) {
+            status = Component.translatable("config.spark_fix.collect.import.invalid_path");
+            statusColor = IntegrationSettingsStyle.CONTROL_ERROR;
+            updateActionStates();
+            return;
+        }
+        var request = new CollectionArchiveTransfer.PreviewRequest(archive);
+        previewRequest = request;
         status = Component.translatable("config.spark_fix.operation.running");
         statusColor = IntegrationSettingsStyle.ACCENT;
         updateActionStates();
-        collector.previewImport(Path.of(raw)).whenComplete((preview, error) -> minecraft.execute(() -> {
-            if (minecraft.gui.screen() != this) return;
+        collector.previewImport(request).whenComplete((preview, error) -> minecraft.execute(() -> {
+            if (request != previewRequest) return;
+            if (minecraft.gui.screen() != this) { releasePreview(); return; }
             if (error != null) {
-                currentPreview = null;
+                previewRequest = null;
                 status = Component.translatable("config.spark_fix.collect.import.preview_failed",
                         BackendOperationText.errorText(BackendOperations.errorCode(error)));
                 statusColor = IntegrationSettingsStyle.CONTROL_ERROR;
+            } else if (!request.matches(preview, archivePathField.getValue())) {
+                releasePreview();
+                status = Component.empty();
             } else {
                 currentPreview = preview;
                 status = Component.translatable("config.spark_fix.collect.import.preview_ready",
@@ -200,22 +226,24 @@ final class CollectionBackupScreen extends Screen {
     }
 
     private void confirmImport() {
-        if (currentPreview == null || BackendOperations.state("collection.import").loading()) return;
+        if (previewRequest == null || !previewRequest.matches(currentPreview, archivePathField.getValue())
+                || BackendOperations.state("collection.import").loading()) return;
+        String token = currentPreview.token();
+        // The disk queue owns this workspace from confirmation through commit or rollback.
+        previewRequest = null;
+        currentPreview = null;
         status = Component.translatable("config.spark_fix.operation.running");
         statusColor = IntegrationSettingsStyle.ACCENT;
+        var operation = collector.importCollection(minecraft, token);
         updateActionStates();
-        collector.importCollection(minecraft, currentPreview.token()).whenComplete((imported, error) -> minecraft.execute(() -> {
+        operation.whenComplete((imported, error) -> minecraft.execute(() -> {
             if (minecraft.gui.screen() != this) return;
             if (error != null) {
                 String code = BackendOperations.errorCode(error);
-                if ("ARCHIVE_PREVIEW_STALE".equals(code) || "ARCHIVE_PREVIEW_EXPIRED".equals(code)) {
-                    currentPreview = null;
-                }
                 status = Component.translatable("config.spark_fix.collect.import.failed",
                         BackendOperationText.errorText(code));
                 statusColor = IntegrationSettingsStyle.CONTROL_ERROR;
             } else {
-                currentPreview = null;
                 String backupName = imported.backup() != null && imported.backup().getFileName() != null
                         ? imported.backup().getFileName().toString() : "";
                 status = Component.translatable("config.spark_fix.collect.import.success",
@@ -228,19 +256,30 @@ final class CollectionBackupScreen extends Screen {
         }));
     }
 
-    private void discardAndRefresh() {
+    private CompletableFuture<Void> releasePreview() {
+        var request = previewRequest;
+        previewRequest = null;
         currentPreview = null;
-        collector.discardImportPreview().whenComplete((ignored, error) -> minecraft.execute(() -> {
-            if (minecraft.gui.screen() != this) return;
-            status = Component.translatable("config.spark_fix.collect.import.discarded");
-            statusColor = IntegrationSettingsStyle.SECONDARY;
+        if (request == null) return CompletableFuture.completedFuture(null);
+        return collector.discardImportPreview(request).whenComplete((ignored, error) -> {
+            if (error != null) SparkFixClient.LOGGER.warn("Could not release collection import preview", error);
+        });
+    }
+
+    private void discardAndRefresh() {
+        releasePreview().whenComplete((ignored, error) -> minecraft.execute(() -> {
+            if (minecraft.gui.screen() != this || previewRequest != null) return;
+            status = error == null ? Component.translatable("config.spark_fix.collect.import.discarded")
+                    : Component.translatable("config.spark_fix.collect.import.discard_failed");
+            statusColor = error == null ? IntegrationSettingsStyle.SECONDARY : IntegrationSettingsStyle.CONTROL_ERROR;
             updateActionStates();
         }));
+        updateActionStates();
     }
 
     @Override
     public void onFilesDrop(List<Path> paths) {
-        if (paths == null || paths.isEmpty()) return;
+        if (paths == null || paths.isEmpty() || pruning || BackendOperations.state("collection.import").loading()) return;
         for (Path p : paths) {
             if (p.getFileName() != null && p.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".zip")) {
                 archivePathField.setValue(p.toAbsolutePath().toString());
@@ -250,16 +289,23 @@ final class CollectionBackupScreen extends Screen {
         }
     }
 
+    @Override public void tick() {
+        super.tick();
+        updateActionStates();
+    }
+
     private void updateActionStates() {
+        boolean importing = BackendOperations.state("collection.import").loading();
         boolean busy = pruning || BackendOperations.state("collection.export").loading()
-                || BackendOperations.state("collection.import_preview").loading()
-                || BackendOperations.state("collection.import").loading();
+                || previewRequest != null && currentPreview == null || importing;
+        archivePathField.setEditable(!pruning && !importing);
+        for (Button b : archivePickButtons) b.active = !pruning && !importing;
         exportBtn.active = !busy;
         if (keepBtn != null) keepBtn.active = !busy;
         if (pruneBtn != null) pruneBtn.active = !busy && currentPreview == null;
-        previewBtn.active = !busy;
-        confirmImportBtn.active = !busy && currentPreview != null;
-        discardBtn.active = !busy && currentPreview != null;
+        previewBtn.active = !busy && !archivePathField.getValue().isBlank();
+        confirmImportBtn.active = !busy && previewRequest != null && currentPreview != null;
+        discardBtn.active = previewRequest != null;
         if (integrityBtn != null) integrityBtn.active = !busy && collector.target() != null;
     }
 
@@ -460,11 +506,16 @@ final class CollectionBackupScreen extends Screen {
     }
 
     @Override
-    public void onClose() {
-        if (currentPreview != null) {
-            collector.discardImportPreview();
-            currentPreview = null;
+    public void removed() {
+        if (previewRequest != null) {
+            releasePreview();
+            status = Component.empty();
         }
+        super.removed();
+    }
+
+    @Override
+    public void onClose() {
         minecraft.setScreenAndShow(parent);
     }
 }

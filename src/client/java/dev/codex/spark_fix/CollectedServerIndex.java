@@ -262,7 +262,7 @@ final class CollectedServerIndex {
     }
 
     /** Called on a private staging tree before the incoming folders are copied into it. */
-    synchronized Map<String, Server> importPortable(Path source, String prefix,
+    synchronized Map<String, Server> importPortable(Path source, java.util.function.UnaryOperator<String> destination,
             List<CollectionArchiveTransfer.Conflict> conflicts) throws IOException {
         load();
         var incoming = new CollectedServerIndex(source);
@@ -279,7 +279,7 @@ final class CollectedServerIndex {
             for (String folder : allFolders(imported)) {
                 Path absolute = source.toAbsolutePath().normalize().resolve(folder).normalize();
                 String relative = source.toAbsolutePath().normalize().relativize(absolute).toString().replace('\\', '/');
-                importedFolders.add(prefix + (relative.isEmpty() ? "" : "/" + relative));
+                importedFolders.add(destination.apply(relative));
             }
             var aliases = new LinkedHashSet<String>();
             if (owner != null) aliases.addAll(owner.aliases());

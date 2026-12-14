@@ -16,6 +16,7 @@
                    "CollectedSkullTextureManagerAccessor",
                    "StructureFinderBlockUpdateMixin",
                    "IntegratedServerThreadFixMixin",
+                   "TabTpsShutdownMixin",
                    "ClientWaypointManagerFixMixin",
                    "PrinterMovementPacketFixMixin",
                    "PrinterInvalidBoundsMixin",

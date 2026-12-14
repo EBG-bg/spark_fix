@@ -3,10 +3,10 @@
   <h1>spark_fix</h1>
   <p>面向 <strong>Minecraft 26.2 Fabric 客户端</strong> 的兼容修复与实用工具整合模组</p>
   <p>
-    <a href="https://github.com/EBG-bg/spark_fix/releases/tag/v2.1.11"><img src="https://img.shields.io/badge/Release-v2.1.11-38bdf8?style=flat-square" alt="Release v2.1.11" /></a>
+    <a href="https://github.com/EBG-bg/spark_fix/releases/tag/v2.1.12"><img src="https://img.shields.io/badge/Release-v2.1.12-38bdf8?style=flat-square" alt="Release v2.1.12" /></a>
     <img src="https://img.shields.io/badge/Minecraft-26.2%20Fabric-22c55e?style=flat-square" alt="Minecraft 26.2 Fabric" />
     <img src="https://img.shields.io/badge/Java-25-f59e0b?style=flat-square" alt="Java 25" />
-    <a href="LICENSE"><img src="https://img.shields.io/badge/License-CC0--1.0-64748b?style=flat-square" alt="License CC0-1.0" /></a>
+    <a href="LICENSING.md"><img src="https://img.shields.io/badge/Licenses-CC0%20%2F%20MIT-64748b?style=flat-square" alt="Licenses CC0 and MIT" /></a>
   </p>
   <p>
     <a href="#install"><strong>⬇️ 下载与安装</strong></a> ·
@@ -19,19 +19,19 @@
 </div>
 
 > [!NOTE]
-> 本模组源自 `warmaislandfix`，最初用于 [沃玛岛服务器](https://www.warma.fans/mc)。未触发目标问题时尽量保持原版与原模组行为。当前公开版本为 **2.1.11**，下载以 GitHub Releases 为准。
+> 本模组源自 `warmaislandfix`，最初用于 [沃玛岛服务器](https://www.warma.fans/mc)。未触发目标问题时尽量保持原版与原模组行为。当前公开版本为 **2.1.12**，下载以 GitHub Releases 为准。
 > 本项目为纯 AI 制作（README 仅做轻度人工调整），作者：**DianBing、Codex**。
 
 > [!WARNING]
-> 升级到 **2.1.11** 前请备份 `config/spark_fix/`、`config/spark_fix.properties` 及合影引用的截图。探索清单保存失败的手动修改仅在当前世界会话内暂留，切世界或重启游戏前请及时重试保存；部分新交互尚未覆盖全量自动化回归，遇到问题请附日志与复现步骤反馈。完整说明见 [RELEASE_NOTES.md](RELEASE_NOTES.md)。
+> 升级到 **2.1.12** 前请备份 `config/spark_fix/`、`config/spark_fix.properties` 及合影引用的截图。探索清单保存失败的手动修改仅在当前世界会话内暂留，切世界或重启游戏前请及时重试保存。本版头颅位置高亮的远距离视觉改进尚未做游戏内复看，遇到问题请附日志与复现步骤反馈。完整说明见 [RELEASE_NOTES.md](RELEASE_NOTES.md)。
 
-### 2.1.11 新增内容
+### 2.1.12 修复内容
 
-文件名为 **`spark_fix-2.1.11.jar`**，可直接替换旧包。新增玩家显示名与搜索别名编辑、独立“仅新皮肤”订阅，并修正提醒覆盖、冷却漏报及从详情页返回列表后搜索词不可见的问题；详情页新增**皮肤历史缩略图右键定位本地文件**（优先完整皮肤 PNG，否则定位历史预览图），以及关联依据加载/失败/取消反馈与手动重试（进入子页返回自动重读）。皮肤合并和完整性检查列表支持**按住右键约 0.35 秒后拖动多选**，从已选项开始可连续取消，列表边缘可自动滚动；松开后仍需点击操作按钮提交。
+文件名为 **`spark_fix-2.1.12.jar`**，可直接替换旧包。本版加固档案 ZIP 导入与导出校验，修复预览取消、路径变化、超深目录和容量边界处理；空档案恢复不再不断增加目录层级，档案索引异常时保留最后成功读取的数据。探索清单保存失败后保留用户修改，后续操作只覆盖实际编辑字段；重建订阅时清理旧通知状态。
 
-本版本同时补齐探索清单的未保存状态提示与离页确认弹窗，修复 REI 缓存异步等待、结构历史读取失败 `.pending` 保护、探索清单保存重试、旧皮肤任务按订阅者取消，以及模型预览与完整性页显示问题；完整性修复失败会尝试恢复文件并返回备份及未恢复路径。详细更新内容与验证范围见 [RELEASE_NOTES.md](RELEASE_NOTES.md) 与 [CHANGELOG.md](CHANGELOG.md)。
+退出修复将 TabTPS 清理延后到世界断开之后，并为 Chat Patches 8.0.0 的异步首次保存绑定世界注册表。头颅位置高亮保留精确方块框，增加深色描边和随距离补偿大小的外框，显示范围按客户端视距调整。详细更新内容与验证范围见 [RELEASE_NOTES.md](RELEASE_NOTES.md) 与 [CHANGELOG.md](CHANGELOG.md)。
 
-- **Collect Players**：增加皮肤合并与解除分组、愿望单与独立新皮肤订阅、头颅位置列表与高亮、档案完整性检查和可选修复入口；补齐备份导入导出、撤销、关联依据错误重试，以及皮肤历史缩略图右键定位文件。
+- **Collect Players**：增加皮肤合并与解除分组、愿望单与独立新皮肤订阅、头颅位置列表与高亮、档案完整性检查和可选修复入口；补齐备份导入导出、撤销、关联依据错误重试，以及皮肤历史缩略图右键定位文件。2.1.12 加固 ZIP 校验、预览生命周期与失败恢复。
 - **精确集邮**：重复图片按实际像素去重；从已打开容器或背包中观察到头颅并取得对应图片后，自动标记该张皮肤。其他皮肤保持原状态，手动取消或忽略的决定会保留；玩家主列表的批量集邮确认继续独立工作。
 - **Structure Finder**：增加结构探索清单、收藏、备注、未保存状态提醒与离页确认，可单独删除已探索结构并恢复；改进扫描候选筛选、区块快照复用与缓存分片存储。
 - **性能与诊断**：减少皮肤历史重复读盘、解码与 ETF 探测，内置运行指标查看与物品贴图异常观察/留证导出工具。
@@ -43,9 +43,9 @@
 
 | 分类 | 修复内容 |
 | --- | --- |
-| 🧩 原版与退出 | 修复关闭单人世界卡死；划船时允许使用物品（含烟花）及方块/实体交互，离船后恢复原版手部状态；退出时清理 TabTPS 遗留线程避免进程驻留。 |
+| 🧩 原版与退出 | 修复关闭单人世界卡死。划船时允许使用物品（含烟花）及方块和实体交互，离船后恢复原版手部状态。关闭游戏时等单人世界断开再清理 TabTPS，避免内置服务器崩溃和进程驻留。 |
 | 🌐 服务器与定位 | 跳过 ALI 在不兼容服务器上的长等待；修复异常路径点更新引起的断连与类型切换遗漏；修正 Player Locator Plus 2.4.0 远距离与正面第三人称定位偏移。 |
-| 💬 聊天与编辑 | 修复 Chat Patches 富文本聊天记录保存失败；补全 Axiom 缺失中文并在中文字体加载失败时自动回退。 |
+| 💬 聊天与编辑 | 修复 Chat Patches 富文本聊天记录保存失败，以及 8.0.0 首次退出世界时可能丢失聊天记录的问题。补全 Axiom 缺失中文并在中文字体加载失败时自动回退。 |
 | ⚒️ 配方与渲染 | 恢复 REI 在插件服上的一键配方摆放，修复 REI 26.2.820 本地回退/重载后已解锁配方打不开的问题；修复 Iris 1.11.2 GUI 物品图集深度冲突（不附带资源包）。 |
 | 🗺️ 路径点与投影 | 一键删除 Xaero 当前世界/维度的全部自动死亡点与遗迹点；修复三改打印机卡死，并在切换打印机版本时自动按来源分支保留设置。 |
 
@@ -128,7 +128,7 @@
 <a id="install"></a>
 ## ⬇️ 下载与安装
 
-- **最新版本下载（2.1.11）**：[spark_fix-2.1.11.jar](https://github.com/EBG-bg/spark_fix/releases/download/v2.1.11/spark_fix-2.1.11.jar) · [GitHub Releases](https://github.com/EBG-bg/spark_fix/releases)
+- **最新版本下载（2.1.12）**：[spark_fix-2.1.12.jar](https://github.com/EBG-bg/spark_fix/releases/download/v2.1.12/spark_fix-2.1.12.jar) · [GitHub Releases](https://github.com/EBG-bg/spark_fix/releases)
 - **历史稳定版（2.1.10）**：[spark_fix-2.1.10.jar](https://github.com/EBG-bg/spark_fix/releases/download/v2.1.10/spark_fix-2.1.10.jar)
 - **环境要求**：**Java 25** · **Minecraft 26.2** · **Fabric Loader `>= 0.19.3`** · 对应版本 **Fabric API**
 
@@ -176,14 +176,14 @@
 .\gradlew.bat jar
 ```
 
-产物位于 `build/libs/spark_fix-2.1.11.jar`。需要源码包时执行 `jar sourcesJar`；编译打包不代表游戏实测或功能回归通过。
+产物位于 `build/libs/spark_fix-2.1.12.jar`。需要源码包时执行 `jar sourcesJar`；编译打包不代表游戏实测或功能回归通过。
 
 ## 📄 许可证
 
-本项目基于 [CC0 1.0 Universal](LICENSE) 发布。
+现有源码与纯缺陷/兼容性修复采用 [CC0 1.0 Universal](LICENSE)；今后新增或更新的整合功能按 [MIT](LICENSE-MIT) 标注。许可范围与文件标注方式见 [LICENSING.md](LICENSING.md)。
 
 ## 🌐 English Summary
 
-**spark_fix 2.1.11** is released for **Minecraft 26.2** (Java 25, Fabric Loader 0.19.3+). This release adds collection aliases, new-skin subscriptions, skin grouping, right-button hold-and-drag selection, right-click file reveal for skin history thumbnails, observed skull-location highlighting, archive integrity and backup tools, link-evidence error/retry feedback, a structure exploration checklist with unsaved-change warnings and leave confirmation, performance optimizations, and async/persistence fixes. Back up `config/spark_fix/`, `config/spark_fix.properties`, and referenced screenshots before upgrading.
+**spark_fix 2.1.12** is released for **Minecraft 26.2** (Java 25, Fabric Loader 0.19.3+). This update strengthens collection archive validation and cancellation, preserves failed checklist edits, fixes TabTPS and Chat Patches shutdown behavior, and improves distant skull-location markers. Back up `config/spark_fix/`, `config/spark_fix.properties`, and referenced screenshots before upgrading. The marker change has not yet been visually rechecked in game.
 
-**spark_fix** is a Fabric client compatibility-fix and utility suite for **Minecraft 26.2** (Java 25, Fabric Loader 0.19.3+), evolved from `warmaislandfix`. It fixes vanilla/mod edge cases (singleplayer exit hangs, boat item usage, TabTPS exit threads, ALI stalls, Chat Patches codecs, waypoint/locator bugs, Axiom Chinese labels/fonts, Iris 1.11.2 GUI item atlas depth, REI transfer/fallback, and printer freezes) and bundles optional modules: **adofaigo**, **REI Recipe Bridge**, **Better Litematica Settings**, **Structure Finder**, and **Collect Players** (3D player previews with ETF/EMF compatibility, per-skin stamped/ignored marks, drag-and-drop commemorative photos, and clean `meta/` metadata folders). Released under **CC0-1.0**.
+**spark_fix** is a Fabric client compatibility-fix and utility suite for **Minecraft 26.2** (Java 25, Fabric Loader 0.19.3+), evolved from `warmaislandfix`. It fixes vanilla/mod edge cases (singleplayer exit hangs, boat item usage, TabTPS exit threads, ALI stalls, Chat Patches codecs, waypoint/locator bugs, Axiom Chinese labels/fonts, Iris 1.11.2 GUI item atlas depth, REI transfer/fallback, and printer freezes) and bundles optional modules: **adofaigo**, **REI Recipe Bridge**, **Better Litematica Settings**, **Structure Finder**, and **Collect Players** (3D player previews with ETF/EMF compatibility, per-skin stamped/ignored marks, drag-and-drop commemorative photos, and clean `meta/` metadata folders). Existing source and fixes are under **CC0-1.0**; future integration-feature updates will be marked **MIT** as described in [LICENSING.md](LICENSING.md).

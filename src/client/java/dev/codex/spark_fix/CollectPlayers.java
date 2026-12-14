@@ -60,6 +60,7 @@ final class CollectPlayers {
 
     private final CollectedPlayerStore store;
     private final CollectionArchiveTransfer transfers;
+    private CollectionArchiveTransfer.PreviewRequest activePreview;
     private final CollectionIntegrity integrity = new CollectionIntegrity();
     private Set<String> locationScopes = Set.of();
     private List<CollectedHeadLocations.Sighting> locationSample = List.of();
@@ -455,14 +456,19 @@ final class CollectPlayers {
     CompletableFuture<CollectionArchiveTransfer.Exported> exportCollection(Path destination) {
         return tracked("collection.export", () -> transfers.exportArchive(destination));
     }
-    CompletableFuture<CollectionArchiveTransfer.ImportPreview> previewImport(Path archive) {
-        return tracked("collection.import_preview", () -> transfers.preview(archive));
+    CompletableFuture<CollectionArchiveTransfer.ImportPreview> previewImport(CollectionArchiveTransfer.PreviewRequest request) {
+        if (activePreview != null) activePreview.cancel();
+        activePreview = request;
+        return tracked("collection.import_preview", () -> transfers.preview(request));
     }
-    CompletableFuture<Void> discardImportPreview() {
-        return tracked("collection.import_discard", () -> { transfers.discardPreview(); return null; });
+    CompletableFuture<Void> discardImportPreview(CollectionArchiveTransfer.PreviewRequest request) {
+        if (activePreview == request) activePreview = null;
+        request.cancel();
+        return tracked("collection.import_discard", () -> { transfers.discardPreview(request); return null; });
     }
     CompletableFuture<CollectionArchiveTransfer.Imported> importCollection(Minecraft client, String token) {
         if (importInProgress) return CompletableFuture.failedFuture(new CollectionOperationException("ARCHIVE_IMPORT_RUNNING"));
+        activePreview = null;
         flush(client);
         importInProgress = true;
         changeSelection();
@@ -1573,8 +1579,13 @@ final class CollectPlayers {
         cancelProbe();
         flush(client);
         stopping = true;
+        if (activePreview != null) activePreview.cancel();
         cancelSkinRequests();
         skins.shutdown(); // Drain queued readers so their Futures complete as cancelled.
+        disk.execute(() -> {
+            try { transfers.discardPreview(); }
+            catch (IOException failure) { SparkFixClient.LOGGER.warn("Could not clean up collection import preview", failure); }
+        });
         disk.shutdown();
         boolean interrupted = false;
         while (!disk.isTerminated()) {

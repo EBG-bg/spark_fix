@@ -27,7 +27,10 @@ import net.minecraft.world.phys.shapes.VoxelShape;
 
 /** Renders the user-selected Collect Players head location target in the world. */
 final class CollectHeadHighlight {
-    private static final double MAX_DISTANCE_SQUARED = 256.0 * 256.0;
+    private static final double MIN_DISTANCE_LIMIT = 256.0;
+    private static final double MAX_DISTANCE_LIMIT = 512.0;
+    private static final double MARKER_TARGET_PIXELS = 18.0;
+    private static final float MAX_MARKER_SCALE = 32.0F;
     private static final int COLOR_EXACT = 0x5CE1E6;
     private static final int COLOR_INFERRED = 0xFFD166;
     private static final RenderType THROUGH_TERRAIN_LINES = RenderType.create(
@@ -72,18 +75,31 @@ final class CollectHeadHighlight {
         double dy = (y + 0.5) - camera.y;
         double dz = (z + 0.5) - camera.z;
         double distSq = dx * dx + dy * dy + dz * dz;
-        if (distSq > MAX_DISTANCE_SQUARED) {
+        Minecraft client = Minecraft.getInstance();
+        double maxDistance = Math.clamp(client.options.getEffectiveRenderDistance() * 16.0,
+                MIN_DISTANCE_LIMIT, MAX_DISTANCE_LIMIT);
+        if (distSq > maxDistance * maxDistance) {
             ((FabricRenderState) context.levelState()).setData(TARGET, null);
             return;
         }
         String name = resolvePlayerName(collector, target.playerKey());
         int dist = (int) Math.round(Math.sqrt(distSq));
+        float markerScale = markerScale(client, dist);
         Component label = target.place().inferredPosition()
                 ? Component.translatable("gui.spark_fix.collect_players.location_highlight_inferred", name, dist)
                 : Component.translatable("gui.spark_fix.collect_players.location_highlight_exact", name, dist);
         int width = Minecraft.getInstance().font.width(label);
         int color = target.place().inferredPosition() ? COLOR_INFERRED : COLOR_EXACT;
-        ((FabricRenderState) context.levelState()).setData(TARGET, new TargetHighlight(x, y, z, color, label, width));
+        ((FabricRenderState) context.levelState()).setData(TARGET,
+                new TargetHighlight(x, y, z, color, label, width, markerScale));
+    }
+
+    private static float markerScale(Minecraft client, int distance) {
+        int viewportHeight = Math.max(1, client.getWindow().getHeight());
+        double verticalFov = Math.toRadians(client.options.fov().get());
+        double worldSize = MARKER_TARGET_PIXELS * 2.0 * distance
+                * Math.tan(verticalFov / 2.0) / viewportHeight;
+        return (float) Math.clamp(worldSize / 1.06, 1.0, MAX_MARKER_SCALE);
     }
 
     private static String resolvePlayerName(CollectPlayers collector, String playerKey) {
@@ -108,10 +124,35 @@ final class CollectHeadHighlight {
         poses.pushPose();
         try {
             poses.translate(highlight.x() - camera.x, highlight.y() - camera.y, highlight.z() - camera.z);
+            // Keep the true block-sized outline, with a dark stroke so its color
+            // remains distinct against both bright blocks and translucent terrain.
             context.submitNodeCollector().submitShapeOutline(poses, BOX,
-                    RenderTypes.lines(), 0xF0000000 | highlight.color(), 2.2F, false);
+                    RenderTypes.lines(), 0xF0000000, 3.8F, false);
             context.submitNodeCollector().submitShapeOutline(poses, BOX,
-                    THROUGH_TERRAIN_LINES, 0xB8000000 | highlight.color(), 1.8F, true);
+                    RenderTypes.lines(), 0xFF000000 | highlight.color(), 2.2F, false);
+            context.submitNodeCollector().submitShapeOutline(poses, BOX,
+                    THROUGH_TERRAIN_LINES, 0xD8000000, 3.8F, true);
+            context.submitNodeCollector().submitShapeOutline(poses, BOX,
+                    THROUGH_TERRAIN_LINES, 0xE8000000 | highlight.color(), 2.2F, true);
+
+            if (highlight.markerScale() > 1.02F) {
+                poses.pushPose();
+                try {
+                    poses.translate(0.5, 0.5, 0.5);
+                    poses.scale(highlight.markerScale(), highlight.markerScale(), highlight.markerScale());
+                    poses.translate(-0.5, -0.5, -0.5);
+                    context.submitNodeCollector().submitShapeOutline(poses, BOX,
+                            RenderTypes.lines(), 0xF0000000, 3.8F, false);
+                    context.submitNodeCollector().submitShapeOutline(poses, BOX,
+                            RenderTypes.lines(), 0xFF000000 | highlight.color(), 2.2F, false);
+                    context.submitNodeCollector().submitShapeOutline(poses, BOX,
+                            THROUGH_TERRAIN_LINES, 0xD8000000, 3.8F, true);
+                    context.submitNodeCollector().submitShapeOutline(poses, BOX,
+                            THROUGH_TERRAIN_LINES, 0xE8000000 | highlight.color(), 2.2F, true);
+                } finally {
+                    poses.popPose();
+                }
+            }
         } finally {
             poses.popPose();
         }
@@ -131,5 +172,6 @@ final class CollectHeadHighlight {
         }
     }
 
-    private record TargetHighlight(int x, int y, int z, int color, Component label, int labelWidth) { }
+    private record TargetHighlight(int x, int y, int z, int color, Component label, int labelWidth,
+                                   float markerScale) { }
 }

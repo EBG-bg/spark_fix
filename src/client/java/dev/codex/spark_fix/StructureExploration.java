@@ -23,7 +23,20 @@ public final class StructureExploration {
     private final CompletableFuture<Void> ready;
     private final Map<String, String> byPiece = new HashMap<>();
     private LinkedHashMap<String, Entry> entries = new LinkedHashMap<>();
-    private record PendingEdit(Entry before, Entry desired) { }
+    private record PendingEdit(Entry before, Entry desired) {
+        boolean matches(Entry current) {
+            return current != null && current.mergedInto() == null && current.status() == before.status()
+                    && current.favorite() == before.favorite() && current.deleted() == before.deleted()
+                    && current.note().equals(before.note());
+        }
+
+        // Keep discoveries made since the failed write, applying only the user's decisions.
+        Entry applyTo(Entry current) {
+            return new Entry(current.id(), current.type(), current.x(), current.y(), current.z(), current.firstSeen(),
+                    desired.updatedAt(), desired.status(), desired.favorite(), desired.note(), desired.deleted(),
+                    current.mergedInto(), current.pieces());
+        }
+    }
     private final Map<String, PendingEdit> failedEdits = new LinkedHashMap<>();
     private volatile boolean manualRetryPending;
     private ScheduledFuture<?> pending;
@@ -93,17 +106,26 @@ public final class StructureExploration {
         return CompletableFuture.supplyAsync(() -> {
             ready.join();
             if (closed) throw new CancellationException("Exploration context changed");
-            return entries.values().stream().filter(e -> includeDeleted || !e.deleted())
+            return entries.values().stream().map(current -> {
+                PendingEdit draft = failedEdits.get(current.id());
+                return draft != null && draft.matches(current) ? draft.applyTo(current) : current;
+            }).filter(e -> includeDeleted || !e.deleted())
                     .sorted(Comparator.comparingLong(Entry::firstSeen).reversed()).toList();
         }, IO);
     }
 
     public CompletableFuture<Entry> update(String id, Status status, boolean favorite, String note) {
-        Objects.requireNonNull(status); Objects.requireNonNull(note);
-        if (note.length() > 320 || note.codePoints().anyMatch(Character::isISOControl))
+        return change(id, Objects.requireNonNull(status), favorite, Objects.requireNonNull(note));
+    }
+
+    // Buttons can outlive the snapshot they were built from. Only change the field the user edited.
+    CompletableFuture<Entry> change(String id, Status status, Boolean favorite, String note) {
+        if (note != null && (note.length() > 320 || note.codePoints().anyMatch(Character::isISOControl)))
             return CompletableFuture.failedFuture(new IllegalArgumentException("Invalid exploration note"));
         return edit(id, old -> new Entry(old.id(), old.type(), old.x(), old.y(), old.z(), old.firstSeen(),
-                System.currentTimeMillis(), status, favorite, note, old.deleted(), old.mergedInto(), old.pieces()));
+                System.currentTimeMillis(), status == null ? old.status() : status,
+                favorite == null ? old.favorite() : favorite, note == null ? old.note() : note,
+                old.deleted(), old.mergedInto(), old.pieces()));
     }
 
     /** Deletes one explored site; its tombstone prevents unchanged rescans from recreating it. */
@@ -128,7 +150,9 @@ public final class StructureExploration {
             Entry old = entries.get(id);
             try {
                 if (old == null || old.mergedInto() != null) throw new CollectionOperationException("STRUCTURE_STALE");
-                Entry next = edit.apply(old);
+                PendingEdit draft = failedEdits.get(id);
+                if (draft != null && !draft.matches(old)) throw new CollectionOperationException("STRUCTURE_RETRY_CONFLICT");
+                Entry next = edit.apply(draft == null ? old : draft.applyTo(old));
                 var staged = new LinkedHashMap<>(entries); staged.put(id, next);
                 try { CollectionSidecar.write(file, staged); }
                 catch (IOException | RuntimeException failure) {
@@ -172,14 +196,9 @@ public final class StructureExploration {
                 if (failedEdits.isEmpty() && !dirty) throw new CollectionOperationException("STRUCTURE_NOTHING_TO_RETRY");
                 var staged = new LinkedHashMap<>(entries);
                 for (var edit : failedEdits.values()) {
-                    Entry before = edit.before(), desired = edit.desired(), current = staged.get(before.id());
-                    if (current == null || current.mergedInto() != null || current.status() != before.status()
-                            || current.favorite() != before.favorite() || current.deleted() != before.deleted()
-                            || !current.note().equals(before.note()))
-                        throw new CollectionOperationException("STRUCTURE_RETRY_CONFLICT");
-                    staged.put(current.id(), new Entry(current.id(), current.type(), current.x(), current.y(), current.z(),
-                            current.firstSeen(), System.currentTimeMillis(), desired.status(), desired.favorite(),
-                            desired.note(), desired.deleted(), current.mergedInto(), current.pieces()));
+                    Entry current = staged.get(edit.before().id());
+                    if (!edit.matches(current)) throw new CollectionOperationException("STRUCTURE_RETRY_CONFLICT");
+                    staged.put(current.id(), edit.applyTo(current));
                 }
                 CollectionSidecar.write(file, staged);
                 entries = staged; dirty = false; failedEdits.clear(); manualRetryPending = false;

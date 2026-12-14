@@ -54,50 +54,23 @@ public final class SparkFixClient implements ClientModInitializer {
             SparkFixConfig.reiRecipeBridgeEnabledAtStartup()
         );
         ClientPlayConnectionEvents.DISCONNECT.register((connection, client) -> SteamLauncher.cancelPendingLaunch());
-        ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
-            SteamLauncher.cancelPendingLaunch();
-            cleanupAll();
-        });
-        PatchHooks.runtimeReady("tabtps_exit");
+        ClientLifecycleEvents.CLIENT_STOPPING.register(client -> SteamLauncher.cancelPendingLaunch());
     }
 
-    private static void cleanupAll() {
-        if (!CLEANUP_STARTED.compareAndSet(false, true)) {
-            return;
-        }
-
-        LOGGER.info("Minecraft is stopping; cleaning leaked scheduler threads...");
-        runCleanup("TabTPS", "tabtps-fabric", SparkFixClient::cleanupTabTps);
-        LOGGER.info("Shutdown thread cleanup finished.");
-    }
-
-    private static void runCleanup(String displayName, String modId, ThrowingRunnable cleanup) {
-        if (!FabricLoader.getInstance().isModLoaded(modId)) {
+    public static void shutdownTabTps() {
+        if (!FabricLoader.getInstance().isModLoaded("tabtps-fabric") || !CLEANUP_STARTED.compareAndSet(false, true)) {
             return;
         }
 
         try {
-            cleanup.run();
-            LOGGER.info("Cleaned up {}.", displayName);
+            Class<?> fabricClass = Class.forName("xyz.jpenilla.tabtps.fabric.TabTPSFabric");
+            Object fabricInstance = fabricClass.getMethod("get").invoke(null);
+            Object tabTps = fabricClass.getMethod("tabTPS").invoke(fabricInstance);
+            tabTps.getClass().getMethod("shutdown").invoke(tabTps);
+            LOGGER.info("Cleaned up TabTPS.");
         } catch (ReflectiveOperationException | RuntimeException | LinkageError exception) {
             // An optional compatibility failure must not interrupt Minecraft's shutdown.
-            LOGGER.error("Failed to clean up {}. Minecraft will continue shutting down.", displayName, exception);
+            LOGGER.error("Failed to clean up TabTPS. Minecraft will continue shutting down.", exception);
         }
-    }
-
-    private static void cleanupTabTps() throws ReflectiveOperationException {
-        Class<?> fabricClass = loadClass("xyz.jpenilla.tabtps.fabric.TabTPSFabric");
-        Object fabricInstance = fabricClass.getMethod("get").invoke(null);
-        Object tabTps = fabricClass.getMethod("tabTPS").invoke(fabricInstance);
-        tabTps.getClass().getMethod("shutdown").invoke(tabTps);
-    }
-
-    private static Class<?> loadClass(String name) throws ClassNotFoundException {
-        return Class.forName(name, true, SparkFixClient.class.getClassLoader());
-    }
-
-    @FunctionalInterface
-    private interface ThrowingRunnable {
-        void run() throws ReflectiveOperationException;
     }
 }

@@ -13,6 +13,10 @@ public final class PatchMonitorMixinPlugin implements IMixinConfigPlugin {
     @Override public void onLoad(String mixinPackage) { PatchHooks.installObserver(); }
     @Override public String getRefMapperConfig() { return null; }
     @Override public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
+        if (mixinClassName.endsWith(".TabTpsShutdownMixin"))
+            return net.fabricmc.loader.api.FabricLoader.getInstance().isModLoaded("tabtps-fabric");
+        if (mixinClassName.endsWith(".ChatPatchesSaveMixin"))
+            return hasVersion("chatpatches", "8.0.0");
         if (mixinClassName.endsWith(".AliFontInitializationMixin"))
             return net.fabricmc.loader.api.FabricLoader.getInstance().getModContainer("ali")
                     .map(m -> m.getMetadata().getVersion().getFriendlyString().equals("2.5.0")).orElse(false);

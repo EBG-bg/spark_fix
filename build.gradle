@@ -77,4 +77,10 @@ jar {
     from("LICENSE") {
         rename { "LICENSE_${project.name}" }
     }
+    from("LICENSE-MIT") {
+        rename { "LICENSE_${project.name}_MIT" }
+    }
+    from("LICENSING.md") {
+        rename { "LICENSING_${project.name}.md" }
+    }
 }

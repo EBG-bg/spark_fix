@@ -19,11 +19,12 @@ final class BackendOperationText {
                     "skin_http_rejected", "skin_dns_failed", "skin_timeout", "skin_source_unavailable",
                     "skin_save_failed" -> "config.spark_fix.collect.skin_status.error." + normalized;
             case "archive_preview_stale", "archive_preview_expired", "archive_import_running", "undo_conflict",
+                    "archive_too_large", "archive_too_deep", "archive_invalid_path",
                     "diagnostic_export_running", "diagnostic_not_ready", "diagnostic_journal_unreadable",
                     "skin_merge_stale", "player_deleted", "player_missing", "player_stale", "location_stale",
                     "structure_not_explored", "structure_stale", "structure_nothing_to_retry",
                     "structure_retry_conflict", "structure_edit_pending",
-                    "wishlist_rule_limit", "wishlist_rule_stale", "collection_metadata_limit",
+                    "wishlist_rule_limit", "wishlist_rule_stale", "collection_metadata_limit", "collection_invalid_catalog",
                     "alias_limit", "alias_invalid",
                     "integrity_report_expired", "integrity_report_stale", "integrity_source_changed",
                     "integrity_not_repairable", "integrity_batch_limit", "integrity_unsafe_file",

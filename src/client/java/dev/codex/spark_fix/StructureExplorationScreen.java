@@ -272,7 +272,8 @@ final class StructureExplorationScreen extends Screen {
                 showingUnsavedBanner = false;
                 status = text("save_failed", BackendOperationText.errorText(BackendOperations.errorCode(error)));
                 statusColor = IntegrationSettingsStyle.CONTROL_ERROR;
-                rebuildCards();
+                if (exploration.canRetrySave()) loadEntries();
+                else rebuildCards();
                 updateRetryButton();
             } else {
                 loadEntries();
@@ -480,14 +481,13 @@ final class StructureExplorationScreen extends Screen {
                     boolean explored = entry.status() == StructureExploration.Status.EXPLORED;
                     var statusBtn = new SettingsButton(x + 8, 0, btnW, 18,
                             text(explored ? "mark_unexplored" : "mark_explored"),
-                            () -> mutateEntry(entry, exp -> exp.update(entry.id(),
+                            () -> mutateEntry(entry, exp -> exp.change(entry.id(),
                                     explored ? StructureExploration.Status.UNEXPLORED : StructureExploration.Status.EXPLORED,
-                                    entry.favorite(), entry.note())));
+                                    null, null)));
                     statusBtn.active = !mutating;
                     var favBtn = new SettingsButton(x + 8 + (btnW + gap), 0, btnW, 18,
                             text(entry.favorite() ? "unfavorite" : "favorite"),
-                            () -> mutateEntry(entry, exp -> exp.update(entry.id(), entry.status(),
-                                    !entry.favorite(), entry.note())));
+                            () -> mutateEntry(entry, exp -> exp.change(entry.id(), null, !entry.favorite(), null)));
                     favBtn.active = !mutating;
                     var noteBtn = new SettingsButton(x + 8 + (btnW + gap) * 2, 0, btnW, 18,
                             text("edit_note"),
@@ -614,7 +614,7 @@ final class StructureExplorationScreen extends Screen {
             if (finalNote.length() > 320) finalNote = finalNote.substring(0, 320);
             minecraft.setScreenAndShow(StructureExplorationScreen.this);
             String noteToSave = finalNote;
-            mutateEntry(entry, exp -> exp.update(entry.id(), entry.status(), entry.favorite(), noteToSave));
+            mutateEntry(entry, exp -> exp.change(entry.id(), null, null, noteToSave));
         }
 
         @Override

@@ -895,12 +895,12 @@ final class CollectedPlayerStore {
     }
 
     Snapshot snapshot(Server server) throws IOException {
-        Catalog entry = catalog(server);
+        Catalog entry = displayCatalog(server);
         return withFileIndex(entry.server(), () -> new Snapshot(serverView(entry), views(entry)));
     }
 
     List<View> views(Server server) throws IOException {
-        Catalog entry = catalog(server);
+        Catalog entry = displayCatalog(server);
         return withFileIndex(entry.server(), () -> views(entry));
     }
 
@@ -1304,6 +1304,17 @@ final class CollectedPlayerStore {
         return result;
     }
 
+    private Catalog displayCatalog(Server server) throws IOException {
+        try { return catalog(server); }
+        catch (CollectionOperationException failure) {
+            if (!failure.code().equals("COLLECTION_INVALID_CATALOG")) throw failure;
+            Catalog previous = loaded.get(index.identity(server).key());
+            if (previous == null) throw failure;
+            SparkFixClient.LOGGER.warn("Invalid players.json file type; displaying the last saved collection", failure);
+            return previous;
+        }
+    }
+
     private Catalog catalog(Server server) throws IOException {
         index.load();
         server = index.identity(server);
@@ -1318,7 +1329,7 @@ final class CollectedPlayerStore {
         for (Path folder : index.directories(server)) {
             migrateLegacyMetadata(folder);
             Path file = folder.resolve(CATALOG);
-            if (!Files.isRegularFile(file)) continue;
+            if (catalogAttributes(file) == null) continue;
             Catalog catalog = read(file);
             if (!index.sameServer(server, catalog.server())) {
                 SparkFixClient.LOGGER.info("Recognizing copied collected archive from {} inside linked folder {}",
@@ -1381,12 +1392,19 @@ final class CollectedPlayerStore {
         return time > 0 ? time : player.stamped() ? 0 : -1;
     }
 
+    private static BasicFileAttributes catalogAttributes(Path path) throws IOException {
+        BasicFileAttributes attributes = CollectedFileIndex.read(path);
+        if (attributes != null && !attributes.isRegularFile())
+            throw new CollectionOperationException("COLLECTION_INVALID_CATALOG");
+        return attributes;
+    }
+
     private Map<Path, FileStamp> currentCatalogFiles(Server server) throws IOException {
         Map<Path, FileStamp> stamps = new HashMap<>();
         for (Path folder : index.directories(server)) {
             Path file = folder.resolve(CATALOG);
-            BasicFileAttributes attributes = CollectedFileIndex.read(file);
-            if (attributes != null && attributes.isRegularFile())
+            BasicFileAttributes attributes = catalogAttributes(file);
+            if (attributes != null)
                 stamps.put(file, new FileStamp(attributes.size(), attributes.lastModifiedTime(), attributes.fileKey()));
         }
         return Map.copyOf(stamps);

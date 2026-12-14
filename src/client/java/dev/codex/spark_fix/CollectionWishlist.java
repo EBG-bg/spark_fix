@@ -48,7 +48,8 @@ final class CollectionWishlist {
         long now = System.currentTimeMillis();
         return new Snapshot(rules.values().stream().filter(r -> !r.deleted()).toList(), notices.values().stream()
                 .filter(n -> !n.acknowledged() && rules.containsKey(n.ruleId()) && !rules.get(n.ruleId()).deleted()
-                        && rules.get(n.ruleId()).enabled() && now >= rules.get(n.ruleId()).mutedUntil())
+                        && rules.get(n.ruleId()).enabled() && now >= rules.get(n.ruleId()).mutedUntil()
+                        && rules.get(n.ruleId()).lastNotification() == n.at() && n.at() > 0)
                 .sorted(Comparator.comparingLong(Notice::at).reversed()).toList());
     }
 
@@ -82,7 +83,8 @@ final class CollectionWishlist {
         Rule old = all.get(id);
         if (old == null && all.size() >= 4096) throw new CollectionOperationException("WISHLIST_RULE_LIMIT");
         Set<String> baseline = old == null ? new HashSet<>() : new HashSet<>(old.seenSkins());
-        boolean reset = old == null || old.deleted() || enabled && !old.enabled() || newSkins && !old.newSkins();
+        boolean freshRule = old == null || old.deleted();
+        boolean reset = freshRule || enabled && !old.enabled() || newSkins && !old.newSkins();
         if (reset) {
             var history = store.history(server, player);
             var currentRoster = store.roster(server);
@@ -100,8 +102,8 @@ final class CollectionWishlist {
         Set<String> pending = reset || !enabled || !newSkins || mutedUntil > System.currentTimeMillis()
                 ? Set.of() : old.pendingSkins();
         Rule next = new Rule(id, player.key(), skinKey, newSkins, enabled, false, Math.max(0, mutedUntil),
-                cooldownMillis, old == null ? 0 : old.lastNotification(), old != null && old.wasOnline(), baseline,
-                only, pending, old == null ? null : old.lastSkinKey());
+                cooldownMillis, freshRule ? 0 : old.lastNotification(), !freshRule && old.wasOnline(), baseline,
+                only, pending, freshRule ? null : old.lastSkinKey());
         all.put(id, next);
         if (!next.equals(old)) CollectionSidecar.write(store.directory(server).resolve(FILE), all);
         return next;
@@ -112,7 +114,7 @@ final class CollectionWishlist {
         Rule old = all.get(id);
         if (old == null || old.deleted()) return;
         all.put(id, new Rule(old.id(), old.playerKey(), old.skinKey(), old.newSkins(), false, true, old.mutedUntil(),
-                old.cooldownMillis(), old.lastNotification(), false, old.seenSkins(), old.newSkinsOnly(), Set.of(), null));
+                old.cooldownMillis(), 0, false, old.seenSkins(), old.newSkinsOnly(), Set.of(), null));
         CollectionSidecar.write(store.directory(server).resolve(FILE), all);
     }
 
@@ -177,6 +179,8 @@ final class CollectionWishlist {
             if (reason != null) {
                 String id = rule.id() + "/" + (reason == Reason.NEW_SKIN ? "skin/" + currentKey : now / rule.cooldownMillis());
                 Notice previous = events.get(rule.id());
+                // A recreated rule may trigger in the same cooldown window. Its old acknowledgement must not apply.
+                if (last == 0 && previous != null) id += "/" + UUID.randomUUID();
                 if (previous == null || !previous.id().equals(id)) {
                     events.put(rule.id(), new Notice(id, rule.id(), accountKey, current.name(), currentKey, reason, now, false));
                     notified = true;

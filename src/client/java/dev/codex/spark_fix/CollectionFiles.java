@@ -11,7 +11,7 @@ import java.util.*;
 /** Disk-thread helpers for portable archives. Never follows links or overwrites unrelated files. */
 final class CollectionFiles {
     static final long MAX_FILE = 64L * 1024 * 1024, MAX_TOTAL = 4L * 1024 * 1024 * 1024;
-    static final int MAX_FILES = 100_000;
+    static final int MAX_FILES = 100_000, MAX_DEPTH = 32;
     private CollectionFiles() { }
 
     static List<Path> files(Path root) throws IOException {
@@ -20,7 +20,7 @@ final class CollectionFiles {
         if (Files.isSymbolicLink(root)) throw new CollectionOperationException("ARCHIVE_SYMBOLIC_LINK");
         Files.walkFileTree(root, new SimpleFileVisitor<>() {
             @Override public FileVisitResult preVisitDirectory(Path directory, BasicFileAttributes attributes) throws IOException {
-                if (root.relativize(directory).getNameCount() > 32) throw new CollectionOperationException("ARCHIVE_TOO_DEEP");
+                if (root.relativize(directory).getNameCount() > MAX_DEPTH) throw new CollectionOperationException("ARCHIVE_TOO_DEEP");
                 return FileVisitResult.CONTINUE;
             }
             @Override public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) throws IOException {
@@ -40,7 +40,7 @@ final class CollectionFiles {
 
     static String relative(Path root, Path file) { return root.relativize(file).toString().replace('\\', '/'); }
 
-    static Path resolve(Path root, String name) throws IOException {
+    static void validatePath(String name) throws IOException {
         if (name == null || name.isBlank() || name.length() > 2048 || name.startsWith("/") || name.contains("\\"))
             throw new CollectionOperationException("ARCHIVE_INVALID_PATH");
         for (String part : name.split("/", -1)) {
@@ -49,6 +49,10 @@ final class CollectionFiles {
                     || part.matches("(?i)(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\\..*)?"))
                 throw new CollectionOperationException("ARCHIVE_INVALID_PATH");
         }
+    }
+
+    static Path resolve(Path root, String name) throws IOException {
+        validatePath(name);
         Path base = root.toAbsolutePath().normalize(), destination = base.resolve(name).normalize();
         if (!destination.startsWith(base)) throw new CollectionOperationException("ARCHIVE_INVALID_PATH");
         Path current = destination;
@@ -77,20 +81,49 @@ final class CollectionFiles {
         return fingerprint(root, Set.of());
     }
     static String fingerprint(Path root, Set<String> excluded) throws IOException {
+        return fingerprint(root, excluded, null, null);
+    }
+
+    record ImportFingerprint(String files, Map<String, String> locations) { }
+
+    static ImportFingerprint importFingerprint(Path root, Runnable check) throws IOException {
+        var locations = new LinkedHashMap<String, String>();
+        String files = fingerprint(root, Set.of(), locations, check);
+        return new ImportFingerprint(files, Map.copyOf(locations));
+    }
+
+    static String previewFingerprint(Path root, Runnable check) throws IOException {
+        return fingerprint(root, Set.of(), null, check);
+    }
+
+    private static String fingerprint(Path root, Set<String> excluded, Map<String, String> locations,
+                                      Runnable check) throws IOException {
         MessageDigest digest = sha256();
         for (Path file : files(root)) {
-            if (excluded.contains(relative(root, file))) continue;
-            digest.update(relative(root, file).getBytes(StandardCharsets.UTF_8));
+            if (check != null) check.run();
+            String name = relative(root, file);
+            if (excluded.contains(name)) continue;
+            if (locations != null && file.getFileName().toString().equals(CollectedHeadLocations.FILE)) {
+                locations.put(name, digest(file));
+                continue;
+            }
+            digest.update(name.getBytes(StandardCharsets.UTF_8));
             digest.update((byte) 0);
             digest.update(digest(file).getBytes(StandardCharsets.US_ASCII));
         }
         return HexFormat.of().formatHex(digest.digest());
     }
 
-    static void copyTree(Path source, Path target) throws IOException {
+    static void copyTree(Path source, Path target, Runnable check) throws IOException {
+        copyTree(source, target, java.util.function.UnaryOperator.identity(), check);
+    }
+
+    static void copyTree(Path source, Path target, java.util.function.UnaryOperator<String> destination,
+                         Runnable check) throws IOException {
         Files.createDirectories(target);
         for (Path file : files(source)) {
-            Path output = resolve(target, relative(source, file));
+            check.run();
+            Path output = resolve(target, destination.apply(relative(source, file)));
             Files.createDirectories(output.getParent());
             Files.copy(file, output, StandardCopyOption.COPY_ATTRIBUTES);
         }

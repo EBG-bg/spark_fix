@@ -6,7 +6,7 @@ import static dev.codex.spark_fix.CollectedPlayerStore.*;
 
 /** Last observed storage, not a claim about containers the client cannot currently inspect. */
 final class CollectedHeadLocations {
-    private static final String FILE = "head-locations.json";
+    static final String FILE = "head-locations.json";
     enum Kind { INVENTORY, CONTAINER, BLOCK, UNKNOWN_CONTAINER }
     record Place(String scope, Kind kind, String dimension, Integer x, Integer y, Integer z,
                  String label, String slot, int count, boolean inferredPosition) {
@@ -28,6 +28,18 @@ final class CollectedHeadLocations {
         }
     }
     private CollectedHeadLocations() { }
+
+    static boolean sameLocations(java.nio.file.Path before, java.nio.file.Path after) throws IOException {
+        var previous = CollectionSidecar.readFile(before, Sighting.class);
+        var current = CollectionSidecar.readFile(after, Sighting.class);
+        if (!previous.keySet().equals(current.keySet())) return false;
+        for (var entry : previous.entrySet()) {
+            Sighting a = entry.getValue(), b = current.get(entry.getKey());
+            if (b.lastSeen() < a.lastSeen() || !b.equals(new Sighting(a.id(), a.playerKey(), a.token(),
+                    a.skinKey(), a.place(), b.lastSeen(), a.present()))) return false;
+        }
+        return true;
+    }
 
     static List<Sighting> list(CollectedPlayerStore store, Server server) throws IOException {
         return CollectionSidecar.read(store, server, FILE, Sighting.class).values().stream()
