@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 DianBing
+
 package dev.codex.spark_fix;
 
 import com.mojang.blaze3d.platform.NativeImage;
@@ -12,10 +15,7 @@ import net.minecraft.server.packs.resources.Resource;
 import net.minecraft.world.item.component.ResolvableProfile;
 import net.minecraft.world.entity.player.PlayerModelType;
 
-import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
-import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.Proxy;
 import java.nio.file.Files;
@@ -129,7 +129,7 @@ final class CollectedSkullSkin {
             CollectedPlayerImages.checkedSkin(png);
         } catch (IOException wrongSkinSize) {
             CollectedPlayerImages.checkedPreview(png, CollectedPlayerImages.FACE_SIZE);
-            if (ImageIO.read(new ByteArrayInputStream(png)) == null) throw wrongSkinSize;
+            CollectedPlayerImages.decode(png).flush();
             return new Result(null, null, png, model);
         }
         return new Result(png, CollectedPlayerImages.head(png), null, model);
@@ -143,9 +143,7 @@ final class CollectedSkullSkin {
         if (request.width() == CollectedPlayerImages.FACE_SIZE && request.height() == CollectedPlayerImages.FACE_SIZE) {
             var face = new BufferedImage(request.width(), request.height(), BufferedImage.TYPE_INT_ARGB);
             face.setRGB(0, 0, request.width(), request.height(), request.pixels(), 0, request.width());
-            var output = new ByteArrayOutputStream();
-            if (!ImageIO.write(face, "png", output)) throw new IOException("No PNG writer available");
-            return output.toByteArray();
+            return CollectedPlayerImages.png(face);
         }
         return CollectedPlayerImages.tabFace(request.pixels(), request.width(), true);
     }

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 DianBing
+
 package dev.codex.spark_fix;
 
 import com.mojang.blaze3d.pipeline.BlendFunction;

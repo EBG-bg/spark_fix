@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: CC0-1.0
+// Upstream: adofaigo.
+
 package com.adofaigo;
 
 import net.fabricmc.api.ModInitializer;

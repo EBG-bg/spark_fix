@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 DianBing
+
 package dev.codex.spark_fix;
 
 import io.wispforest.owo.ui.base.BaseOwoScreen;
@@ -20,7 +23,6 @@ import io.wispforest.owo.ui.core.VerticalAlignment;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.AbstractWidget;
-import net.minecraft.client.gui.components.PlayerFaceExtractor;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
@@ -31,6 +33,9 @@ import org.lwjgl.glfw.GLFW;
 
 /** Optional owo layout with ordinary screen backgrounds and resource-pack button sprites. */
 final class OwoIntegrationSettingsScreen extends BaseOwoScreen<FlowLayout> {
+    private static final int MODULE_CARD = 0xA538526A;
+    private static final int MODULE_CARD_HOVER = 0xC64D708C;
+    private static final int DETAIL_CARD = 0x96364F66;
     private static final Identifier ADOFAIGO_ICON = Identifier.fromNamespaceAndPath("adofaigo", "icon.png");
     private static final Identifier REI_BRIDGE_ICON = Identifier.fromNamespaceAndPath("rei_recipe_bridge", "icon.png");
     private static final Identifier LITEMATICA_ICON = Identifier.fromNamespaceAndPath("litematica", "icon.png");
@@ -88,9 +93,8 @@ final class OwoIntegrationSettingsScreen extends BaseOwoScreen<FlowLayout> {
                 Sizing.fixed(Math.max(160, this.height - 32)));
         panel.padding(Insets.of(5, 5, 14, 14));
         panel.gap(4);
-        panel.surface((graphics, component) -> IntegrationSettingsStyle.roundedRect(graphics,
-                component.x(), component.y(), component.width(), component.height(), 12,
-                IntegrationSettingsStyle.PANEL));
+        panel.surface((graphics, component) -> IntegrationSettingsStyle.sheet(graphics,
+                component.x(), component.y(), component.width(), component.height()));
 
         FlowLayout header = UIContainers.horizontalFlow(Sizing.fill(), Sizing.content());
         header.gap(8);
@@ -119,9 +123,8 @@ final class OwoIntegrationSettingsScreen extends BaseOwoScreen<FlowLayout> {
         }
 
         FlowLayout content = UIContainers.verticalFlow(Sizing.fill(), Sizing.content());
-        content.gap(9);
+        content.gap(6);
         content.padding(Insets.right(8));
-        content.child(section("config.spark_fix.integrations_section"));
         content.child(module("adofaigo", "config.spark_fix.adofaigo_summary", state.adofaigo(),
                 state.adofaigoPendingRestart(), adofaigoExpanded, () -> {
                     adofaigoExpanded = !adofaigoExpanded;
@@ -239,15 +242,11 @@ final class OwoIntegrationSettingsScreen extends BaseOwoScreen<FlowLayout> {
         footer.verticalAlignment(VerticalAlignment.BOTTOM);
         footer.surface((graphics, component) -> graphics.fill(component.x(), component.y(),
                 component.x() + component.width(), component.y() + 1, IntegrationSettingsStyle.DIVIDER));
-        footer.child(action(Component.translatable("config.spark_fix.done"), this::saveAndClose, 90, 20));
+        var done = action(Component.translatable("config.spark_fix.done"), this::saveAndClose, 90, 20);
+        done.primary = true;
+        footer.child(done);
         panel.child(footer);
         root.child(panel);
-    }
-
-    private LabelComponent section(String key) {
-        LabelComponent heading = label(Component.translatable(key), IntegrationSettingsStyle.ACCENT);
-        heading.margins(Insets.vertical(3));
-        return heading;
     }
 
     private FlowLayout module(String name, String description, boolean selected, boolean pending,
@@ -306,8 +305,10 @@ final class OwoIntegrationSettingsScreen extends BaseOwoScreen<FlowLayout> {
                     && !button.isInBoundingBox(pointerX, pointerY);
             IntegrationSettingsStyle.roundedRect(graphics, component.x(), component.y(),
                     component.width(), component.height(), 8, IntegrationSettingsStyle.blend(
-                            IntegrationSettingsStyle.MODULE_CARD, IntegrationSettingsStyle.MODULE_CARD_HOVER,
+                            MODULE_CARD, MODULE_CARD_HOVER,
                             cardFade.sample(hovered)));
+            if (selected) graphics.fill(component.x() + 1, component.y() + 9,
+                    component.x() + 3, component.y() + component.height() - 9, IntegrationSettingsStyle.SUCCESS);
         });
         button.tooltip(Component.literal((name.equals("adofaigo") ? "adofai" : name) + ": ").append(Component.translatable(
                 selected ? "config.spark_fix.on" : "config.spark_fix.off")));
@@ -332,10 +333,10 @@ final class OwoIntegrationSettingsScreen extends BaseOwoScreen<FlowLayout> {
 
     private FlowLayout card() {
         FlowLayout card = UIContainers.verticalFlow(Sizing.fill(), Sizing.content());
-        card.padding(Insets.of(10));
+        card.padding(Insets.of(6, 6, 10, 10));
         card.gap(8);
         card.surface((graphics, component) -> IntegrationSettingsStyle.roundedRect(graphics,
-                component.x(), component.y(), component.width(), component.height(), 8, IntegrationSettingsStyle.MODULE_CARD));
+                component.x(), component.y(), component.width(), component.height(), 8, MODULE_CARD));
         return card;
     }
 
@@ -343,7 +344,7 @@ final class OwoIntegrationSettingsScreen extends BaseOwoScreen<FlowLayout> {
         FlowLayout details = card();
         details.surface((graphics, component) -> IntegrationSettingsStyle.roundedRect(graphics,
                 component.x(), component.y(), component.width(), component.height(), 8,
-                IntegrationSettingsStyle.SETTINGS_PANEL));
+                DETAIL_CARD));
         return details;
     }
 
@@ -352,7 +353,7 @@ final class OwoIntegrationSettingsScreen extends BaseOwoScreen<FlowLayout> {
         label.sizing(Sizing.content(), Sizing.content());
         label.maxWidth(Math.max(100, panelWidth - 56));
         label.color(Color.ofArgb(color));
-        label.shadow(true);
+        label.shadow(false);
         return label;
     }
 
@@ -522,6 +523,8 @@ final class OwoIntegrationSettingsScreen extends BaseOwoScreen<FlowLayout> {
 
     /** Frosted glass buttons and rounded switches; scrolling never activates a control. */
     private static final class ActionComponent extends BaseUIComponent {
+        private final IntegrationSettingsStyle.Caption caption = new IntegrationSettingsStyle.Caption();
+        private boolean primary;
         private final Component message;
         private final Runnable callback;
         private Boolean selected;
@@ -563,33 +566,24 @@ final class OwoIntegrationSettingsScreen extends BaseOwoScreen<FlowLayout> {
             }
             if (selected == null) {
                 float hover = hoverFade.sample(hovered && enabled);
-                int border = enabled
-                        ? IntegrationSettingsStyle.blend(IntegrationSettingsStyle.CONTROL_BORDER_REST,
-                                IntegrationSettingsStyle.CONTROL_BORDER, hover)
-                        : IntegrationSettingsStyle.CONTROL_DISABLED;
-                int background = enabled
-                        ? IntegrationSettingsStyle.blend(IntegrationSettingsStyle.CONTROL_NORMAL,
-                                IntegrationSettingsStyle.CONTROL_HOVER, hover)
-                        : IntegrationSettingsStyle.CONTROL_DISABLED;
-                IntegrationSettingsStyle.roundedRect(graphics, x(), y(), width(), height(), 6, border);
-                IntegrationSettingsStyle.roundedRect(graphics, x() + 1, y() + 1,
-                        Math.max(0, width() - 2), Math.max(0, height() - 2), 5, background);
-                int textColor = enabled ? IntegrationSettingsStyle.TITLE : IntegrationSettingsStyle.DISABLED;
+                IntegrationSettingsStyle.button(graphics, x(), y(), width(), height(), primary, enabled, hover);
+                int textColor = !enabled ? IntegrationSettingsStyle.DISABLED : primary ? 0xFF0B2034 : IntegrationSettingsStyle.TITLE;
                 if (wrapText) {
-                    var lines = font.split(message, Math.max(1, width() - 16));
+                    var lines = caption.wrap(font, message, width() - 16);
                     int textY = y() + (height() - lines.size() * font.lineHeight) / 2;
                     for (var line : lines) {
                         graphics.centeredText(font, line, x() + width() / 2, textY, textColor);
                         textY += font.lineHeight;
                     }
                 } else {
-                    var fitted = Component.literal(IntegrationSettingsStyle.fit(font, message.getString(), Math.max(1, width() - 12)));
-                    graphics.centeredText(font, fitted, x() + width() / 2, y() + (height() - font.lineHeight) / 2, textColor);
+                    caption.draw(graphics, font, message, x() + 5, y() + (height() - font.lineHeight + 1) / 2,
+                            width() - 10, textColor, true);
                 }
                 return;
             }
             float hoverAmount = hoverFade.sample(hovered);
-            IntegrationSettingsStyle.toggle(graphics, font, message, x(), y(), width(), height(), selected, hoverAmount);
+            IntegrationSettingsStyle.toggle(graphics, font, message, caption, x(), y(), width(), height(),
+                    selected ? 1f : 0f, hoverAmount);
             if (outlined) IntegrationSettingsStyle.moduleToggleOutline(graphics,
                     x(), y(), width(), height(), hoverAmount);
         }

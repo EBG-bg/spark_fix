@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 DianBing
+
 package dev.codex.spark_fix;
 
 import com.google.gson.Gson;
@@ -41,16 +44,11 @@ final class CollectedServerIndex {
         List<Path> saved = routes.directories().get(server.key());
         return saved == null ? List.of(root.resolve(server.folderName())) : saved;
     }
-    private List<Path> directories(Binding binding) {
+    private List<Path> directories(Binding binding) throws IOException {
         var folders = new LinkedHashSet<String>();
         folders.add(binding.folder());
         if (binding.archiveFolders() != null) folders.addAll(binding.archiveFolders());
-        for (String alias : binding.aliases()) {
-            try {
-                String aliasFolder = serverForAddress(alias).folderName();
-                if (!aliasFolder.isBlank()) folders.add(aliasFolder);
-            } catch (IOException ignored) { }
-        }
+        for (String alias : binding.aliases()) folders.add(serverForAddress(alias).folderName());
         return folders.stream().map(root::resolve).toList();
     }
     Server identity(Server server) {
@@ -392,7 +390,7 @@ final class CollectedServerIndex {
         return List.copyOf(folders);
     }
 
-    private Binding bindingOwningFolder(Collection<Binding> bindings, String folder) {
+    private Binding bindingOwningFolder(Collection<Binding> bindings, String folder) throws IOException {
         String needle = folder.toLowerCase(Locale.ROOT);
         Binding prefixMatch = null;
         int longestPrefix = -1;
@@ -420,13 +418,9 @@ final class CollectedServerIndex {
         return false;
     }
 
-    private static List<String> ownedFolders(Binding binding) {
+    private static List<String> ownedFolders(Binding binding) throws IOException {
         var folders = new LinkedHashSet<>(allFolders(binding));
-        for (String alias : binding.aliases()) {
-            try {
-                folders.add(serverForAddress(alias).folderName());
-            } catch (IOException ignored) { }
-        }
+        for (String alias : binding.aliases()) folders.add(serverForAddress(alias).folderName());
         return List.copyOf(folders);
     }
 

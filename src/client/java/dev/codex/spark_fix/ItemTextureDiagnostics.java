@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 DianBing
+
 package dev.codex.spark_fix;
 
 import com.google.gson.GsonBuilder;
@@ -27,6 +30,7 @@ import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 
 /** Bounded observation of real model resolution. No replacement pack and no changes to rendering state. */
 public final class ItemTextureDiagnostics {
@@ -42,7 +46,11 @@ public final class ItemTextureDiagnostics {
                            List<Difference> differences, long observationFailures, RuntimeMetrics.Snapshot performance,
                            List<SettingsContract.Module> settings, String scope) { }
     private static final int MAX_ITEMS = 512, MAX_SPRITES = 64, MAX_QUADS = 4096;
-    private static final LinkedHashMap<String, Item> ITEMS = new LinkedHashMap<>();
+    private record SampleKey(Identifier item, Identifier model, ItemDisplayContext context, int variant) {}
+    private record SpriteKey(Identifier atlas, Identifier id) {}
+    private static final LinkedHashMap<SampleKey, Item> ITEMS = new LinkedHashMap<>();
+    private static final Pattern DRIVE_PATH = Pattern.compile(".*[A-Za-z]:[\\\\/].*");
+    private static final Pattern CONTROL = Pattern.compile("\\p{Cntrl}");
     private static final RandomSource SAMPLE_RANDOM = RandomSource.create(0);
     private static long generation, window, failures;
     private static int windowSamples;
@@ -91,8 +99,10 @@ public final class ItemTextureDiagnostics {
             if (windowSamples >= 32) return;
             Identifier item = BuiltInRegistries.ITEM.getKey(stack.getItem()), model = stack.get(DataComponents.ITEM_MODEL);
             int variant = Objects.hashCode(stack.get(DataComponents.CUSTOM_MODEL_DATA));
-            String key = item + "|" + model + "|" + context.getSerializedName() + "|" + variant;
-            Item previous = ITEMS.get(key);
+            // Most model updates repeat an observation made in the last two seconds.
+            // Format the public diagnostic key only when a sample will actually be collected.
+            var sampleKey = new SampleKey(item, model, context, variant);
+            Item previous = ITEMS.get(sampleKey);
             if (previous != null && System.currentTimeMillis() - previous.observedAt() < 2000) return;
             windowSamples++;
             long started = System.nanoTime();
@@ -102,7 +112,7 @@ public final class ItemTextureDiagnostics {
                 var accessor = (ItemDiagnosticStateAccessor) state;
                 var layers = accessor.sparkFix$layers();
                 int count = accessor.sparkFix$layerCount();
-                var sprites = new LinkedHashMap<String, Sprite>();
+                var sprites = new LinkedHashMap<SpriteKey, Sprite>();
                 var special = new LinkedHashSet<String>();
                 int quads = 0;
                 boolean truncated = count > 128;
@@ -112,7 +122,7 @@ public final class ItemTextureDiagnostics {
                     for (var quad : layer.sparkFix$quads()) {
                         if (++quads > MAX_QUADS) { truncated = true; break; }
                         TextureAtlasSprite sprite = quad.materialInfo().sprite();
-                        String spriteKey = sprite.atlasLocation() + "|" + sprite.contents().name();
+                        var spriteKey = new SpriteKey(sprite.atlasLocation(), sprite.contents().name());
                         if (sprites.containsKey(spriteKey)) continue;
                         if (sprites.size() >= MAX_SPRITES) { truncated = true; continue; }
                         sprites.put(spriteKey, sprite(sprite, resources));
@@ -120,13 +130,20 @@ public final class ItemTextureDiagnostics {
                     if (quads > MAX_QUADS) break;
                 }
                 var particle = state.isEmpty() ? null : state.pickParticleMaterial(SAMPLE_RANDOM);
+                Sprite particleSample = null;
+                if (particle != null) {
+                    var image = particle.sprite();
+                    particleSample = sprites.get(new SpriteKey(image.atlasLocation(), image.contents().name()));
+                    if (particleSample == null) particleSample = sprite(image, resources);
+                }
+                String key = item + "|" + model + "|" + context.getSerializedName() + "|" + variant;
                 String implementation = model == null ? null : client.getModelManager().getItemModel(model).getClass().getName();
                 Item observed = new Item(key, item.toString(), model == null ? null : model.toString(), variant,
                         context.getSerializedName(), implementation, state.isEmpty(), count, List.copyOf(sprites.values()),
-                        particle == null ? null : sprite(particle.sprite(), resources), List.copyOf(special), truncated,
+                        particleSample, List.copyOf(special), truncated,
                         model == null ? null : trace(resources, Identifier.fromNamespaceAndPath(model.getNamespace(), "items/" + model.getPath() + ".json")),
                         System.currentTimeMillis());
-                ITEMS.remove(key); ITEMS.put(key, observed);
+                ITEMS.putLast(sampleKey, observed);
                 while (ITEMS.size() > MAX_ITEMS) ITEMS.pollFirstEntry();
                 TextureFaultJournal.observe(observed, BEFORE_ITEMS.get(key), generation,
                         before == null ? List.of() : before.packOrderAsReturned(), packs, observedVersions);
@@ -152,22 +169,20 @@ public final class ItemTextureDiagnostics {
                 resources.getResourceStack(id).stream().map(Resource::sourcePackId).map(ItemTextureDiagnostics::safeName).toList());
     }
     private static String safeName(String name) {
-        if (name.contains("://") || name.matches(".*[A-Za-z]:[\\\\/].*")) return "<private-path>";
-        String clean = name.replaceAll("\\p{Cntrl}", "");
+        if (name.contains("://") || DRIVE_PATH.matcher(name).matches()) return "<private-path>";
+        String clean = CONTROL.matcher(name).replaceAll("");
         return clean.substring(0, Math.min(clean.length(), 256));
     }
     private static synchronized Frame frame() {
         return new Frame(generation, System.currentTimeMillis(), packs, List.copyOf(ITEMS.values()));
     }
     public static synchronized Snapshot snapshot() {
-        var versions = new TreeMap<String, String>();
-        for (String id : List.of("spark_fix", "minecraft", "fabricloader", "iris", "sodium", "immediatelyfast",
-                "entity_texture_features", "entity_model_features", "roughlyenoughitems"))
-            FabricLoader.getInstance().getModContainer(id).ifPresent(mod -> versions.put(id, mod.getMetadata().getVersion().getFriendlyString()));
         var differences = new ArrayList<Difference>();
-        if (before != null) {
+        if (before != null && !before.items().isEmpty()) {
+            var byKey = HashMap.<String, Item>newHashMap(ITEMS.size());
+            for (Item item : ITEMS.values()) byKey.put(item.key(), item);
             for (Item old : before.items()) {
-                Item current = ITEMS.get(old.key());
+                Item current = byKey.get(old.key());
                 if (current == null) differences.add(new Difference(old.key(), "NOT_REOBSERVED"));
                 else if (old.empty() != current.empty() || old.layers() != current.layers()
                         || !Objects.equals(old.implementation(), current.implementation())
@@ -176,7 +191,7 @@ public final class ItemTextureDiagnostics {
                     differences.add(new Difference(old.key(), "RESOLUTION_CHANGED"));
             }
         }
-        return new Snapshot(1, Map.copyOf(versions), before, frame(), List.copyOf(differences), failures,
+        return new Snapshot(1, observedVersions, before, frame(), List.copyOf(differences), failures,
                 RuntimeMetrics.snapshot(), SettingsContract.modules(),
                 "Observed model layers and quad sprites; particle is one sample. Special-renderer textures and final GPU output are not verified. Direct PNG paths are candidates; atlas sources can remap them.");
     }

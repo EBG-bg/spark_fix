@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Upstream: REI Recipe Bridge.
+
 package cn.reibridge.gui;
 
 import me.shedaniel.rei.api.client.gui.compat.GuiGraphics;

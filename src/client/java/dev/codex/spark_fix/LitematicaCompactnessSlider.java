@@ -1,24 +1,20 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 DianBing
+
 package dev.codex.spark_fix;
 
 import net.minecraft.client.gui.GuiGraphicsExtractor;
-import net.minecraft.client.gui.components.AbstractSliderButton;
 import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.input.KeyEvent;
-import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.network.chat.Component;
-import net.minecraft.resources.Identifier;
 
 /** Five marked column counts; persisted together when the screen closes. */
-final class LitematicaCompactnessSlider extends AbstractSliderButton {
-    private static final Identifier TRACK = Identifier.withDefaultNamespace("widget/slider");
-    private static final Identifier TRACK_FOCUSED = Identifier.withDefaultNamespace("widget/slider_highlighted");
-    private static final Identifier HANDLE = Identifier.withDefaultNamespace("widget/slider_handle");
-    private static final Identifier HANDLE_HIGHLIGHTED = Identifier.withDefaultNamespace("widget/slider_handle_highlighted");
+final class LitematicaCompactnessSlider extends SettingsSlider {
     private static final int LEVELS = 5;
     private final Runnable changed;
 
     LitematicaCompactnessSlider(int x, int y, int width, Runnable changed) {
-        super(x, y, width, 20, Component.empty(), normalizedValue());
+        super(x, y, width, 20, normalizedValue());
         this.changed = changed;
         setTooltip(Tooltip.create(Component.translatable("config.spark_fix.litematica_compactness_hint")));
         updateMessage();
@@ -50,29 +46,12 @@ final class LitematicaCompactnessSlider extends AbstractSliderButton {
     }
 
     @Override
-    public void extractWidgetRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
-        int tint = (Math.round(255 * alpha) << 24) | 0xFFFFFF;
-        Identifier track = active && isFocused() && !canChangeValue ? TRACK_FOCUSED : TRACK;
-        graphics.blitSprite(RenderPipelines.GUI_TEXTURED, track, getX(), getY(), getWidth(), getHeight(), tint);
-
-        int selected = level() - 1;
-        int markColor = (Math.round(110 * alpha) << 24) | 0xFFFFFF;
-        for (int index = 1; index < LEVELS - 1; index++) {
-            // The native handle covers the selected tick. Omit that line so it
-            // cannot bleed through a translucent resource-pack handle.
-            if (index == selected) continue;
-            int x = stopLeft(index) + HANDLE_WIDTH / 2;
-            // Resource packs such as CozyUI leave transparent margins above and
-            // below the track. Keep marks inside its body, clear of the border.
-            graphics.fill(x, getY() + 6, x + 1, getBottom() - 6, markColor);
+    protected void drawMarks(GuiGraphicsExtractor graphics, int y) {
+        for (int i = 1; i < LEVELS - 1; i++) {
+            if (i == level() - 1) continue;
+            int x = stopLeft(i) + HANDLE_WIDTH / 2;
+            graphics.fill(x, y - 2, x + 1, y + 2, IntegrationSettingsStyle.MUTED);
         }
-
-        Identifier handle = active && (isHovered() || canChangeValue) ? HANDLE_HIGHLIGHTED : HANDLE;
-        graphics.blitSprite(RenderPipelines.GUI_TEXTURED, handle,
-                stopLeft(selected), getY(), HANDLE_WIDTH, getHeight(), tint);
-        extractScrollingStringOverContents(
-                graphics.textRendererForWidget(this, GuiGraphicsExtractor.HoveredTextEffects.NONE), getMessage(), 2);
-        handleCursor(graphics);
     }
 
     private int stopLeft(int index) {

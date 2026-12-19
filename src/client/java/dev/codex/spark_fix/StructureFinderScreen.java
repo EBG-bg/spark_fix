@@ -1,8 +1,10 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 DianBing
+
 package dev.codex.spark_fix;
 
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
-import net.minecraft.client.gui.components.AbstractSliderButton;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.Tooltip;
@@ -19,21 +21,31 @@ import java.util.List;
 import java.util.Set;
 
 /** Search and continuous selection controls, usable with or without owo-lib. */
-public final class StructureFinderScreen extends Screen {
-    private static final int ROW_STEP = 30;
+public final class StructureFinderScreen extends SettingsListScreen {
+    private static final int FINDER_ROW = 0xA5365068;
+    private static final int FINDER_ROW_HOVER = 0xC64B6E88;
+    private static final int FINDER_ROW_SELECTED = 0xD25581A0;
+    private int rowHeight;
+    private static final String PREFIX = "gui.spark_fix.structure_finder.";
+    private int columns;
+    private int cellWidth;
+    private boolean compact;
+    private boolean narrowFooter;
+    private String guide;
+    private String chosen;
+    private int chosenWidth;
+    private int chosenCount;
+    private int typeCount;
+    private Set<String> selectedTypes = Set.of();
+    private Component status;
+    private String statusLine;
+    private boolean statusClipped;
+    private int statusColor;
+    private boolean pauseShown;
     private final Screen parent;
     private final List<TypeButton> rows = new ArrayList<>();
     private EditBox search;
     private String query = "";
-    private int panelLeft;
-    private int panelWidth;
-    private int viewportTop;
-    private int viewportBottom;
-    private int maxScroll;
-    private double targetScroll;
-    private double scroll;
-    private long lastFrame;
-    private boolean draggingScroll;
     private Button pauseButton;
     private Button rescanButton;
     private Button explorationButton;
@@ -47,74 +59,82 @@ public final class StructureFinderScreen extends Screen {
         this.parent = parent;
     }
 
-    @Override protected void repositionElements() { rebuildWidgets(); }
-
     @Override
     protected void init() {
-        clearWidgets();
         panelWidth = Math.min(640, Math.max(1, width - 24));
         panelLeft = (width - panelWidth) / 2;
-        int actionGap = 5;
         int contentLeft = panelLeft + 16;
         int contentRight = panelLeft + panelWidth - 16;
         int contentWidth = Math.max(1, contentRight - contentLeft);
-        String[] actionKeys = {"select_all", "deselect_all", "dismiss_all_highlights", "exploration_open"};
-        int[] actionWidths = new int[actionKeys.length];
-        for (int i = 0; i < actionKeys.length; i++) {
-            actionWidths[i] = Math.min(contentWidth, Math.max(58,
-                    font.width(Component.translatable("gui.spark_fix.structure_finder." + actionKeys[i])) + 16));
-        }
-        int actionX = contentLeft;
-        int actionY = 43;
-        for (int i = 0; i < actionKeys.length; i++) {
-            if (actionX > contentLeft && actionX + actionWidths[i] > contentRight) {
-                actionX = contentLeft;
-                actionY += 24;
+        compact = height < 286;
+        wheelStep = compact ? 26 : 28;
+        rowHeight = compact ? 22 : 24;
+        lastFailure = null;
+        columns = contentWidth >= 408 ? 2 : 1;
+        cellWidth = Math.max(1, (contentWidth - 8 - (columns - 1) * 6) / columns);
+        guide = IntegrationSettingsStyle.fit(font, Component.translatable(PREFIX + "subtitle").getString(), contentWidth);
+        chosen = null;
+        typeCount = (int) StructureFinderCatalog.entries().stream().filter(StructureFinderCatalog.Entry::detectable).count();
+        int gap = 4;
+        String[] actions = {"select_all", "deselect_all", "dismiss_all_highlights", "exploration_open"};
+        String[] shortKeys = {"select_short", "deselect_short", "dismiss_short", "exploration_open"};
+        Component[] labels = new Component[actions.length];
+        int[] widths = new int[actions.length];
+        int total = 0;
+        for (int pass = 0; pass < 2; pass++) {
+            total = gap * (actions.length - 1);
+            for (int i = 0; i < actions.length; i++) {
+                labels[i] = Component.translatable(PREFIX + (pass == 0 ? actions[i] : shortKeys[i]));
+                widths[i] = Math.max(40, font.width(labels[i]) + 16);
+                total += widths[i];
             }
-            final int action = i;
-            SettingsButton button = new SettingsButton(actionX, actionY, actionWidths[i], 20,
-                    Component.translatable("gui.spark_fix.structure_finder." + actionKeys[i]), () -> {
-                        switch (action) {
-                            case 0 -> selectAllTypes();
-                            case 1 -> clearAllTypes();
-                            case 2 -> StructureFinder.dismissAllHighlights();
-                            case 3 -> minecraft.setScreenAndShow(new StructureExplorationScreen(this));
-                        }
-                    });
-            if (i == 2) button.setTooltip(Tooltip.create(Component.translatable(
-                    "gui.spark_fix.structure_finder.dismiss_all_highlights_hint")));
-            if (i == 3) {
-                explorationButton = button;
-                button.setTooltip(Tooltip.create(Component.translatable(
-                        "gui.spark_fix.structure_finder.exploration_open_hint")));
-            }
-            addRenderableWidget(button);
-            actionX += actionWidths[i] + actionGap;
+            if (total <= contentWidth) break;
         }
-        int workerWidth = Math.min(contentWidth, Math.max(112,
-                font.width(Component.translatable("gui.spark_fix.structure_finder.scan_threads",
-                        SparkFixConfig.structureFinderMaxScanThreads())) + 24));
-        int workerX = contentRight - workerWidth;
-        int workerY = actionX + 3 <= workerX ? actionY : actionY + 25;
-        addRenderableWidget(new ScanWorkersSlider(workerX, workerY, workerWidth));
-        int searchY = Math.max(actionY + 25, workerY + 25);
-        Component searchLabel = Component.translatable("gui.spark_fix.structure_finder.search");
-        search = addRenderableWidget(new SettingsSearchBox(font, contentLeft, searchY, contentWidth, 20,
-                searchLabel, searchLabel));
+        boolean inline = contentWidth - total >= 180;
+        int searchY = compact ? 32 : 49;
+        int searchWidth = inline ? contentWidth - total - 10 : contentWidth;
+        Component searchLabel = Component.translatable(PREFIX + "search");
+        Component hint = font.width(searchLabel) <= searchWidth ? searchLabel : Component.translatable(PREFIX + "search_short");
+        search = addRenderableWidget(new SettingsSearchBox(font, contentLeft, searchY, searchWidth, 20, hint, hint));
+        search.setTooltip(Tooltip.create(searchLabel));
         search.setMaxLength(128);
         search.setValue(query);
         search.setResponder(value -> {
             query = value;
-            targetScroll = scroll = 0;
+            resetScroll();
             rebuildRows();
         });
-        int similarityY = searchY + 26;
-        addRenderableWidget(new SimilaritySlider(contentLeft, similarityY, contentWidth));
-        viewportTop = similarityY + 27;
-        viewportBottom = Math.max(viewportTop + 1, height - 66);
+        int actionY = inline ? searchY : searchY + 24;
+        int actionX = inline ? contentRight - total : contentLeft;
+        int spare = inline ? 0 : contentWidth - total;
+        for (int i = 0; i < actions.length; i++) {
+            int extra = spare / (actions.length - i);
+            int buttonWidth = Math.max(1, widths[i] + extra);
+            spare -= extra;
+            final int action = i;
+            SettingsButton button = new SettingsButton(actionX, actionY, buttonWidth, 20, labels[i], () -> {
+                switch (action) {
+                    case 0 -> selectAllTypes();
+                    case 1 -> clearAllTypes();
+                    case 2 -> StructureFinder.dismissAllHighlights();
+                    case 3 -> minecraft.setScreenAndShow(new StructureExplorationScreen(this));
+                }
+            });
+            if (i == 3) explorationButton = button;
+            button.setTooltip(Tooltip.create(Component.translatable(PREFIX + actions[i] + (i < 2 ? "" : "_hint"))));
+            addRenderableWidget(button);
+            actionX += buttonWidth + gap;
+        }
+        int sliderY = actionY + (compact ? 23 : 28);
+        int workerWidth = Math.min(contentWidth / 2, Math.max(110, contentWidth / 3));
+        addRenderableWidget(new SimilaritySlider(contentLeft, sliderY, contentWidth - workerWidth - 14));
+        addRenderableWidget(new ScanWorkersSlider(contentRight - workerWidth, sliderY, workerWidth));
+        viewportTop = sliderY + (compact ? 26 : 29);
+        viewportBottom = height - 62;
         int footerGap = 5;
         int doneWidth = Math.max(1, Math.min(90, (contentWidth - footerGap * 2) / 3));
         int controlWidth = Math.max(1, (contentWidth - doneWidth - footerGap * 2) / 2);
+        narrowFooter = controlWidth < 100;
         pauseButton = addRenderableWidget(new SettingsButton(contentLeft, height - 36, controlWidth, 22, Component.empty(), () -> {
                     StructureFinder.setPaused(!StructureFinder.paused());
                     refreshScanControls();
@@ -122,10 +142,11 @@ public final class StructureFinderScreen extends Screen {
         pauseButton.setTooltip(Tooltip.create(Component.translatable(
                 "gui.spark_fix.structure_finder.pause_hint")));
         rescanButton = addRenderableWidget(new SettingsButton(contentLeft + controlWidth + footerGap, height - 36, controlWidth, 22,
-                Component.translatable("gui.spark_fix.structure_finder.rescan_nearby"), () -> {
+                Component.translatable(PREFIX + (narrowFooter ? "rescan_short" : "rescan_nearby")), () -> {
                     int queued = StructureFinder.rescanNearby();
                     controlNotice = Component.translatable("gui.spark_fix.structure_finder.rescan_queued", queued);
                     noticeUntil = System.nanoTime() + 3_000_000_000L;
+                    refreshScanControls();
                 }));
         rescanButton.setTooltip(Tooltip.create(Component.translatable(
                 "gui.spark_fix.structure_finder.rescan_nearby_hint")));
@@ -133,28 +154,33 @@ public final class StructureFinderScreen extends Screen {
                 Component.translatable("gui.spark_fix.structure_finder.open_log"), () -> Util.getPlatform().openPath(
                 FabricLoader.getInstance().getGameDir().resolve("logs").resolve("latest.log"))));
         addRenderableWidget(new SettingsButton(contentLeft + 2 * (controlWidth + footerGap), height - 36, doneWidth, 22,
-                Component.translatable("config.spark_fix.done"), this::onClose));
+                Component.translatable("config.spark_fix.done"), this::onClose).primary());
         rebuildRows();
         refreshScanControls();
     }
 
     private void refreshScanControls() {
-        if (pauseButton != null) {
-            pauseButton.setMessage(Component.translatable("gui.spark_fix.structure_finder."
-                    + (StructureFinder.paused() ? "resume" : "pause")));
-            pauseButton.active = StructureFinder.paused() || !StructureFinder.selectedTypes().isEmpty();
+        selectedTypes = StructureFinder.selectedTypes();
+        if (chosen == null || pauseShown != StructureFinder.paused()) {
+            pauseShown = StructureFinder.paused();
+            pauseButton.setMessage(Component.translatable(PREFIX + (pauseShown ? "resume" : "pause")
+                    + (narrowFooter ? "_short" : "")));
         }
-        if (rescanButton != null) rescanButton.active = StructureFinder.canRescanNearby();
-        if (explorationButton != null) explorationButton.active = StructureFinder.exploration() != null;
-        if (logButton != null) {
-            String failure = StructureFinder.latestFailure();
-            logButton.visible = failure != null;
-            if (failure != null && !failure.equals(lastFailure)) {
-                logButton.setTooltip(Tooltip.create(Component.translatable(
-                        "gui.spark_fix.structure_finder.failure_details", failure)));
-            }
-            lastFailure = failure;
+        if (chosen == null || chosenCount != selectedTypes.size()) {
+            chosenCount = selectedTypes.size();
+            chosen = Component.translatable(PREFIX + "chosen", chosenCount, typeCount).getString();
+            chosenWidth = font.width(chosen);
         }
+        pauseButton.active = pauseShown || !selectedTypes.isEmpty();
+        rescanButton.active = StructureFinder.canRescanNearby();
+        explorationButton.active = StructureFinder.exploration() != null;
+        String failure = StructureFinder.latestFailure();
+        logButton.visible = failure != null;
+        if (failure != null && !failure.equals(lastFailure)) {
+            logButton.setTooltip(Tooltip.create(Component.translatable(PREFIX + "failure_details", failure)));
+        }
+        lastFailure = failure;
+        refreshStatus();
     }
 
     @Override
@@ -169,11 +195,13 @@ public final class StructureFinderScreen extends Screen {
             if (entry.detectable()) all.add(entry.id());
         }
         StructureFinder.setSelectedTypes(all);
+        refreshScanControls();
         SettingsSaveFeedback.saveNow();
     }
 
     private void clearAllTypes() {
         StructureFinder.setSelectedTypes(Set.of());
+        refreshScanControls();
         SettingsSaveFeedback.saveNow();
     }
 
@@ -188,108 +216,45 @@ public final class StructureFinderScreen extends Screen {
             rows.add(row);
             addWidget(row);
         }
-        maxScroll = Math.max(0, rows.size() * ROW_STEP - (viewportBottom - viewportTop));
-        targetScroll = Math.clamp(targetScroll, 0, maxScroll);
-        scroll = Math.clamp(scroll, 0, maxScroll);
-        positionRows();
+        layoutRows(Math.ceilDiv(rows.size(), columns) * wheelStep - 4);
     }
 
-    private boolean inViewport(double x, double y) {
-        return x >= panelLeft + 10 && x < panelLeft + panelWidth - 10
-                && y >= viewportTop && y < viewportBottom;
+    @Override protected void positionRows(int offset) {
+        for (TypeButton row : rows) row.setY(viewportTop + row.index / columns * wheelStep - offset);
     }
 
-    private void positionRows() {
-        for (TypeButton row : rows) row.setY(viewportTop + row.index * ROW_STEP - (int) Math.round(scroll));
-    }
-
-    private void animateScroll() {
-        long now = System.nanoTime();
-        double elapsed = lastFrame == 0 ? 1.0 / 60 : Math.min(0.1, (now - lastFrame) / 1_000_000_000.0);
-        lastFrame = now;
-        scroll += (targetScroll - scroll) * (1 - Math.exp(-elapsed * 18));
-        if (Math.abs(targetScroll - scroll) < 0.1) scroll = targetScroll;
-        positionRows();
-    }
-
-    @Override
-    public boolean keyPressed(KeyEvent event) {
+    @Override public boolean keyPressed(KeyEvent event) {
         boolean handled = super.keyPressed(event);
-        if (handled && getFocused() instanceof TypeButton row) {
-            int top = row.index * ROW_STEP;
-            int viewportHeight = viewportBottom - viewportTop;
-            if (top < targetScroll) targetScroll = top;
-            else if (top + row.getHeight() > targetScroll + viewportHeight) {
-                targetScroll = top + row.getHeight() - viewportHeight;
-            }
-            targetScroll = Math.clamp(targetScroll, 0, maxScroll);
-        }
+        if (handled && getFocused() instanceof TypeButton row) reveal(row.index / columns * wheelStep, rowHeight);
         return handled;
-    }
-
-    @Override
-    public boolean mouseScrolled(double x, double y, double horizontal, double vertical) {
-        if (!inViewport(x, y)) return super.mouseScrolled(x, y, horizontal, vertical);
-        targetScroll = Math.clamp(targetScroll - vertical * ROW_STEP * SparkFixConfig.scrollSensitivity(), 0, maxScroll);
-        return true;
-    }
-
-    @Override
-    public boolean mouseClicked(MouseButtonEvent event, boolean doubled) {
-        if (maxScroll > 0 && event.button() == GLFW.GLFW_MOUSE_BUTTON_LEFT
-                && event.x() >= panelLeft + panelWidth - 13 && event.x() < panelLeft + panelWidth - 6
-                && event.y() >= viewportTop && event.y() < viewportBottom) {
-            draggingScroll = true;
-            moveScrollbar(event.y());
-            return true;
-        }
-        return super.mouseClicked(event, doubled);
-    }
-
-    @Override
-    public boolean mouseDragged(MouseButtonEvent event, double dx, double dy) {
-        if (draggingScroll && event.button() == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
-            moveScrollbar(event.y());
-            return true;
-        }
-        return super.mouseDragged(event, dx, dy);
-    }
-
-    @Override
-    public boolean mouseReleased(MouseButtonEvent event) {
-        if (draggingScroll && event.button() == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
-            draggingScroll = false;
-            return true;
-        }
-        return super.mouseReleased(event);
-    }
-
-    private int scrollThumbHeight() {
-        int h = viewportBottom - viewportTop;
-        return Math.min(h, Math.max(18, (int) Math.round(h * h / (double) (h + maxScroll))));
-    }
-
-    private void moveScrollbar(double y) {
-        int h = scrollThumbHeight();
-        targetScroll = Math.clamp((y - viewportTop - h / 2.0)
-                / Math.max(1, viewportBottom - viewportTop - h) * maxScroll, 0, maxScroll);
-        scroll = targetScroll;
-        positionRows();
     }
 
     @Override
     public void extractBackground(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
         super.extractBackground(graphics, mouseX, mouseY, partialTick);
-        animateScroll();
         IntegrationSettingsStyle.sheet(graphics, panelLeft, 8, panelWidth, height - 16);
-        IntegrationSettingsStyle.title(graphics, font, title, panelLeft + 16, 14, panelWidth - 32);
-        var guide = Component.translatable("gui.spark_fix.structure_finder.subtitle");
-        graphics.text(font, IntegrationSettingsStyle.fit(font, guide.getString(), panelWidth - 32),
-                panelLeft + 16, 28, IntegrationSettingsStyle.SECONDARY, false);
-        if (rows.isEmpty()) graphics.centeredText(font,
-                Component.translatable("gui.spark_fix.structure_finder.no_results"), width / 2, viewportTop + 14, 0xFFE0E5ED);
-        Component status;
-        int statusColor = 0xFFE0E5ED;
+        IntegrationSettingsStyle.heading(graphics, font, title, panelLeft + 16, 18,
+                panelWidth - 46 - chosenWidth, IntegrationSettingsStyle.Glyph.COMPASS);
+        graphics.text(font, chosen, panelLeft + panelWidth - 16 - chosenWidth, 18,
+                chosenCount > 0 ? IntegrationSettingsStyle.SUCCESS : IntegrationSettingsStyle.SECONDARY, false);
+        if (!compact) graphics.text(font, guide, panelLeft + 16, 34, IntegrationSettingsStyle.SECONDARY, false);
+        if (rows.isEmpty()) {
+            int center = (viewportTop + viewportBottom) / 2;
+            boolean room = viewportBottom - viewportTop >= 54;
+            if (room) IntegrationSettingsStyle.Glyph.SEARCH.draw(graphics, width / 2 - 8, center - 17, IntegrationSettingsStyle.ACCENT);
+            graphics.centeredText(font, Component.translatable(PREFIX + "no_results"),
+                    width / 2, center + (room ? 7 : -4), IntegrationSettingsStyle.MUTED);
+        }
+        graphics.fill(panelLeft + 16, height - 61, panelLeft + panelWidth - 16, height - 60, IntegrationSettingsStyle.DIVIDER);
+        graphics.text(font, statusLine, panelLeft + 16, height - 53, statusColor, false);
+        if (statusClipped && mouseX >= panelLeft + 16 && mouseX < panelLeft + panelWidth - 16 - (logButton.visible ? 96 : 0)
+                && mouseY >= height - 57 && mouseY < height - 40) {
+            graphics.setTooltipForNextFrame(font, status, mouseX, mouseY);
+        }
+    }
+
+    private void refreshStatus() {
+        statusColor = IntegrationSettingsStyle.MUTED;
         if (StructureFinder.templateError() != null && !StructureFinder.templateError().isBlank()) {
             status = Component.translatable(StructureFinder.retryingTemplates()
                     ? "gui.spark_fix.structure_finder.templates_retrying"
@@ -297,7 +262,7 @@ public final class StructureFinderScreen extends Screen {
             statusColor = StructureFinder.retryingTemplates() ? 0xFFFFD782 : 0xFFFF9292;
         } else if (StructureFinder.templatesLoading()) {
             status = Component.translatable("gui.spark_fix.structure_finder.loading");
-        } else if (StructureFinder.selectedTypes().isEmpty()) {
+        } else if (selectedTypes.isEmpty()) {
             status = Component.translatable("gui.spark_fix.structure_finder.none_selected");
         } else if (controlNotice != null && System.nanoTime() < noticeUntil) {
             status = controlNotice;
@@ -310,36 +275,21 @@ public final class StructureFinderScreen extends Screen {
             statusColor = 0xFFFFD782;
         } else {
             status = Component.translatable("gui.spark_fix.structure_finder.status",
-                    StructureFinder.selectedTypes().size(), StructureFinder.detections().size(),
+                    selectedTypes.size(), StructureFinder.detections().size(),
                     StructureFinder.scannedChunks(), StructureFinder.scanTotalChunks());
         }
         int statusWidth = Math.max(1, panelWidth - 32 - (logButton.visible ? 96 : 0));
-        graphics.fill(panelLeft + 16, height - 65, panelLeft + panelWidth - 16, height - 64, IntegrationSettingsStyle.DIVIDER);
-        graphics.text(font, IntegrationSettingsStyle.fit(font, status.getString(), statusWidth), panelLeft + 16, height - 55,
-                statusColor, false);
-        if (font.width(status) > statusWidth && mouseX >= panelLeft + 16 && mouseX < panelLeft + 16 + statusWidth
-                && mouseY >= height - 57 && mouseY < height - 40) {
-            graphics.setTooltipForNextFrame(font, status, mouseX, mouseY);
-        }
-        if (maxScroll > 0) {
-            int x = panelLeft + panelWidth - 11;
-            int h = scrollThumbHeight();
-            int y = viewportTop + (int) Math.round(scroll / maxScroll * (viewportBottom - viewportTop - h));
-            graphics.fill(x, viewportTop, x + 3, viewportBottom, 0x30FFFFFF);
-            IntegrationSettingsStyle.roundedRect(graphics, x - 1, y, 5, h, 2, 0xAFFFFFFF);
-        }
+        String text = status.getString();
+        statusLine = IntegrationSettingsStyle.fit(font, text, statusWidth);
+        statusClipped = !statusLine.equals(text);
     }
 
-    @Override
-    public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
-        super.extractRenderState(graphics, mouseX, mouseY, partialTick);
-        graphics.enableScissor(panelLeft + 10, viewportTop, panelLeft + panelWidth - 14, viewportBottom);
+    @Override protected void extractRows(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
         for (TypeButton row : rows) {
             if (row.getBottom() > viewportTop && row.getY() < viewportBottom) {
                 row.extractRenderState(graphics, mouseX, mouseY, partialTick);
             }
         }
-        graphics.disableScissor();
     }
 
     @Override
@@ -351,13 +301,29 @@ public final class StructureFinderScreen extends Screen {
     private final class TypeButton extends Button {
         private final StructureFinderCatalog.Entry entry;
         private final int index;
+        private final String label;
+        private final String dimension;
+        private final int dimensionWidth;
+        private final int dimensionColor;
         private final IntegrationSettingsStyle.HoverFade hoverFade = new IntegrationSettingsStyle.HoverFade();
 
         private TypeButton(StructureFinderCatalog.Entry entry, int index) {
-            super(panelLeft + 16, viewportTop + index * ROW_STEP, Math.max(1, panelWidth - 40), 26,
+            super(panelLeft + 16 + index % columns * (cellWidth + 6), viewportTop, cellWidth, rowHeight,
                     entry.name(), ignored -> {}, DEFAULT_NARRATION);
             this.entry = entry;
             this.index = index;
+            String location = Component.translatable(PREFIX + entry.dimension()).getString();
+            int width = font.width(location);
+            String full = getMessage().getString();
+            dimension = font.width(full) + width + 53 <= getWidth() ? location : "";
+            dimensionWidth = dimension.isEmpty() ? 0 : width;
+            dimensionColor = switch (entry.dimension()) {
+                case "nether" -> 0xFFF7AC91;
+                case "end" -> 0xFFD0B7FF;
+                case "overworld" -> 0xFF8CCDBE;
+                default -> IntegrationSettingsStyle.SECONDARY;
+            };
+            label = IntegrationSettingsStyle.fit(font, full, getWidth() - 36);
             Component tooltip = entry.id().equals("buried_treasure")
                     ? Component.translatable("gui.spark_fix.structure_finder.treasure_hint")
                     : Component.literal(entry.enName() + " · " + entry.id());
@@ -368,9 +334,9 @@ public final class StructureFinderScreen extends Screen {
         @Override
         public void onPress(net.minecraft.client.input.InputWithModifiers input) {
             Set<String> selected = new LinkedHashSet<>(StructureFinder.selectedTypes());
-            if (!entry.detectable()) return;
             if (!selected.remove(entry.id())) selected.add(entry.id());
             StructureFinder.setSelectedTypes(selected);
+            refreshScanControls();
             SettingsSaveFeedback.saveNow();
         }
 
@@ -379,31 +345,26 @@ public final class StructureFinderScreen extends Screen {
 
         @Override
         protected void extractContents(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
-            boolean selected = StructureFinder.selectedTypes().contains(entry.id());
+            boolean selected = selectedTypes.contains(entry.id());
             float hover = hoverFade.sample(isHoveredOrFocused());
-            int idleColor = selected ? IntegrationSettingsStyle.LIST_ROW_SELECTED : IntegrationSettingsStyle.LIST_ROW;
+            int idleColor = selected ? FINDER_ROW_SELECTED : FINDER_ROW;
             IntegrationSettingsStyle.roundedRect(graphics, getX(), getY(), getWidth(), getHeight(), 6,
-                    IntegrationSettingsStyle.blend(idleColor, IntegrationSettingsStyle.LIST_ROW_HOVER, hover));
-            int bx = getX() + 8;
-            int by = getY() + 5;
-            IntegrationSettingsStyle.roundedRect(graphics, bx, by, 16, 16, 3,
-                    selected ? IntegrationSettingsStyle.ACCENT : IntegrationSettingsStyle.CONTROL_NORMAL);
-            if (selected) {
-                graphics.fill(bx + 4, by + 7, bx + 6, by + 10, 0xFF0E1D30);
-                graphics.fill(bx + 6, by + 9, bx + 8, by + 12, 0xFF0E1D30);
-                graphics.fill(bx + 8, by + 7, bx + 10, by + 10, 0xFF0E1D30);
-                graphics.fill(bx + 10, by + 4, bx + 12, by + 8, 0xFF0E1D30);
-            }
-            int textColor = entry.detectable() ? 0xFFFFFFFF : 0xFF9AA3AD;
-            graphics.text(font, font.plainSubstrByWidth(entry.name().getString(), Math.max(1, getWidth() - 38)),
-                    getX() + 32, getY() + 9, textColor);
+                    IntegrationSettingsStyle.blend(idleColor, selected ? 0xD86591AE : FINDER_ROW_HOVER, hover));
+            var glyph = selected ? IntegrationSettingsStyle.Glyph.CHECK : IntegrationSettingsStyle.Glyph.BOX;
+            int center = getY() + rowHeight / 2;
+            glyph.draw(graphics, getX() + 6, center - 8, selected ? IntegrationSettingsStyle.ACCENT
+                    : isHoveredOrFocused() ? IntegrationSettingsStyle.TITLE : IntegrationSettingsStyle.DISABLED);
+            graphics.text(font, label, getX() + 28, center - 4,
+                    active ? IntegrationSettingsStyle.TITLE : IntegrationSettingsStyle.DISABLED, false);
+            if (!dimension.isEmpty()) graphics.text(font, dimension, getRight() - dimensionWidth - 9,
+                    center - 4, dimensionColor, false);
         }
     }
 
-    private static final class SimilaritySlider extends AbstractSliderButton {
+    private static final class SimilaritySlider extends SettingsSlider {
         private boolean dirty;
         private SimilaritySlider(int x, int y, int width) {
-            super(x, y, Math.max(1, width), 22, Component.empty(), (SparkFixConfig.structureFinderSimilarity() - 50) / 50.0);
+            super(x, y, Math.max(1, width), 22, (SparkFixConfig.structureFinderSimilarity() - 50) / 50.0);
             setTooltip(Tooltip.create(Component.translatable("gui.spark_fix.structure_finder.similarity_hint")));
             updateMessage();
         }
@@ -411,7 +372,7 @@ public final class StructureFinderScreen extends Screen {
         private int percentage() { return Math.clamp(50 + (int) Math.round(value * 50), 50, 100); }
 
         @Override protected void updateMessage() {
-            setMessage(Component.translatable("gui.spark_fix.structure_finder.similarity", percentage()));
+            setMessage(Component.translatable(PREFIX + (getWidth() < 150 ? "match_short" : "similarity"), percentage()));
         }
 
         @Override protected void applyValue() {
@@ -443,11 +404,11 @@ public final class StructureFinderScreen extends Screen {
         }
     }
 
-    private static final class ScanWorkersSlider extends AbstractSliderButton {
+    private static final class ScanWorkersSlider extends SettingsSlider {
         private boolean dirty;
 
         private ScanWorkersSlider(int x, int y, int width) {
-            super(x, y, Math.max(1, width), 22, Component.empty(), initialValue());
+            super(x, y, Math.max(1, width), 22, initialValue());
             setTooltip(Tooltip.create(Component.translatable("gui.spark_fix.structure_finder.scan_threads_hint")));
             updateMessage();
         }

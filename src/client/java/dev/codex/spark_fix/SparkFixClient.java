@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 DianBing
+
 package dev.codex.spark_fix;
 
 import cn.reibridge.config.BridgeConfig;
@@ -20,7 +23,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class SparkFixClient implements ClientModInitializer {
     static final Logger LOGGER = LoggerFactory.getLogger("spark_fix");
     private static final String LEGACY_COMPAT_PACK = "file/spark_fix-26.2-resource-compat.zip";
+    // SPDX-SnippetBegin
+    // SPDX-License-Identifier: CC0-1.0
+    // SPDX-SnippetCopyrightText: 2026 DianBing
     private static final AtomicBoolean CLEANUP_STARTED = new AtomicBoolean();
+    // SPDX-SnippetEnd
 
     @Override
     public void onInitializeClient() {
@@ -57,6 +64,9 @@ public final class SparkFixClient implements ClientModInitializer {
         ClientLifecycleEvents.CLIENT_STOPPING.register(client -> SteamLauncher.cancelPendingLaunch());
     }
 
+    // SPDX-SnippetBegin
+    // SPDX-License-Identifier: CC0-1.0
+    // SPDX-SnippetCopyrightText: 2026 DianBing
     public static void shutdownTabTps() {
         if (!FabricLoader.getInstance().isModLoaded("tabtps-fabric") || !CLEANUP_STARTED.compareAndSet(false, true)) {
             return;
@@ -73,4 +83,5 @@ public final class SparkFixClient implements ClientModInitializer {
             LOGGER.error("Failed to clean up TabTPS. Minecraft will continue shutting down.", exception);
         }
     }
+    // SPDX-SnippetEnd
 }

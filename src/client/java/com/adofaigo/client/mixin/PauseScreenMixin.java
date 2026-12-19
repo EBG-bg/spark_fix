@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 DianBing
+
 package com.adofaigo.client.mixin;
 
 import com.adofaigo.client.AdofoigoIconButton;

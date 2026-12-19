@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 DianBing
+
 package dev.codex.spark_fix;
 
 import com.mojang.authlib.GameProfile;
@@ -66,7 +69,6 @@ final class CollectPlayers {
     private List<CollectedHeadLocations.Sighting> locationSample = List.of();
     private long locationsSavedAt;
     private volatile CollectedHeadLocations.Sighting selectedHeadLocation;
-    private Map<String, CollectionWishlist.Live> wishlistSample = Map.of();
     private long wishlistCheckedAt;
     private boolean wishlistPending;
     private long wishlistRevision;
@@ -100,7 +102,9 @@ final class CollectPlayers {
     private int metricsTicks;
     private ClientPacketListener live;
     private List<CollectedPlayerStore.View> views = List.of();
+    private List<CollectedPlayerStore.View> sortedViews = List.of();
     private Map<String, CollectedPlayerStore.View> viewsByKey = Map.of();
+    private Map<String, CollectedPlayerStore.View> displayViewsByKey = Map.of();
     private Map<String, CollectedPlayerStore.View> uniqueAccountsByName = Map.of();
     private long revision;
     private long stampVersion;
@@ -201,6 +205,7 @@ final class CollectPlayers {
     CollectedPlayerStore.Server target() { return target; }
     Path directory() { return target == null ? null : store.directory(target); }
     List<CollectedPlayerStore.View> views() { return views; }
+    List<CollectedPlayerStore.View> sortedViews() { return sortedViews; }
 
     static CollectionAliases.Query playerSearch(String text) { return CollectionAliases.query(text); }
 
@@ -321,13 +326,18 @@ final class CollectPlayers {
 
     CompletableFuture<CollectedHeadLocations.Sighting> selectHeadLocation(String serverKey, String id) {
         long selection = targetVersion;
-        return selectedOperation(serverKey, "collection.location_select", server -> {
-            var selected = id == null ? null : CollectedHeadLocations.list(store, server).stream()
-                    .filter(entry -> entry.id().equals(id)).findFirst().orElseThrow(() -> new CollectionOperationException("LOCATION_STALE"));
-            return selected;
-        }).thenApply(selected -> { Minecraft.getInstance().execute(() -> {
-            if (selection == targetVersion && target != null && target.key().equals(serverKey)) selectedHeadLocation = selected;
-        }); return selected; });
+        return selectedOperation(serverKey, "collection.location_select",
+                server -> id == null ? null : CollectedHeadLocations.find(store, server, id))
+                .thenApplyAsync(selected -> {
+                    if (selection != targetVersion) throw new java.util.concurrent.CancellationException("Collection selection changed");
+                    selectedHeadLocation = selected;
+                    return selected;
+                }, Minecraft.getInstance());
+    }
+
+    String selectedLocationId() {
+        var selected = selectedHeadLocation;
+        return selected == null ? null : selected.id();
     }
 
     /** UI may render its own highlight; null means unknown position, wrong dimension or cleared selection. */
@@ -572,15 +582,28 @@ final class CollectPlayers {
         return head.headLink() == null ? null : findView(head.headLink());
     }
 
-    private CollectedPlayerStore.View findView(String key) {
+    CollectedPlayerStore.View displayView(String key) {
+        return displayViewsByKey.get(key);
+    }
+
+    Map<String, CollectedPlayerStore.View> displayViews() {
+        return displayViewsByKey;
+    }
+
+    CollectedPlayerStore.View findView(String key) {
         return viewsByKey.get(key);
     }
     boolean recycleFailed() { return recycleFailed; }
     boolean stampPending(String serverKey, String key) { return stampWrites.contains(new StampWrite(serverKey, key)); }
     int pendingSkins() {
-        return (int) (seen.values().stream().filter(candidate -> (candidate.queued || candidate.working)
-                && !recycled.contains(candidate.player.key())).count()
-                + skullJobs.values().stream().filter(job -> (job.queued || job.working) && !recycled.contains(job.player.key())).count());
+        int count = 0;
+        for (var candidate : seen.values()) {
+            if ((candidate.queued || candidate.working) && !recycled.contains(candidate.player.key())) count++;
+        }
+        for (var job : skullJobs.values()) {
+            if ((job.queued || job.working) && !recycled.contains(job.player.key())) count++;
+        }
+        return count;
     }
     PingState ping() { return ping; }
 
@@ -680,7 +703,7 @@ final class CollectPlayers {
         target = server;
         changeSelection();
         selectedHeadLocation = null; locationScopes = Set.of(); locationSample = List.of(); locationsSavedAt = 0;
-        wishlistSample = Map.of(); wishlistCheckedAt = 0;
+        wishlistCheckedAt = 0;
         wishlistRevision++;
         long selection = targetVersion;
         submit(() -> { store.selectServer(server); return null; }).whenComplete((ignored, failure) -> client.execute(() -> {
@@ -702,9 +725,8 @@ final class CollectPlayers {
         promptedContainerHeads.clear();
         pendingContainers.clear();
         skullJobs.clear();
-        recycled = Set.of();
         setLive(null);
-        showViews(List.of());
+        showViews(prepareViews(List.of()));
         statusOnline = -1;
         statusSample = 0;
         ping = PingState.IDLE;
@@ -848,10 +870,25 @@ final class CollectPlayers {
         containerHeads.clear();
         long scanStarted = System.nanoTime();
         var headScan = live == null ? null : CollectPlayersHeadOwners.scanDetailed(client);
-        var sightings = new ArrayList<CollectedHeadLocations.Sighting>();
+        if (headScan != null) {
+            var sightings = headScan.heads().isEmpty() ? List.<CollectedHeadLocations.Sighting>of()
+                    : observeHeads(headScan, client);
+            RuntimeMetrics.record("collection.head_observation", scanStarted, false);
+            if (headScan.heads().isEmpty()) RuntimeMetrics.gauge("collection.head_profiles", 0);
+            flush(client);
+            saveHeadLocations(client, headScan.scopes(), sightings);
+        } else flush(client);
+        if (periodic && live != null) evaluateWishlist(client);
+        refreshViews(client);
+        maybePromptContainerStamps(client);
+        if (!storageFailed) startSkinJobs(client);
+    }
+
+    private List<CollectedHeadLocations.Sighting> observeHeads(CollectPlayersHeadOwners.Scan headScan, Minecraft client) {
+        var sightings = new ArrayList<CollectedHeadLocations.Sighting>(headScan.heads().size());
         var sources = new java.util.IdentityHashMap<ResolvableProfile, CollectedSkullSkin.Source>();
         var owners = new HashMap<CollectPlayersHeadOwners.Owner, CollectedPlayerStore.Player>();
-        if (headScan != null) for (var found : headScan.heads()) {
+        for (var found : headScan.heads()) {
             boolean container = found.place().kind() == CollectedHeadLocations.Kind.CONTAINER
                     || found.place().kind() == CollectedHeadLocations.Kind.UNKNOWN_CONTAINER;
             var player = owners.computeIfAbsent(found.owner(), owner -> CollectedPlayerStore.Player.of(
@@ -873,29 +910,29 @@ final class CollectPlayers {
                     found.place().scope() + "/" + found.place().slot(), player.key(), job == null ? "" : job.token,
                     job == null ? null : job.skinKey, found.place(), 0, true));
         }
-        if (headScan != null) {
-            RuntimeMetrics.record("collection.head_observation", scanStarted, false);
-            RuntimeMetrics.gauge("collection.head_profiles", sources.size());
-        }
-        flush(client);
-        if (headScan != null) saveHeadLocations(client, headScan.scopes(), sightings);
-        if (periodic && live != null) evaluateWishlist(client);
-        refreshViews(client);
-        maybePromptContainerStamps(client);
-        if (storageFailed) return;
+        RuntimeMetrics.gauge("collection.head_profiles", sources.size());
+        return sightings;
+    }
+
+    private void startSkinJobs(Minecraft client) {
         while (inFlight < SKIN_WORKERS) {
             // Share the bounded pool, leaving a worker free for live skins when a head is queued.
             if (!skullInFlight) {
-                var skull = skullJobs.values().stream().filter(job -> job.queued && !recycled.contains(job.player.key())).findFirst().orElse(null);
+                SkullJob skull = null;
+                for (var job : skullJobs.values()) {
+                    if (job.queued && !recycled.contains(job.player.key())) { skull = job; break; }
+                }
                 if (skull != null) {
                     lookupSkull(client, skull);
                     continue;
                 }
             }
-            var next = seen.values().stream().filter(candidate -> !candidate.working && candidate.queued
-                            && !recycled.contains(candidate.player.key()))
-                    .min(Comparator.comparingInt(candidate -> candidate.rendered != null ? 0 : candidate.profile != null ? 1 : 2))
-                    .orElse(null);
+            Candidate next = null;
+            for (var candidate : seen.values()) {
+                if (candidate.working || !candidate.queued || recycled.contains(candidate.player.key())) continue;
+                if (candidate.rendered != null) { next = candidate; break; }
+                if (next == null || next.profile == null && candidate.profile != null) next = candidate;
+            }
             if (next == null) break;
             lookup(client, next);
         }
@@ -926,17 +963,21 @@ final class CollectPlayers {
             var texture = CollectedPlayerSkin.actualTexture(info);
             var rendered = CollectedPlayerSkin.observe(client, profile.id(), texture);
             if (rendered != null && !rendered.equals(candidate.rendered)) {
-                candidate.currentSkinKey = null;
+                updateSkinKey(candidate, null);
                 candidate.rendered = rendered;
                 candidate.queued = true;
                 candidate.notBefore = 0;
-            } else if (rendered == null && candidate.rendered != null) { candidate.rendered = null; candidate.currentSkinKey = null; }
+            } else if (rendered == null && candidate.rendered != null) {
+                candidate.rendered = null;
+                updateSkinKey(candidate, null);
+            }
             if (rendered != null && rendered.readyImage() == 0 && !candidate.hasSkin && !candidate.hasTab && !candidate.tabPending) {
                 captureTab(client, candidate, info, texture);
             }
         }
         if (!now.equals(online)) {
             online = Set.copyOf(now);
+            wishlistCheckedAt = 0;
             revision++;
         }
         RuntimeMetrics.record("collection.roster_observation", started, false);
@@ -949,7 +990,7 @@ final class CollectPlayers {
         live = listener;
         CollectPlayersHeadOwners.reset();
         locationScopes = Set.of(); locationSample = List.of(); locationsSavedAt = 0; selectedHeadLocation = null;
-        wishlistSample = Map.of(); wishlistCheckedAt = 0; wishlistRevision++;
+        wishlistCheckedAt = 0; wishlistRevision++;
         if (target != null) {
             var server = target;
             tracked("collection.wishlist_observe", () -> { CollectionWishlist.observe(store, server, List.of()); return null; });
@@ -960,28 +1001,37 @@ final class CollectPlayers {
         revision++;
     }
 
+    private void updateSkinKey(Candidate candidate, String key) {
+        if (Objects.equals(candidate.currentSkinKey, key)) return;
+        candidate.currentSkinKey = key;
+        wishlistCheckedAt = 0;
+    }
+
     private void evaluateWishlist(Minecraft client) {
-        if (wishlistPending) return;
-        var sample = new HashMap<String, CollectionWishlist.Live>();
-        for (UUID id : online) {
-            Candidate c = seen.get(id.toString());
-            if (c != null) sample.put(c.player.key(), new CollectionWishlist.Live(c.player.key(), c.player.name(), c.currentSkinKey));
-        }
+        // Membership, names, skins and rule edits invalidate the last check. Keep the
+        // periodic pass for time-based cooldowns even when the roster is unchanged.
         long now = System.currentTimeMillis();
-        if (sample.equals(wishlistSample) && now - wishlistCheckedAt < 30_000) return;
-        var players = List.copyOf(sample.values());
-        wishlistSample = Map.copyOf(sample); wishlistCheckedAt = now; wishlistPending = true;
-        var server = target; long selection = targetVersion, epoch = skinEpoch;
+        if (wishlistPending || now - wishlistCheckedAt < 30_000) return;
+        var players = new ArrayList<CollectionWishlist.Live>(online.size());
+        for (UUID id : online) {
+            Candidate candidate = seen.get(id.toString());
+            if (candidate == null) continue;
+            var player = candidate.player;
+            players.add(new CollectionWishlist.Live(player.key(), player.name(), candidate.currentSkinKey));
+        }
+        wishlistCheckedAt = now;
+        wishlistPending = true;
+        var server = target;
+        long selection = targetVersion, epoch = skinEpoch;
         tracked("collection.wishlist_observe", () -> {
-            checkSkinSelection(selection, epoch); return CollectionWishlist.observe(store, server, players);
-        }).whenComplete((changed, failure) -> client.execute(() -> {
+            checkSkinSelection(selection, epoch);
+            return CollectionWishlist.observe(store, server, players);
+        }).whenCompleteAsync((changed, failure) -> {
             wishlistPending = false;
             if (selection != targetVersion || epoch != skinEpoch) return;
-            if (failure != null && selection == targetVersion) {
-                SparkFixClient.LOGGER.warn("Could not update collection wishlist", failure);
-            }
-            if (Boolean.TRUE.equals(changed)) wishlistRevision++;
-        }));
+            if (failure != null) SparkFixClient.LOGGER.warn("Could not update collection wishlist", failure);
+            else if (changed) wishlistRevision++;
+        }, client);
     }
 
     private void saveHeadLocations(Minecraft client, Set<String> scopes, List<CollectedHeadLocations.Sighting> sightings) {
@@ -1123,22 +1173,24 @@ final class CollectPlayers {
         String name = cleanName(rawName, 128, "");
         if (id != null && id.getMostSignificantBits() == 0 && id.getLeastSignificantBits() == 0) id = null;
         if (source == CollectedPlayerStore.Source.HEAD ? id == null && name.isEmpty() : id == null || name.isEmpty()) return null;
-        var player = CollectedPlayerStore.Player.of(id, name, source, tabName);
-        var previous = seen.get(player.key());
+        String key = CollectedPlayerStore.Player.keyFor(id, name);
+        var previous = seen.get(key);
         if (previous == null) {
+            var player = CollectedPlayerStore.Player.of(id, name, source, tabName);
             var candidate = new Candidate(player, profile);
             candidate.queued = source != CollectedPlayerStore.Source.HEAD;
             seen.put(player.key(), candidate);
             dirty = true;
             return candidate;
         }
-        var updated = previous.player.observe(player);
-        if (!previous.player.equals(updated)) {
+        var updated = previous.player.observe(name, source, tabName);
+        if (updated != previous.player) {
+            if (!updated.name().equals(previous.player.name())) wishlistCheckedAt = 0;
             previous.player = updated;
             dirty = true;
         }
         if (profile != null && !profile.equals(previous.profile)) {
-            previous.currentSkinKey = null;
+            updateSkinKey(previous, null);
             previous.profile = profile;
             previous.queued = true;
             previous.notBefore = 0;
@@ -1204,7 +1256,7 @@ final class CollectPlayers {
             if (selection != targetVersion || epoch != skinEpoch) return;
             if (saved != null) {
                 if (saved.skinKey() != null && Objects.equals(profile, candidate.profile)
-                        && Objects.equals(observedTexture, candidate.rendered)) candidate.currentSkinKey = saved.skinKey();
+                        && Objects.equals(observedTexture, candidate.rendered)) updateSkinKey(candidate, saved.skinKey());
                 candidate.hasSkin = saved.saved();
                 candidate.notBefore = saved.retry() ? System.nanoTime()
                         + TimeUnit.MILLISECONDS.toNanos(Math.max(0, saved.retryAtMillis() - System.currentTimeMillis())) : 0;
@@ -1263,8 +1315,7 @@ final class CollectPlayers {
         var server = target;
         var player = candidate.player;
         submit(() -> {
-            if (!store.hasTab(server, player)) store.saveTab(server, player, face.encode());
-            return store.hasTab(server, player);
+            return store.hasTab(server, player) || store.saveTab(server, player, face.encode());
         }).whenComplete((saved, failure) -> client.execute(() -> {
             candidate.tabPending = false;
             if (failure != null) {
@@ -1429,19 +1480,20 @@ final class CollectPlayers {
         viewsPending = true;
         long stampAtRead = stampVersion;
         long selection = targetVersion;
-        submit(() -> store.snapshot(server)).whenComplete((snapshot, failure) -> client.execute(() -> {
+        // Compare immutable snapshots and build the indexes on the collection worker.
+        // A superseded read must never replace a newer server or stamp selection.
+        var previous = views;
+        submit(() -> {
+            var snapshot = store.snapshot(server);
+            return new ViewUpdate(snapshot.server(), previous.equals(snapshot.players())
+                    ? null : prepareViews(snapshot.players()));
+        }).whenComplete((snapshot, failure) -> client.execute(() -> {
             viewsPending = false;
             if (selection != targetVersion) return;
             if (failure != null) storageFailure(server, "Could not read collected player list", failure);
             else if (stampAtRead == stampVersion) {
-                var nextRecycled = new HashSet<String>();
-                for (var row : snapshot.players()) if (row.deleted()) {
-                    nextRecycled.add(row.player().key());
-                    if (row.headOwner() != null) nextRecycled.add(row.headOwner().key());
-                }
-                recycled = nextRecycled;
                 showAppearance(snapshot.server());
-                showViews(snapshot.players());
+                if (snapshot.index() != null) showViews(snapshot.index());
                 maybePromptContainerStamps(client);
             } else viewsDirty = true;
         }));
@@ -1516,31 +1568,56 @@ final class CollectPlayers {
         }
     }
 
-    private void showViews(List<CollectedPlayerStore.View> rows) {
-        if (views.equals(rows)) return;
-        views = rows;
-        var byKey = new HashMap<String, CollectedPlayerStore.View>();
-        var byName = new HashMap<String, CollectedPlayerStore.View>();
+    private record ViewUpdate(CollectedPlayerStore.ServerView server, ViewIndex index) {}
+    private record ViewIndex(List<CollectedPlayerStore.View> rows, List<CollectedPlayerStore.View> sorted,
+                             Map<String, CollectedPlayerStore.View> byKey, Map<String, CollectedPlayerStore.View> displayByKey,
+                             Map<String, CollectedPlayerStore.View> byName,
+                             Set<String> recycled, List<ModulePortrait> portraits) {}
+
+    private static ViewIndex prepareViews(List<CollectedPlayerStore.View> rows) {
+        record Named(String label, CollectedPlayerStore.View view) {}
+        var sorted = new ArrayList<Named>(rows.size());
+        var byKey = HashMap.<String, CollectedPlayerStore.View>newHashMap(rows.size());
+        var displayByKey = HashMap.<String, CollectedPlayerStore.View>newHashMap(rows.size());
+        var byName = HashMap.<String, CollectedPlayerStore.View>newHashMap(rows.size());
         var ambiguous = new HashSet<String>();
+        var deleted = new HashSet<String>();
+        var available = new ArrayList<ModulePortrait>();
         for (var row : rows) {
+            sorted.add(new Named(row.displayName(), row));
             byKey.put(row.player().key(), row);
+            displayByKey.put(row.player().key(), row);
+            if (row.headOwner() != null) displayByKey.put(row.headOwner().key(), row);
             if (row.player().uuid() != null) {
                 String name = row.player().name().toLowerCase(Locale.ROOT);
                 if (byName.putIfAbsent(name, row) != null) ambiguous.add(name);
             }
-        }
-        ambiguous.forEach(byName::remove);
-        viewsByKey = Map.copyOf(byKey); uniqueAccountsByName = Map.copyOf(byName);
-        var available = new ArrayList<ModulePortrait>();
-        for (var view : rows) {
-            if (view.deleted()) continue;
-            var skin = view.skin() != null ? view.skin() : view.skullSkin();
-            var fallback = view.head() != null ? view.head() : view.skullHead() != null ? view.skullHead()
-                    : view.tab() != null ? view.tab() : view.skullFace();
+            if (row.deleted()) {
+                deleted.add(row.player().key());
+                if (row.headOwner() != null) deleted.add(row.headOwner().key());
+                continue;
+            }
+            var skin = row.skin() != null ? row.skin() : row.skullSkin();
+            var fallback = row.head() != null ? row.head() : row.skullHead() != null ? row.skullHead()
+                    : row.tab() != null ? row.tab() : row.skullFace();
             if (skin != null || fallback != null) available.add(new ModulePortrait(skin, fallback));
         }
-        portraits = available;
-        portraitIndex = available.isEmpty() ? 0 : Math.floorMod(portraitIndex, available.size());
+        ambiguous.forEach(byName::remove);
+        // Preserve archive order for other consumers and for equal display names.
+        sorted.sort(Comparator.comparing(Named::label, String.CASE_INSENSITIVE_ORDER));
+        return new ViewIndex(rows, sorted.stream().map(Named::view).toList(), Map.copyOf(byKey), Map.copyOf(displayByKey),
+                Map.copyOf(byName), Set.copyOf(deleted), List.copyOf(available));
+    }
+
+    private void showViews(ViewIndex index) {
+        views = index.rows();
+        sortedViews = index.sorted();
+        viewsByKey = index.byKey();
+        displayViewsByKey = index.displayByKey();
+        uniqueAccountsByName = index.byName();
+        recycled = index.recycled();
+        portraits = index.portraits();
+        portraitIndex = portraits.isEmpty() ? 0 : Math.floorMod(portraitIndex, portraits.size());
         revision++;
     }
 
@@ -1618,7 +1695,14 @@ final class CollectPlayers {
 
     private static String cleanName(String text, int limit, String fallback) {
         if (text == null) return fallback;
-        String value = CONTROL.matcher(text).replaceAll("").strip();
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c < ' ' || c == 127) {
+                text = CONTROL.matcher(text).replaceAll("");
+                break;
+            }
+        }
+        String value = text.strip();
         if (value.isEmpty()) return fallback;
         int end = Math.min(limit, value.length());
         if (Character.isHighSurrogate(value.charAt(end - 1))) end--;

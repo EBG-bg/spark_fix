@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 DianBing
+
 package dev.codex.spark_fix.mixin.client;
 
 import dev.codex.spark_fix.PatchHooks;
@@ -13,6 +16,9 @@ public final class PatchMonitorMixinPlugin implements IMixinConfigPlugin {
     @Override public void onLoad(String mixinPackage) { PatchHooks.installObserver(); }
     @Override public String getRefMapperConfig() { return null; }
     @Override public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
+        // SPDX-SnippetBegin
+        // SPDX-License-Identifier: CC0-1.0
+        // SPDX-SnippetCopyrightText: 2026 DianBing
         if (mixinClassName.endsWith(".TabTpsShutdownMixin"))
             return net.fabricmc.loader.api.FabricLoader.getInstance().isModLoaded("tabtps-fabric");
         if (mixinClassName.endsWith(".ChatPatchesSaveMixin"))
@@ -20,13 +26,18 @@ public final class PatchMonitorMixinPlugin implements IMixinConfigPlugin {
         if (mixinClassName.endsWith(".AliFontInitializationMixin"))
             return net.fabricmc.loader.api.FabricLoader.getInstance().getModContainer("ali")
                     .map(m -> m.getMetadata().getVersion().getFriendlyString().equals("2.5.0")).orElse(false);
+        // SPDX-SnippetEnd
         if (mixinClassName.endsWith(".ClientRecipeFallbackMixin")
                 || mixinClassName.endsWith(".DisplayRegistryImplMixin"))
             return net.fabricmc.loader.api.FabricLoader.getInstance().isModLoaded("roughlyenoughitems");
+        // SPDX-SnippetBegin
+        // SPDX-License-Identifier: CC0-1.0
+        // SPDX-SnippetCopyrightText: 2026 DianBing
         if (mixinClassName.endsWith(".ImmediatelyFastAnimatedAtlasMixin"))
             return hasVersion("iris", "1.11.2+mc26.2") && hasVersion("immediatelyfast", "1.16.5+26.2");
         if (mixinClassName.endsWith(".IrisGuiItemAtlasMixin") || mixinClassName.endsWith(".IrisGuiDepthQueryMixin"))
             return hasVersion("iris", "1.11.2+mc26.2");
+        // SPDX-SnippetEnd
         return true;
     }
 

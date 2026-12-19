@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 DianBing
+
 package dev.codex.spark_fix;
 
 import net.minecraft.client.Minecraft;
@@ -26,10 +29,10 @@ public final class SettingsSaveFeedback {
     }
 
     static void showFailure(Screen editor, List<Component> failures, Runnable retry) {
-        Component parts = Component.empty();
+        var parts = Component.empty();
         for (int i = 0; i < failures.size(); i++) {
-            if (i != 0) parts = parts.copy().append(", ");
-            parts = parts.copy().append(failures.get(i));
+            if (i != 0) parts.append(", ");
+            parts.append(failures.get(i));
         }
         Minecraft client = Minecraft.getInstance();
         client.setScreenAndShow(new ConfirmScreen(again -> {

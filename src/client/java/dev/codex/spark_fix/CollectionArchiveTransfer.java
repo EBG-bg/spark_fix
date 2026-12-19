@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 DianBing
+
 package dev.codex.spark_fix;
 
 import com.google.gson.Gson;
@@ -99,21 +102,15 @@ final class CollectionArchiveTransfer {
                 for (Entry entry : entries) {
                     ZipEntry item = new ZipEntry(entry.path()); item.setTime(entry.modified());
                     zip.putNextEntry(item);
-                    if (Files.copy(sources.get(entry.path()), zip) != entry.size())
+                    if (!CollectionFiles.copyAndDigest(sources.get(entry.path()), zip, entry.size()).equals(entry.sha256()))
                         throw new CollectionOperationException("ARCHIVE_SOURCE_CHANGED");
                     zip.closeEntry();
-                    if (!CollectionFiles.digest(sources.get(entry.path())).equals(entry.sha256()))
-                        throw new CollectionOperationException("ARCHIVE_SOURCE_CHANGED");
                 }
             }
             // Ordinary move does not replace a user file created while the ZIP was being built.
             Files.move(temporary, destination);
             return new Exported(destination, entries.size(), bytes, List.copyOf(missing));
         } finally { Files.deleteIfExists(temporary); }
-    }
-
-    ImportPreview preview(Path archive) throws IOException {
-        return preview(new PreviewRequest(archive));
     }
 
     ImportPreview preview(PreviewRequest request) throws IOException {

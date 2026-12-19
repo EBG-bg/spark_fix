@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 DianBing
+
 package dev.codex.spark_fix;
 
 import net.minecraft.ChatFormatting;
@@ -65,13 +68,31 @@ record CollectedDisplayText(List<Span> runs) {
         return snapshot == null ? Component.empty() : snapshot.component();
     }
 
+    /** Plain label for collection indexes. Parse styled names without building a component tree. */
+    static String playerLabel(CollectedPlayerStore.View view, String fallback) {
+        if (view == null) return fallback;
+        String name = view.displayName();
+        if (name.length() > LIMIT || !Capture.isPlain(name)) {
+            var capture = new Capture();
+            capture.append(name, Style.EMPTY);
+            name = new CollectedDisplayText(capture.runs).plain();
+        }
+        if (name.isBlank()) return fallback;
+        String account = view.player().name();
+        return view.names().mainNames().isEmpty() || account.isBlank() ? name : name + " (" + account + ")";
+    }
+
     String plain() {
+        if (runs.size() == 1) return runs.getFirst().text();
         var text = new StringBuilder();
         for (Span run : runs) text.append(run.text());
         return text.toString();
     }
 
-    boolean styled() { return runs.stream().anyMatch(run -> run.color() != null || run.flags() != 0); }
+    boolean styled() {
+        for (Span run : runs) if (run.color() != null || run.flags() != 0) return true;
+        return false;
+    }
 
     Component component() {
         var text = Component.empty();
@@ -92,6 +113,12 @@ record CollectedDisplayText(List<Span> runs) {
         private int remaining = LIMIT;
 
         void append(String value, Style base) {
+            if (value.isEmpty()) return;
+            if (value.length() <= remaining && isPlain(value)) {
+                runs.add(Span.of(value, base));
+                remaining -= value.length();
+                return;
+            }
             Style style = base;
             var text = new StringBuilder();
             // Styles in the component and literal legacy markers can both occur in one display name.
@@ -127,6 +154,14 @@ record CollectedDisplayText(List<Span> runs) {
                 remaining -= chars;
             }
             emit(text, style);
+        }
+
+        private static boolean isPlain(String value) {
+            for (int i = 0; i < value.length(); i++) {
+                char c = value.charAt(i);
+                if (c == '§' || c == '&' || Character.isISOControl(c) || Character.isSurrogate(c)) return false;
+            }
+            return true;
         }
 
         private void emit(StringBuilder text, Style style) {

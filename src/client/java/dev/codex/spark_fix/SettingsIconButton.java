@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 DianBing
+
 package dev.codex.spark_fix;
 
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -51,13 +54,7 @@ class SettingsIconButton extends AbstractWidget {
     protected void extractWidgetRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
         float hover = hoverFade.sample(isHoveredOrFocused() && active);
         if (framed) {
-            IntegrationSettingsStyle.roundedRect(graphics, getX(), getY(), getWidth(), getHeight(), 6,
-                    IntegrationSettingsStyle.blend(IntegrationSettingsStyle.CONTROL_BORDER_REST,
-                            IntegrationSettingsStyle.CONTROL_BORDER, hover));
-            IntegrationSettingsStyle.roundedRect(graphics, getX() + 1, getY() + 1,
-                    getWidth() - 2, getHeight() - 2, 5,
-                    IntegrationSettingsStyle.blend(IntegrationSettingsStyle.CONTROL_NORMAL,
-                            IntegrationSettingsStyle.CONTROL_HOVER, hover));
+            IntegrationSettingsStyle.button(graphics, getX(), getY(), getWidth(), getHeight(), false, active, hover);
         } else if (hover > 0.01f) {
             IntegrationSettingsStyle.roundedRect(graphics, getX(), getY(), getWidth(), getHeight(), 6,
                     IntegrationSettingsStyle.blend(0x00FFFFFF, 0x28FFFFFF, hover));

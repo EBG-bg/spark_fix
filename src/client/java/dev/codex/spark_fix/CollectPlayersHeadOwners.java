@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 DianBing
+
 package dev.codex.spark_fix;
 
 import net.minecraft.client.Minecraft;
@@ -40,6 +43,16 @@ final class CollectPlayersHeadOwners {
     private static final class Budget {
         int remaining = 4096;
         final Set<String> incomplete = new HashSet<>();
+
+        // Even an irrelevant slot consumes its original scan budget. Avoid building
+        // a Place and a formatted path unless this stack can contribute a sighting.
+        boolean inspectable(ItemStack stack, String scope) {
+            if (--remaining < 0) {
+                incomplete.add(scope);
+                return false;
+            }
+            return !stack.isEmpty() && (stack.is(Items.PLAYER_HEAD) || stack.has(DataComponents.CONTAINER));
+        }
     }
 
     static void register() {
@@ -70,9 +83,12 @@ final class CollectPlayersHeadOwners {
         String ownScope = "inventory:" + client.player.getUUID();
         scopes.add(ownScope);
         var inventory = client.player.getInventory();
-        for (int i = 0; i < inventory.getContainerSize(); i++) inspect(inventory.getItem(i), true,
-                new Place(ownScope, Kind.INVENTORY, dimension, null, null, null, "", Integer.toString(i),
-                        Math.max(1, inventory.getItem(i).getCount()), false), 0, budget, found);
+        for (int i = 0; i < inventory.getContainerSize(); i++) {
+            var stack = inventory.getItem(i);
+            if (budget.inspectable(stack, ownScope)) inspect(stack, true,
+                    new Place(ownScope, Kind.INVENTORY, dimension, null, null, null, "", Integer.toString(i),
+                            stack.getCount(), false), 0, budget, found);
+        }
         if (client.gui.screen() instanceof AbstractContainerScreen<?> screen && screen.getMenu() == client.player.containerMenu
                 && screen.getMenu() != client.player.inventoryMenu) {
             if (boundMenu != screen.getMenu()) {
@@ -96,10 +112,15 @@ final class CollectPlayersHeadOwners {
                 boolean stored = !(slot instanceof net.minecraft.world.inventory.ResultSlot)
                         && !(slot instanceof net.minecraft.world.inventory.MerchantResultSlot)
                         && !(slot.container instanceof net.minecraft.world.inventory.ResultContainer);
-                if (stored && !slot.isFake()) inspect(slot.getItem(), true, menuPlace.nested(slot.index, Math.max(1, slot.getItem().getCount())), 0, budget, found);
+                if (!stored || slot.isFake()) continue;
+                var stack = slot.getItem();
+                if (budget.inspectable(stack, menuPlace.scope())) {
+                    inspect(stack, true, menuPlace.nested(slot.index, stack.getCount()), 0, budget, found);
+                }
             }
-            inspect(screen.getMenu().getCarried(), true, new Place(ownScope, Kind.INVENTORY, dimension,
-                    null, null, null, "", "carried", Math.max(1, screen.getMenu().getCarried().getCount()), false), 0, budget, found);
+            var carried = screen.getMenu().getCarried();
+            if (budget.inspectable(carried, ownScope)) inspect(carried, true, new Place(ownScope, Kind.INVENTORY, dimension,
+                    null, null, null, "", "carried", carried.getCount(), false), 0, budget, found);
         } else { boundMenu = null; menuPlace = null; }
         if (client.hitResult instanceof BlockHitResult hit && hit.getType() == HitResult.Type.BLOCK) {
             BlockPos pos = hit.getBlockPos();
@@ -116,15 +137,18 @@ final class CollectPlayersHeadOwners {
     }
 
     private static void inspect(ItemStack stack, boolean stored, Place place, int depth, Budget budget, List<Found> found) {
-        if (--budget.remaining < 0) { budget.incomplete.add(place.scope()); return; }
         if (stack.is(Items.PLAYER_HEAD)) inspect(stack.get(DataComponents.PROFILE), stored, place, found);
         var contents = stack.get(DataComponents.CONTAINER);
         if (contents != null) {
             if (depth >= 4) { budget.incomplete.add(place.scope()); return; }
-            int i = 0;
-            for (var nested : contents.allItemsCopyStream().limit(256).toList()) {
-                if (!nested.isEmpty()) inspect(nested, stored, place.nested(i, Math.max(1, nested.getCount())), depth + 1, budget, found);
-                i++;
+            var items = contents.allItemsCopyStream().iterator();
+            for (int i = 0; i < 256 && items.hasNext(); i++) {
+                var nested = items.next();
+                if (nested.isEmpty()) continue;
+                if (budget.inspectable(nested, place.scope())) {
+                    inspect(nested, stored, place.nested(i, nested.getCount()), depth + 1, budget, found);
+                }
+                if (budget.remaining < 0) break;
             }
         }
     }

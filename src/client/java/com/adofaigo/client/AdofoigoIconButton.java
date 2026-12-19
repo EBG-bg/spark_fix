@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 DianBing
+
 package com.adofaigo.client;
 
 import com.adofaigo.AdofoigoMod;
@@ -29,10 +32,10 @@ public final class AdofoigoIconButton extends Button {
     private static final double DRAG_PIXELS_PER_SECOND =
             (BUBBLE_MAX_WIDTH - TRACK_LEFT_OFFSET - TRACK_RIGHT_INSET)
                     / (double) SparkFixConfig.MAX_ADOFAIGO_LAUNCH_DELAY_SECONDS;
-    // Translucent cool-glass + sky-blue (#87B1F9) palette.
+    // Translucent cool-glass + SparkFix accent (#70A1F6) palette.
     private static final int BUBBLE_BG = 0xB81E2D42;
-    private static final int BUBBLE_BORDER = 0x8087B1F9;
-    private static final int BUBBLE_ACCENT = 0xFF87B1F9;
+    private static final int BUBBLE_BORDER = 0x8070A1F6;
+    private static final int BUBBLE_ACCENT = 0xFF70A1F6;
     private static final int BUBBLE_TEXT = 0xFFFFFFFF;
     private static final int BUBBLE_TRACK = 0x90525D6C;
     private static final int BUBBLE_THUMB = 0xFFF3F7FB;

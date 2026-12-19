@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 DianBing
+
 package dev.codex.spark_fix;
 
 import com.google.gson.*;
@@ -29,29 +32,60 @@ final class CollectionSidecar {
     private static final LinkedHashMap<Key, Cached> CACHE = new LinkedHashMap<>(32, .75f, true);
     private CollectionSidecar() { }
 
-    static <T> LinkedHashMap<String, T> read(CollectedPlayerStore store, Server server, String name, Class<T> type) throws IOException {
-        var folders = new LinkedHashSet<>(store.archiveDirectories(server));
-        Path local = store.directory(server);
-        folders.remove(local); folders.add(local);
-        var result = new LinkedHashMap<String, T>();
-        for (Path folder : folders) result.putAll(readFile(folder.resolve(name), type));
-        if (result.size() > MAX_ENTRIES) throw new CollectionOperationException("COLLECTION_METADATA_LIMIT");
-        return result;
+    record Snapshot<T>(Map<Path, Map<String, T>> byFolder, Map<String, T> merged) { }
+
+    static <T> Snapshot<T> snapshot(List<Path> folders, Path local, String name, Class<T> type) throws IOException {
+        // Apply local records last. Keep each folder's own bindings for current image checks.
+        var byFolder = new LinkedHashMap<Path, Map<String, T>>();
+        for (Path folder : folders) {
+            if (!folder.equals(local)) byFolder.put(folder, viewFile(folder.resolve(name), type));
+        }
+        byFolder.put(local, viewFile(local.resolve(name), type));
+        Map<String, T> first = Map.of();
+        LinkedHashMap<String, T> merged = null;
+        for (var entries : byFolder.values()) {
+            if (entries.isEmpty()) continue;
+            if (first.isEmpty()) {
+                first = entries;
+                continue;
+            }
+            if (merged == null) merged = new LinkedHashMap<>(first);
+            merged.putAll(entries);
+            if (merged.size() > MAX_ENTRIES) throw new CollectionOperationException("COLLECTION_METADATA_LIMIT");
+        }
+        return new Snapshot<>(Collections.unmodifiableMap(byFolder),
+                merged == null ? first : Collections.unmodifiableMap(merged));
     }
 
-    static synchronized <T> LinkedHashMap<String, T> readFile(Path file, Class<T> type) throws IOException {
-        var result = new LinkedHashMap<String, T>();
+    static <T> Map<String, T> view(CollectedPlayerStore store, Server server, String name, Class<T> type) throws IOException {
+        List<Path> folders = store.archiveDirectories(server);
+        Path local = store.directory(server);
+        if (folders.size() == 1 && folders.getFirst().equals(local)) return viewFile(local.resolve(name), type);
+        return snapshot(folders, local, name, type).merged();
+    }
+
+    static <T> LinkedHashMap<String, T> read(CollectedPlayerStore store, Server server, String name, Class<T> type) throws IOException {
+        return new LinkedHashMap<>(view(store, server, name, type));
+    }
+
+    static <T> LinkedHashMap<String, T> readFile(Path file, Class<T> type) throws IOException {
+        return new LinkedHashMap<>(viewFile(file, type));
+    }
+
+    static synchronized <T> Map<String, T> viewFile(Path file, Class<T> type) throws IOException {
         var key = new Key(file.toAbsolutePath().normalize(), type);
         Version version = Version.read(file);
-        if (version == null) { CACHE.remove(key); return result; }
+        if (version == null) { CACHE.remove(key); return Map.of(); }
         if (version.size() > MAX_BYTES) throw new CollectionOperationException("COLLECTION_METADATA_LIMIT");
         Cached cached = CACHE.get(key);
         if (cached != null && cached.version().equals(version) && System.nanoTime() - cached.at() < CACHE_RECHECK) {
-            cached.entries().forEach((name, value) -> result.put(name, type.cast(value)));
             RuntimeMetrics.add("collection.sidecar_cache_hits", 1);
-            return result;
+            // The cache key includes this exact class and entries are immutable after decoding.
+            @SuppressWarnings("unchecked") var entries = (Map<String, T>) cached.entries();
+            return entries;
         }
         CACHE.remove(key);
+        var result = new LinkedHashMap<String, T>();
         try {
             var root = JsonParser.parseString(Files.readString(file, StandardCharsets.UTF_8)).getAsJsonObject();
             if (root.get("format").getAsInt() != 1) throw new JsonParseException("Unsupported format");
@@ -65,8 +99,9 @@ final class CollectionSidecar {
         } catch (RuntimeException invalid) { throw new IOException("Invalid collection metadata: " + file.getFileName(), invalid); }
         if (!version.equals(Version.read(file))) throw new IOException("Collection metadata changed while reading: " + file.getFileName());
         RuntimeMetrics.add("collection.sidecar_decodes", 1);
+        var view = Collections.unmodifiableMap(result);
         if (version.size() <= CACHE_BYTES && result.size() <= CACHE_ENTRIES) {
-            CACHE.put(key, new Cached(version, System.nanoTime(), Collections.unmodifiableMap(new LinkedHashMap<>(result))));
+            CACHE.put(key, new Cached(version, System.nanoTime(), view));
             long bytes = 0, entries = 0;
             for (Cached value : CACHE.values()) { bytes += value.version().size(); entries += value.entries().size(); }
             while (CACHE.size() > 32 || bytes > CACHE_BYTES || entries > CACHE_ENTRIES) {
@@ -74,7 +109,7 @@ final class CollectionSidecar {
                 bytes -= evicted.version().size(); entries -= evicted.entries().size();
             }
         }
-        return result;
+        return view;
     }
 
     static synchronized void write(Path file, Map<String, ?> values) throws IOException {
@@ -94,10 +129,10 @@ final class CollectionSidecar {
 
     static void validate(CollectedPlayerStore store, Server server) throws IOException {
         CollectionAliases.read(store, server);
-        read(store, server, "skin-merges.json", CollectionSkinMerge.Link.class);
-        read(store, server, "wishlist.json", CollectionWishlist.Rule.class);
-        read(store, server, "wishlist-events.json", CollectionWishlist.Notice.class);
-        read(store, server, "head-locations.json", CollectedHeadLocations.Sighting.class);
-        read(store, server, CollectedSkinSources.FILE, CollectedSkinSources.Source.class);
+        view(store, server, "skin-merges.json", CollectionSkinMerge.Link.class);
+        view(store, server, "wishlist.json", CollectionWishlist.Rule.class);
+        view(store, server, "wishlist-events.json", CollectionWishlist.Notice.class);
+        view(store, server, "head-locations.json", CollectedHeadLocations.Sighting.class);
+        view(store, server, CollectedSkinSources.FILE, CollectedSkinSources.Source.class);
     }
 }

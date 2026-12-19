@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 DianBing
+
 package dev.codex.spark_fix;
 
 import java.io.IOException;
@@ -10,6 +13,7 @@ final class CollectionAliases {
     static final String FILE = "player-aliases.json";
     static final int MAX_NAMES = 16, MAX_LENGTH = 128;
     private static final Pattern COLORS = Pattern.compile("(?i)§[0-9a-fk-orx]");
+    private static final Pattern SEARCH_COLORS = Pattern.compile("(?i)([§&])(?:#[0-9a-f]{6}|x(?:\\1[0-9a-f]){6}|[0-9a-fk-or])");
     private static final Pattern WHITESPACE = Pattern.compile("\\s+");
     private static final Pattern NAME_KEY = Pattern.compile("name-[0-9a-f]{24}");
     static final Names EMPTY = new Names(List.of(), List.of());
@@ -30,7 +34,7 @@ final class CollectionAliases {
     record Query(List<String> terms) {
         Query { terms = List.copyOf(terms); }
         boolean matches(View view) {
-            for (String term : terms) if (!view.searchText().contains(term)) return false;
+            for (int i = 0; i < terms.size(); i++) if (!view.searchText().contains(terms.get(i))) return false;
             return true;
         }
     }
@@ -38,7 +42,7 @@ final class CollectionAliases {
     private CollectionAliases() { }
 
     static Query query(String text) {
-        String value = normalize(text == null ? "" : text).strip();
+        String value = searchable(text == null ? "" : text).strip();
         return new Query(value.isEmpty() ? List.of() : List.of(WHITESPACE.split(value)));
     }
 
@@ -48,11 +52,17 @@ final class CollectionAliases {
         if (head != null) text.append(' ').append(head.name());
         names.mainNames().forEach(name -> text.append(' ').append(name));
         names.aliases().forEach(name -> text.append(' ').append(name));
-        return normalize(text.toString());
+        return searchable(text.toString());
+    }
+
+    // Match the color codes accepted by the display preview without changing saved alias identity.
+    private static String searchable(String value) {
+        if (value.indexOf('§') >= 0 || value.indexOf('&') >= 0) value = SEARCH_COLORS.matcher(value).replaceAll("");
+        return value.toLowerCase(Locale.ROOT);
     }
 
     static Map<String, Names> read(CollectedPlayerStore store, Server server) throws IOException {
-        var result = CollectionSidecar.read(store, server, FILE, Names.class);
+        var result = CollectionSidecar.view(store, server, FILE, Names.class);
         for (String key : result.keySet()) {
             boolean named = NAME_KEY.matcher(key).matches();
             if (!named) try {
@@ -94,5 +104,7 @@ final class CollectionAliases {
         return List.copyOf(result);
     }
 
-    private static String normalize(String text) { return COLORS.matcher(text).replaceAll("").toLowerCase(Locale.ROOT); }
+    private static String normalize(String text) {
+        return (text.indexOf('§') < 0 ? text : COLORS.matcher(text).replaceAll("")).toLowerCase(Locale.ROOT);
+    }
 }

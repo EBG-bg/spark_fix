@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 DianBing
+
 package dev.codex.spark_fix;
 
 import net.fabricmc.loader.api.FabricLoader;
@@ -26,6 +29,9 @@ public final class PrinterConfigIdentity {
             return Optional.empty();
         }
     };
+    // SPDX-SnippetBegin
+    // SPDX-License-Identifier: CC0-1.0
+    // SPDX-SnippetCopyrightText: 2026 DianBing
     private static final ClassValue<List<Object>> OPTIONS = new ClassValue<>() {
         @Override protected List<Object> computeValue(Class<?> type) {
             List<Object> options = new ArrayList<>();
@@ -63,6 +69,7 @@ public final class PrinterConfigIdentity {
             return List.copyOf(options);
         }
     };
+    // SPDX-SnippetEnd
 
     private PrinterConfigIdentity() { }
 
@@ -77,6 +84,9 @@ public final class PrinterConfigIdentity {
         });
     }
 
+    // SPDX-SnippetBegin
+    // SPDX-License-Identifier: CC0-1.0
+    // SPDX-SnippetCopyrightText: 2026 DianBing
     public static List<?> completeOptions(Class<?> type, List<?> original) {
         Set<Object> seen = Collections.newSetFromMap(new IdentityHashMap<>());
         List<Object> complete = new ArrayList<>(original.size());
@@ -99,4 +109,5 @@ public final class PrinterConfigIdentity {
         }
         for (Class<?> nested : type.getDeclaredClasses()) collect(nested, base, options);
     }
+    // SPDX-SnippetEnd
 }

@@ -1,5 +1,11 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 DianBing
+
 package dev.codex.spark_fix;
 
+import dev.codex.spark_fix.ExplorationIndex.Filter;
+import dev.codex.spark_fix.StructureExploration.Entry;
+import dev.codex.spark_fix.StructureExploration.Status;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
@@ -10,54 +16,45 @@ import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.util.FormattedCharSequence;
+import net.minecraft.util.Util;
 import org.lwjgl.glfw.GLFW;
 
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
-import java.util.Objects;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.Function;
 
 /** Persistent per-world/dimension exploration checklist for Structure Finder detections. */
-final class StructureExplorationScreen extends Screen {
+final class StructureExplorationScreen extends SettingsListScreen {
     private static final String PREFIX = "gui.spark_fix.structure_finder.exploration_";
+    private static final int EXPLORATION_ROW = 0xA5365068;
+    private static final int EXPLORATION_ROW_HOVER = 0xC64B6E88;
+    private static final int EXPLORATION_ROW_SELECTED = 0xD25581A0;
     private static final DateTimeFormatter TIME_FMT = DateTimeFormatter.ofPattern("MM-dd HH:mm")
             .withZone(ZoneId.systemDefault());
-
-    private enum Filter {
-        ALL("filter_all"),
-        UNEXPLORED("filter_unexplored"),
-        EXPLORED("filter_explored"),
-        FAVORITE("filter_favorite"),
-        DELETED("filter_deleted");
-
-        final String key;
-        Filter(String key) { this.key = key; }
-        Component label() { return text(key); }
-    }
-
+    private static final String SAVE = "structure.exploration_save";
+    private static final Filter[] FILTERS = Filter.values();
     private final Screen parent;
     private Filter filter = Filter.ALL;
     private String query = "";
-    private String loadedIdentity;
-    private List<StructureExploration.Entry> allEntries = List.of();
+    private StructureExploration book;
+    private ExplorationIndex index = new ExplorationIndex(List.of(), Map.of());
     private final List<EntryCard> cards = new ArrayList<>();
+    private Button filterBtn, retrySaveBtn;
     private EditBox searchBox;
-    private Button filterBtn, refreshBtn, retrySaveBtn;
-    private Component status = Component.empty();
-    private int statusColor = IntegrationSettingsStyle.SECONDARY;
-    private boolean loading;
-    private boolean mutating;
-    private boolean showingUnsavedBanner;
+    private Component status;
+    private String statusLine;
+    private boolean statusClipped;
+    private int statusColor;
+    private boolean loading, mutating, showingUnsavedBanner;
+    private BackendOperations.State lastSaveState;
     private int loadRequest;
-    private int mutationRequest;
-    private int panelLeft, panelWidth, viewportTop, viewportBottom, maxScroll;
-    private double scroll, targetScroll;
-    private long lastFrame;
-    private boolean draggingScroll;
-
     StructureExplorationScreen(Screen parent) {
         super(text("title"));
         this.parent = parent;
@@ -69,370 +66,242 @@ final class StructureExplorationScreen extends Screen {
 
     @Override
     protected void init() {
-        clearWidgets();
         cards.clear();
-        draggingScroll = false;
+        lastSaveState = null;
         panelWidth = Math.min(640, Math.max(240, width - 24));
         panelLeft = (width - panelWidth) / 2;
         int left = panelLeft + 14;
         int contentWidth = Math.max(1, panelWidth - 28);
 
-        int filterWidth = Math.min(contentWidth / 2, Math.max(88, font.width(Filter.DELETED.label()) + 18));
+        int filterWidth = 88;
+        for (Filter value : FILTERS) filterWidth = Math.max(filterWidth, font.width(label(value)) + 18);
+        filterWidth = Math.min(contentWidth / 2, filterWidth);
         int searchWidth = Math.max(1, contentWidth - filterWidth - 6);
         searchBox = addRenderableWidget(new SettingsSearchBox(font, left, 38, searchWidth, 20,
-                text("search"), text("search")));
+                text("search")));
         searchBox.setMaxLength(128);
         searchBox.setValue(query);
         searchBox.setResponder(value -> {
             query = value;
-            targetScroll = scroll = 0;
+            resetScroll();
             rebuildCards();
         });
         filterBtn = addRenderableWidget(new SettingsButton(left + searchWidth + 6, 38, filterWidth, 20,
-                filter.label(), () -> cycleFilter(1)));
+                label(filter), () -> cycleFilter(1)));
         filterBtn.setTooltip(Tooltip.create(text("filter_hint")));
 
         viewportTop = 80;
-        viewportBottom = Math.max(viewportTop + 24, height - 42);
-        int footerY = height - 30;
+        viewportBottom = height - 43;
+        int footerY = height - 35;
         int btnGap = 6;
         int btnWidth = Math.max(1, Math.min(116, (contentWidth - btnGap * 2) / 3));
-        refreshBtn = addRenderableWidget(new SettingsButton(left, footerY, btnWidth, 20,
+        addRenderableWidget(new SettingsButton(left, footerY, btnWidth, 20,
                 Component.translatable("gui.spark_fix.patch_monitor.refresh"), this::loadEntries));
         retrySaveBtn = addRenderableWidget(new SettingsButton(left + btnWidth + btnGap, footerY, btnWidth, 20,
                 text("retry_save"), this::retrySave));
         addRenderableWidget(new SettingsButton(left + contentWidth - btnWidth, footerY, btnWidth, 20,
-                CommonComponents.GUI_BACK, this::onClose));
+                CommonComponents.GUI_BACK, this::onClose).primary());
 
-        loadedIdentity = StructureFinder.explorationIdentity();
         loadEntries();
-    }
-
-    @Override
-    protected void repositionElements() {
-        rebuildWidgets();
     }
 
     @Override
     public void tick() {
         super.tick();
-        String currentId = StructureFinder.explorationIdentity();
-        if (!Objects.equals(loadedIdentity, currentId)) {
-            loadedIdentity = currentId;
-            loadEntries();
-        }
+        if (book != StructureFinder.exploration()) loadEntries();
         updateRetryButton();
+    }
+
+    private void setStatus(Component message, int color) {
+        status = message;
+        statusColor = color;
+        statusLine = IntegrationSettingsStyle.fit(font, message.getString(), panelWidth - 28);
+        statusClipped = font.width(message) > panelWidth - 28;
     }
 
     private void updateRetryButton() {
-        var saveState = BackendOperations.state("structure.exploration_save");
-        var exploration = StructureFinder.exploration();
-        boolean canRetry = exploration != null && exploration.canRetrySave();
-        boolean failedOrCancelled = saveState.phase() == BackendOperations.Phase.FAILED
-                || saveState.phase() == BackendOperations.Phase.CANCELLED;
-        if (retrySaveBtn != null) {
-            retrySaveBtn.visible = canRetry;
-            retrySaveBtn.active = canRetry && !saveState.loading() && !mutating;
-            if (canRetry) {
-                retrySaveBtn.setMessage(text(failedOrCancelled ? "retry_save" : "save_now"));
-                retrySaveBtn.setTooltip(Tooltip.create(text(failedOrCancelled ? "retry_save_hint" : "save_now_hint")));
-            } else {
-                retrySaveBtn.setTooltip(null);
+        var state = BackendOperations.state(SAVE);
+        boolean pending = book != null && book.canRetrySave();
+        if (state != lastSaveState || pending != retrySaveBtn.visible) {
+            lastSaveState = state;
+            retrySaveBtn.visible = pending;
+            if (pending) {
+                retrySaveBtn.setMessage(text(state.retryable() ? "retry_save" : "save_now"));
+                retrySaveBtn.setTooltip(Tooltip.create(text(state.retryable() ? "retry_save_hint" : "save_now_hint")));
             }
         }
-        if (!loading && !mutating) {
-            if (canRetry && failedOrCancelled) {
-                if (!showingUnsavedBanner) {
-                    status = text("unsaved_failed_banner", BackendOperationText.errorText(saveState.errorCode()));
-                    statusColor = IntegrationSettingsStyle.CONTROL_ERROR;
-                    showingUnsavedBanner = true;
-                }
-            } else if (showingUnsavedBanner) {
-                showingUnsavedBanner = false;
-                updateSummaryStatus();
-            }
+        retrySaveBtn.active = pending && !state.loading() && !mutating;
+        if (loading || mutating) return;
+        boolean failed = pending && state.retryable();
+        if (failed && !showingUnsavedBanner) {
+            setStatus(text("unsaved_failed_banner", BackendOperationText.errorText(state.errorCode())),
+                    IntegrationSettingsStyle.CONTROL_ERROR);
+            showingUnsavedBanner = true;
+        } else if (!failed && showingUnsavedBanner) {
+            updateSummaryStatus();
         }
+    }
+
+    private static Component label(Filter value) {
+        return text("filter_" + value.name().toLowerCase(Locale.ROOT));
     }
 
     private void cycleFilter(int delta) {
-        Filter[] values = Filter.values();
-        Filter previous = filter;
-        filter = values[Math.floorMod(filter.ordinal() + delta, values.length)];
-        filterBtn.setMessage(filter.label());
-        targetScroll = scroll = 0;
-        boolean needReload = (previous == Filter.DELETED) != (filter == Filter.DELETED);
-        if (needReload) loadEntries();
-        else rebuildCards();
+        filter = FILTERS[Math.floorMod(filter.ordinal() + delta, FILTERS.length)];
+        filterBtn.setMessage(label(filter));
+        resetScroll();
+        rebuildCards();
+    }
+
+    private static Map<String, String> displayNames() {
+        var names = new HashMap<String, String>();
+        for (var type : StructureFinderCatalog.entries()) names.put(type.id(), type.name().getString());
+        return names;
     }
 
     private void loadEntries() {
-        StructureExploration exploration = StructureFinder.exploration();
-        loadedIdentity = StructureFinder.explorationIdentity();
-        if (exploration == null) {
-            allEntries = List.of();
-            loading = false;
-            status = text("no_world");
-            statusColor = IntegrationSettingsStyle.SECONDARY;
-            rebuildCards();
-            updateRetryButton();
+        int request = ++loadRequest;
+        var current = StructureFinder.exploration();
+        if (current != book) {
+            book = current;
+            mutating = false;
+            resetScroll();
+            index = new ExplorationIndex(List.of(), Map.of());
+        }
+        showingUnsavedBanner = false;
+        loading = book != null;
+        rebuildCards();
+        updateRetryButton();
+        if (!loading) {
+            setStatus(text("no_world"), IntegrationSettingsStyle.SECONDARY);
             return;
         }
-        int generation = ++loadRequest;
-        loading = true;
-        status = Component.translatable("config.spark_fix.operation.running");
-        statusColor = IntegrationSettingsStyle.ACCENT;
-        boolean includeDeleted = filter == Filter.DELETED;
-        exploration.entries(includeDeleted).whenComplete((list, error) -> minecraft.execute(() -> {
-            if (generation != loadRequest || minecraft.gui.screen() != this) return;
-            loading = false;
-            if (error != null) {
-                allEntries = List.of();
-                if (!mutating) {
-                    showingUnsavedBanner = false;
-                    status = text("load_failed", BackendOperationText.errorText(BackendOperations.errorCode(error)));
-                    statusColor = IntegrationSettingsStyle.CONTROL_ERROR;
-                }
-            } else {
-                allEntries = list == null ? List.of() : list;
-                if (!mutating) updateSummaryStatus();
-            }
-            rebuildCards();
-            updateRetryButton();
-        }));
+        setStatus(Component.translatable("config.spark_fix.operation.running"), IntegrationSettingsStyle.ACCENT);
+        var names = displayNames();
+        book.entries(true).thenApplyAsync(entries -> new ExplorationIndex(entries, names), Util.backgroundExecutor())
+                .whenCompleteAsync((result, error) -> {
+                    if (request != loadRequest || current != StructureFinder.exploration()) return;
+                    loading = false;
+                    if (error == null) {
+                        showEntries(result);
+                    } else {
+                        index = new ExplorationIndex(List.of(), Map.of());
+                        rebuildCards();
+                        setStatus(text("load_failed", BackendOperationText.errorText(BackendOperations.errorCode(error))),
+                                IntegrationSettingsStyle.CONTROL_ERROR);
+                    }
+                    updateRetryButton();
+                }, minecraft);
+    }
+
+    private void showEntries(ExplorationIndex result) {
+        index = result;
+        rebuildCards();
+        if (!mutating) updateSummaryStatus();
     }
 
     private void updateSummaryStatus() {
-        var exploration = StructureFinder.exploration();
-        var saveState = BackendOperations.state("structure.exploration_save");
-        if (exploration != null && exploration.canRetrySave()
-                && (saveState.phase() == BackendOperations.Phase.FAILED
-                    || saveState.phase() == BackendOperations.Phase.CANCELLED)) {
-            status = text("unsaved_failed_banner", BackendOperationText.errorText(saveState.errorCode()));
-            statusColor = IntegrationSettingsStyle.CONTROL_ERROR;
-            showingUnsavedBanner = true;
-            return;
-        }
         showingUnsavedBanner = false;
-        if (allEntries.isEmpty()) {
-            status = text(filter == Filter.DELETED ? "empty_deleted" : "empty");
-            statusColor = IntegrationSettingsStyle.SECONDARY;
-            return;
-        }
-        long active = allEntries.stream().filter(e -> !e.deleted() && e.mergedInto() == null).count();
-        long explored = allEntries.stream().filter(e -> !e.deleted() && e.mergedInto() == null
-                && e.status() == StructureExploration.Status.EXPLORED).count();
-        long favorites = allEntries.stream().filter(e -> !e.deleted() && e.mergedInto() == null && e.favorite()).count();
-        status = text("summary", active, explored, favorites);
-        statusColor = IntegrationSettingsStyle.SECONDARY;
+        setStatus(text("summary", index.active, index.explored, index.favorites), IntegrationSettingsStyle.SECONDARY);
     }
 
     private void retrySave() {
-        StructureExploration exploration = StructureFinder.exploration();
-        if (exploration == null || mutating) return;
-        int mutationGen = ++mutationRequest;
-        mutating = true;
-        showingUnsavedBanner = false;
-        status = Component.translatable("config.spark_fix.operation.running");
-        statusColor = IntegrationSettingsStyle.ACCENT;
-        updateRetryButton();
-        exploration.retrySave().whenComplete((ignored, error) -> minecraft.execute(() -> {
-            if (mutationGen == mutationRequest) mutating = false;
-            if (minecraft.gui.screen() != this) return;
-            if (StructureFinder.exploration() != exploration) { loadEntries(); return; }
-            if (error != null) {
-                showingUnsavedBanner = false;
-                status = text("save_failed", BackendOperationText.errorText(BackendOperations.errorCode(error)));
-                statusColor = IntegrationSettingsStyle.CONTROL_ERROR;
-            } else {
-                showingUnsavedBanner = false;
-                status = text("save_ok");
-                statusColor = IntegrationSettingsStyle.SUCCESS;
-                loadEntries();
-            }
-            updateRetryButton();
-        }));
+        save(StructureExploration::retrySave);
     }
 
-    private void mutateEntry(StructureExploration.Entry entry,
-                             java.util.function.Function<StructureExploration, java.util.concurrent.CompletableFuture<StructureExploration.Entry>> op) {
-        StructureExploration exploration = StructureFinder.exploration();
-        if (exploration == null || mutating) return;
-        int mutationGen = ++mutationRequest;
+    private void save(Function<StructureExploration, CompletableFuture<?>> operation) {
+        var current = book;
+        if (mutating || current == null || current != StructureFinder.exploration()) return;
         mutating = true;
         showingUnsavedBanner = false;
-        status = Component.translatable("config.spark_fix.operation.running");
-        statusColor = IntegrationSettingsStyle.ACCENT;
-        rebuildCards();
+        setStatus(Component.translatable("config.spark_fix.operation.running"), IntegrationSettingsStyle.ACCENT);
+        for (EntryCard card : cards) card.updateActions();
         updateRetryButton();
-        op.apply(exploration).whenComplete((updated, error) -> minecraft.execute(() -> {
-            if (mutationGen == mutationRequest) mutating = false;
-            if (minecraft.gui.screen() != this) return;
-            if (StructureFinder.exploration() != exploration) { loadEntries(); return; }
-            if (error != null) {
-                showingUnsavedBanner = false;
-                status = text("save_failed", BackendOperationText.errorText(BackendOperations.errorCode(error)));
-                statusColor = IntegrationSettingsStyle.CONTROL_ERROR;
-                if (exploration.canRetrySave()) loadEntries();
-                else rebuildCards();
+        operation.apply(current).whenCompleteAsync((ignored, error) -> {
+            if (current != book) return;
+            mutating = false;
+            if (minecraft.gui.screen() != this || current != StructureFinder.exploration()) return;
+            if (error == null || current.canRetrySave()) {
+                // Failed writes retain a draft. Re-read it so subsequent edits build on the draft.
+                loadEntries();
+            } else {
+                for (EntryCard card : cards) card.updateActions();
+                setStatus(text("save_failed", BackendOperationText.errorText(BackendOperations.errorCode(error))),
+                        IntegrationSettingsStyle.CONTROL_ERROR);
                 updateRetryButton();
-            } else {
-                loadEntries();
             }
-        }));
-    }
-
-    private boolean matchesFilter(StructureExploration.Entry entry) {
-        if (filter == Filter.DELETED) {
-            if (!entry.deleted() && entry.mergedInto() == null) return false;
-        } else {
-            if (entry.deleted() || entry.mergedInto() != null) return false;
-            if (filter == Filter.UNEXPLORED && entry.status() != StructureExploration.Status.UNEXPLORED) return false;
-            if (filter == Filter.EXPLORED && entry.status() != StructureExploration.Status.EXPLORED) return false;
-            if (filter == Filter.FAVORITE && !entry.favorite()) return false;
-        }
-        String q = query.strip().toLowerCase(Locale.ROOT);
-        if (q.isEmpty()) return true;
-        String name = structureDisplayName(entry.type()).getString().toLowerCase(Locale.ROOT);
-        String coords = entry.x() + " " + entry.y() + " " + entry.z();
-        return name.contains(q)
-                || entry.type().toLowerCase(Locale.ROOT).contains(q)
-                || entry.note().toLowerCase(Locale.ROOT).contains(q)
-                || coords.contains(q);
-    }
-
-    private static Component structureDisplayName(String type) {
-        for (var entry : StructureFinderCatalog.entries()) {
-            if (entry.id().equals(type)) return entry.name();
-        }
-        return Component.translatableWithFallback("structure_finder.structure." + type, type);
+        }, minecraft);
     }
 
     private void rebuildCards() {
         for (EntryCard card : cards) card.removeWidgets();
         cards.clear();
-        int offset = 0;
-        int left = panelLeft + 14;
-        int cardWidth = Math.max(1, panelWidth - 38);
-        for (StructureExploration.Entry entry : allEntries) {
-            if (!matchesFilter(entry)) continue;
-            EntryCard card = new EntryCard(entry, left, cardWidth, offset);
-            cards.add(card);
-            offset += card.height + 6;
+        index.filter(filter, query);
+        layoutRows(index.height());
+    }
+
+    @Override protected void positionRows(int offset) {
+        int first = index.firstVisible(offset);
+        int end = first;
+        while (end < index.size() && index.offset(end) < offset + viewportBottom - viewportTop) end++;
+
+        // Retain focus and hover while a row stays in view, even during a long drag.
+        while (!cards.isEmpty() && cards.getFirst().rowIndex < first) cards.removeFirst().removeWidgets();
+        while (!cards.isEmpty() && cards.getLast().rowIndex >= end) cards.removeLast().removeWidgets();
+        for (int i = first; i < end; i++) {
+            int slot = i - first;
+            if (slot == cards.size() || cards.get(slot).rowIndex != i) cards.add(slot, new EntryCard(i));
+            cards.get(slot).setTop(viewportTop + index.offset(i) - offset);
         }
-        maxScroll = Math.max(0, offset - 6 - (viewportBottom - viewportTop));
-        targetScroll = Math.clamp(targetScroll, 0, maxScroll);
-        scroll = Math.clamp(scroll, 0, maxScroll);
-        positionCards();
-    }
-
-    private void positionCards() {
-        for (EntryCard card : cards) {
-            card.setTop(viewportTop + card.offset - (int) Math.round(scroll));
-        }
-    }
-
-    private void animateScroll() {
-        long now = System.nanoTime();
-        double elapsed = lastFrame == 0 ? 1.0 / 60 : Math.min(0.1, (now - lastFrame) / 1_000_000_000.0);
-        lastFrame = now;
-        scroll += (targetScroll - scroll) * (1 - Math.exp(-elapsed * 18));
-        if (Math.abs(targetScroll - scroll) < 0.1) scroll = targetScroll;
-        positionCards();
-    }
-
-    private boolean inViewport(double x, double y) {
-        return x >= panelLeft + 10 && x < panelLeft + panelWidth - 10 && y >= viewportTop && y < viewportBottom;
-    }
-
-    @Override
-    public boolean mouseScrolled(double x, double y, double horizontal, double vertical) {
-        if (!inViewport(x, y)) return super.mouseScrolled(x, y, horizontal, vertical);
-        targetScroll = Math.clamp(targetScroll - vertical * 30 * SparkFixConfig.scrollSensitivity(), 0, maxScroll);
-        return true;
     }
 
     @Override
     public boolean mouseClicked(MouseButtonEvent event, boolean doubled) {
         if (event.button() == GLFW.GLFW_MOUSE_BUTTON_RIGHT
-                && filterBtn != null && filterBtn.isMouseOver(event.x(), event.y())) {
+                && filterBtn.isMouseOver(event.x(), event.y())) {
             cycleFilter(-1);
             return true;
         }
-        if (maxScroll > 0 && event.button() == GLFW.GLFW_MOUSE_BUTTON_LEFT
-                && event.x() >= panelLeft + panelWidth - 13 && event.x() < panelLeft + panelWidth - 5
-                && event.y() >= viewportTop && event.y() < viewportBottom) {
-            draggingScroll = true;
-            moveScrollbar(event.y());
-            return true;
-        }
         if (!inViewport(event.x(), event.y())) {
-            for (EntryCard c : cards) {
-                if (c.containsWidget(event.x(), event.y())) return false;
-            }
+            var hit = getChildAt(event.x(), event.y()).orElse(null);
+            for (EntryCard card : cards) if (card.buttons.contains(hit)) return false;
         }
         return super.mouseClicked(event, doubled);
     }
 
     @Override
-    public boolean mouseDragged(MouseButtonEvent event, double dx, double dy) {
-        if (draggingScroll && event.button() == GLFW.GLFW_MOUSE_BUTTON_LEFT) { moveScrollbar(event.y()); return true; }
-        return super.mouseDragged(event, dx, dy);
-    }
-
-    @Override
-    public boolean mouseReleased(MouseButtonEvent event) {
-        if (draggingScroll && event.button() == GLFW.GLFW_MOUSE_BUTTON_LEFT) { draggingScroll = false; return true; }
-        return super.mouseReleased(event);
-    }
-
-    private int thumbHeight() {
-        int viewport = viewportBottom - viewportTop;
-        return Math.min(viewport, Math.max(18, (int) Math.round(viewport * (double) viewport / (viewport + maxScroll))));
-    }
-
-    private void moveScrollbar(double y) {
-        int thumb = thumbHeight();
-        targetScroll = Math.clamp((y - viewportTop - thumb / 2.0) / Math.max(1, viewportBottom - viewportTop - thumb) * maxScroll, 0, maxScroll);
-        scroll = targetScroll;
-        positionCards();
-    }
-
-    @Override
     public void extractBackground(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
         super.extractBackground(graphics, mouseX, mouseY, delta);
-        animateScroll();
         IntegrationSettingsStyle.sheet(graphics, panelLeft, 10, panelWidth, height - 20);
-        IntegrationSettingsStyle.title(graphics, font, title, panelLeft + 14, 18, panelWidth - 28);
-        graphics.text(font, IntegrationSettingsStyle.fit(font, status.getString(), panelWidth - 28),
-                panelLeft + 14, 64, statusColor, false);
+        IntegrationSettingsStyle.heading(graphics, font, title, panelLeft + 14, 21, panelWidth - 28,
+                IntegrationSettingsStyle.Glyph.MAP);
+        if (showStatusLine()) graphics.text(font, statusLine, panelLeft + 14, 64, statusColor, false);
     }
 
-    @Override
-    public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
-        super.extractRenderState(graphics, mouseX, mouseY, delta);
-        graphics.enableScissor(panelLeft + 10, viewportTop, panelLeft + panelWidth - 14, viewportBottom);
+    private boolean showStatusLine() {
+        return index.size() > 0 || index.active > 0 || loading;
+    }
+
+    @Override protected void extractRows(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
         if (cards.isEmpty() && !loading) {
-            graphics.centeredText(font,
-                    IntegrationSettingsStyle.fit(font, text(filter == Filter.DELETED ? "empty_deleted" : "empty").getString(), panelWidth - 36),
-                    width / 2, (viewportTop + viewportBottom) / 2 - font.lineHeight / 2, IntegrationSettingsStyle.SECONDARY);
+            int mid = (viewportTop + viewportBottom) / 2;
+            IntegrationSettingsStyle.structureIcon(graphics, width / 2 - 16, mid - 27);
+            boolean hint = !showStatusLine() && (book == null || statusColor == IntegrationSettingsStyle.CONTROL_ERROR);
+            Component empty = hint ? status : text(filter == Filter.DELETED ? "empty_deleted" : "empty");
+            graphics.centeredText(font, IntegrationSettingsStyle.fit(font, empty.getString(), panelWidth - 36),
+                    width / 2, mid + 12, hint ? statusColor : IntegrationSettingsStyle.SECONDARY);
         } else {
-            for (EntryCard card : cards) {
-                if (card.top + card.height > viewportTop && card.top < viewportBottom) {
-                    card.render(graphics, mouseX, mouseY, delta);
-                }
-            }
+            for (EntryCard card : cards) card.render(graphics, mouseX, mouseY, delta);
         }
-        graphics.disableScissor();
-        if (maxScroll > 0) {
-            int x = panelLeft + panelWidth - 10, thumb = thumbHeight();
-            int y = viewportTop + (int) Math.round(scroll / maxScroll * (viewportBottom - viewportTop - thumb));
-            graphics.fill(x, viewportTop, x + 2, viewportBottom, 0x30FFFFFF);
-            IntegrationSettingsStyle.roundedRect(graphics, x - 1, y, 4, thumb, 4, 0xBFFFFFFF);
-        }
-        int statusWidth = Math.max(1, panelWidth - 28);
-        if (font.width(status) > statusWidth
+    }
+
+    @Override public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
+        super.extractRenderState(graphics, mouseX, mouseY, delta);
+        int statusWidth = panelWidth - 28;
+        int statusY = showStatusLine() ? 64 : (viewportTop + viewportBottom) / 2 + 12;
+        if (statusClipped
                 && mouseX >= panelLeft + 14 && mouseX < panelLeft + 14 + statusWidth
-                && mouseY >= 64 && mouseY < 64 + font.lineHeight) {
+                && mouseY >= statusY && mouseY < statusY + font.lineHeight) {
             graphics.setTooltipForNextFrame(font, font.split(status, Math.min(panelWidth, 280)), mouseX, mouseY);
         }
     }
@@ -446,7 +315,7 @@ final class StructureExplorationScreen extends Screen {
     @Override
     public void onClose() {
         StructureExploration exploration = StructureFinder.exploration();
-        var saveState = BackendOperations.state("structure.exploration_save");
+        var saveState = BackendOperations.state(SAVE);
         if (exploration != null && (exploration.canRetrySave() || saveState.loading() || mutating)) {
             minecraft.setScreenAndShow(new UnsavedLeaveScreen());
             return;
@@ -455,135 +324,130 @@ final class StructureExplorationScreen extends Screen {
     }
 
     private final class EntryCard {
-        private final StructureExploration.Entry entry;
-        private final int x, width, offset, height;
+        private final int rowIndex;
+        private final Entry entry;
+        private final int x = panelLeft + 14;
+        private final int width = panelWidth - 38;
+        private final int height;
+        private final int accent, badgeX;
+        private final String heading, badge, coordinates, details, note;
+        private final List<Button> buttons = new ArrayList<>(4);
+        private Button delete;
         private int top;
-        private final List<Button> buttons = new ArrayList<>();
+        private long distance = Long.MIN_VALUE;
+        private String meta;
 
-        EntryCard(StructureExploration.Entry entry, int x, int width, int offset) {
-            this.entry = entry;
-            this.x = x;
-            this.width = width;
-            this.offset = offset;
-            boolean hasNote = !entry.note().isBlank();
+        EntryCard(int rowIndex) {
+            this.rowIndex = rowIndex;
+            var row = index.get(rowIndex);
+            entry = row.entry();
+            height = row.height();
             boolean merged = entry.mergedInto() != null;
-            this.height = (hasNote ? 56 : 44) + (merged ? 0 : 24);
-            if (!merged) {
-                if (entry.deleted()) {
-                    var restoreBtn = new SettingsButton(x + 8, 0, Math.min(96, width - 16), 18,
-                            text("restore"), () -> mutateEntry(entry, exp -> exp.restore(entry.id())));
-                    restoreBtn.active = !mutating;
-                    buttons.add(restoreBtn);
-                } else {
-                    int gap = 4;
-                    int avail = Math.max(1, width - 16);
-                    int btnW = Math.max(1, (avail - gap * 3) / 4);
-                    boolean explored = entry.status() == StructureExploration.Status.EXPLORED;
-                    var statusBtn = new SettingsButton(x + 8, 0, btnW, 18,
-                            text(explored ? "mark_unexplored" : "mark_explored"),
-                            () -> mutateEntry(entry, exp -> exp.change(entry.id(),
-                                    explored ? StructureExploration.Status.UNEXPLORED : StructureExploration.Status.EXPLORED,
-                                    null, null)));
-                    statusBtn.active = !mutating;
-                    var favBtn = new SettingsButton(x + 8 + (btnW + gap), 0, btnW, 18,
-                            text(entry.favorite() ? "unfavorite" : "favorite"),
-                            () -> mutateEntry(entry, exp -> exp.change(entry.id(), null, !entry.favorite(), null)));
-                    favBtn.active = !mutating;
-                    var noteBtn = new SettingsButton(x + 8 + (btnW + gap) * 2, 0, btnW, 18,
-                            text("edit_note"),
-                            () -> minecraft.setScreenAndShow(new NoteEditorScreen(entry)));
-                    noteBtn.active = !mutating;
-                    var delBtn = new SettingsButton(x + 8 + (btnW + gap) * 3, 0, Math.max(1, avail - (btnW + gap) * 3), 18,
-                            text("delete"),
-                            () -> mutateEntry(entry, exp -> exp.deleteExplored(entry.id())));
-                    delBtn.active = !mutating && explored;
-                    delBtn.setTooltip(Tooltip.create(text(explored ? "delete_hint" : "delete_requires_explored")));
-                    buttons.add(statusBtn);
-                    buttons.add(favBtn);
-                    buttons.add(noteBtn);
-                    buttons.add(delBtn);
-                }
-                for (Button b : buttons) addWidget(b);
+            boolean explored = entry.status() == Status.EXPLORED;
+            accent = merged ? IntegrationSettingsStyle.DISABLED
+                    : entry.deleted() ? IntegrationSettingsStyle.CONTROL_ERROR
+                    : explored ? IntegrationSettingsStyle.SUCCESS
+                    : StructureFinderHighlight.typeColor(entry.type()) | 0xFF000000;
+            badge = text(merged ? "badge_merged" : entry.deleted() ? "badge_deleted"
+                    : explored ? "status_explored" : "status_unexplored").getString();
+            badgeX = x + width - 10 - font.width(badge);
+            heading = IntegrationSettingsStyle.fit(font, row.name(), badgeX - x - (entry.favorite() ? 34 : 18));
+            coordinates = entry.x() + ", " + entry.y() + ", " + entry.z();
+            details = "  ·  " + text(entry.pieces().size() == 1 ? "meta_piece" : "meta_pieces", entry.pieces().size()).getString()
+                    + "  ·  " + TIME_FMT.format(Instant.ofEpochMilli(entry.firstSeen()));
+            String description = !entry.note().isBlank() ? text("note_prefix", entry.note()).getString()
+                    : merged ? text("merged_readonly").getString() : "";
+            note = IntegrationSettingsStyle.fit(font, description, width - 18);
+
+            if (merged) return;
+            if (entry.deleted()) {
+                action(x + 8, 96, "restore", () -> save(exp -> exp.restore(entry.id())));
+            } else {
+                int step = (width - 12) / 4;
+                int start = x + 8;
+                action(start, step - 4, explored ? "mark_unexplored" : "mark_explored",
+                        () -> save(exp -> exp.change(entry.id(), explored ? Status.UNEXPLORED : Status.EXPLORED, null, null)));
+                action(start + step, step - 4, entry.favorite() ? "unfavorite" : "favorite",
+                        () -> save(exp -> exp.change(entry.id(), null, !entry.favorite(), null)));
+                action(start + step * 2, step - 4, "edit_note",
+                        () -> minecraft.setScreenAndShow(new NoteEditorScreen(entry, row.name())));
+                delete = action(start + step * 3, width - 16 - step * 3, "delete",
+                        () -> save(exp -> exp.deleteExplored(entry.id())));
+                delete.setTooltip(Tooltip.create(text(explored ? "delete_hint" : "delete_requires_explored")));
+            }
+            updateActions();
+        }
+
+        private Button action(int left, int width, String key, Runnable run) {
+            var label = text(key);
+            boolean shorten = font.width(label) > width - 6;
+            Button button = addWidget(new SettingsButton(left, 0, width, 20, shorten ? text(key + "_short") : label, run));
+            if (shorten) button.setTooltip(Tooltip.create(label));
+            buttons.add(button);
+            return button;
+        }
+
+        void updateActions() {
+            for (Button button : buttons) {
+                button.active = !mutating && (button != delete || entry.status() == Status.EXPLORED);
             }
         }
 
         void removeWidgets() {
-            for (Button b : buttons) removeWidget(b);
-        }
-
-        boolean containsWidget(double mx, double my) {
-            for (Button b : buttons) {
-                if (b.visible && b.isMouseOver(mx, my)) return true;
-            }
-            return false;
+            for (Button button : buttons) removeWidget(button);
         }
 
         void setTop(int y) {
-            this.top = y;
-            int btnY = y + height - 24;
-            for (Button b : buttons) {
-                b.setY(btnY);
-                b.visible = y + height > viewportTop && y < viewportBottom;
+            top = y;
+            int buttonY = y + height - 26;
+            for (Button button : buttons) {
+                button.setY(buttonY);
+                button.visible = buttonY < viewportBottom && button.getBottom() > viewportTop;
+                if (!button.visible && button == getFocused()) clearFocus();
             }
         }
 
+        private String metadata() {
+            var player = minecraft.player;
+            long meters = player == null ? -1 : Math.round(Math.hypot(
+                    entry.x() + 0.5 - player.getX(), entry.z() + 0.5 - player.getZ()));
+            if (meters != distance) {
+                distance = meters;
+                String suffix = meters < 0 ? "" : " · " + meters + "m";
+                meta = IntegrationSettingsStyle.fit(font, coordinates + suffix + details, width - 18);
+            }
+            return meta;
+        }
+
         void render(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
-            boolean merged = entry.mergedInto() != null;
-            boolean explored = entry.status() == StructureExploration.Status.EXPLORED;
-            int bg = entry.favorite() && !entry.deleted()
-                    ? IntegrationSettingsStyle.LIST_ROW_SELECTED
-                    : IntegrationSettingsStyle.PATCH_ROW;
-            IntegrationSettingsStyle.roundedRect(graphics, x, top, width, height, 7, bg);
-            int accent = merged ? IntegrationSettingsStyle.DISABLED
-                    : entry.deleted() ? IntegrationSettingsStyle.CONTROL_ERROR
-                    : explored ? IntegrationSettingsStyle.SUCCESS
-                    : StructureFinderHighlight.typeColor(entry.type()) | 0xFF000000;
-            graphics.fill(x + 2, top + 6, x + 4, top + height - 6, accent);
-
-            StringBuilder titleLine = new StringBuilder();
-            if (entry.favorite()) titleLine.append("★ ");
-            titleLine.append(structureDisplayName(entry.type()).getString());
-            if (merged) titleLine.append("  [").append(text("badge_merged").getString()).append("]");
-            else if (entry.deleted()) titleLine.append("  [").append(text("badge_deleted").getString()).append("]");
-            else titleLine.append("  [").append(text(explored ? "status_explored" : "status_unexplored").getString()).append("]");
-            graphics.text(font, IntegrationSettingsStyle.fit(font, titleLine.toString(), width - 18),
-                    x + 10, top + 7, merged ? IntegrationSettingsStyle.SECONDARY : IntegrationSettingsStyle.TITLE, false);
-
-            String dist = "";
-            if (minecraft != null && minecraft.player != null) {
-                double dx = entry.x() + 0.5 - minecraft.player.getX();
-                double dz = entry.z() + 0.5 - minecraft.player.getZ();
-                dist = " · " + Math.round(Math.hypot(dx, dz)) + "m";
+            boolean hovered = mouseX >= x && mouseX < x + width && mouseY >= top && mouseY < top + height;
+            int background = entry.favorite() && !entry.deleted() ? EXPLORATION_ROW_SELECTED
+                    : hovered ? EXPLORATION_ROW_HOVER : EXPLORATION_ROW;
+            IntegrationSettingsStyle.roundedRect(graphics, x, top, width, height, 7, background);
+            int textX = x + 10;
+            if (entry.favorite()) {
+                IntegrationSettingsStyle.Glyph.STAR.draw(graphics, x + 7, top + 4, IntegrationSettingsStyle.WARNING);
+                textX += 16;
             }
-            String meta = entry.x() + ", " + entry.y() + ", " + entry.z() + dist
-                    + "  ·  " + text("meta_pieces", entry.pieces().size()).getString()
-                    + "  ·  " + TIME_FMT.format(Instant.ofEpochMilli(entry.firstSeen()));
-            graphics.text(font, IntegrationSettingsStyle.fit(font, meta, width - 18),
-                    x + 10, top + 19, IntegrationSettingsStyle.SECONDARY, false);
-
-            if (!entry.note().isBlank()) {
-                graphics.text(font, IntegrationSettingsStyle.fit(font,
-                                text("note_prefix", entry.note()).getString(), width - 18),
-                        x + 10, top + 31, IntegrationSettingsStyle.MUTED, false);
-            } else if (merged) {
-                graphics.text(font, IntegrationSettingsStyle.fit(font, text("merged_readonly").getString(), width - 18),
-                        x + 10, top + 31, IntegrationSettingsStyle.DISABLED, false);
-            }
-
-            for (Button b : buttons) {
-                b.extractRenderState(graphics, mouseX, mouseY, delta);
-            }
+            graphics.text(font, heading, textX, top + 8, IntegrationSettingsStyle.TITLE, false);
+            graphics.text(font, badge, badgeX, top + 8, accent, false);
+            graphics.text(font, metadata(), x + 10, top + 21, IntegrationSettingsStyle.SECONDARY, false);
+            if (!note.isEmpty()) graphics.text(font, note, x + 10, top + 33, IntegrationSettingsStyle.MUTED, false);
+            for (Button button : buttons) button.extractRenderState(graphics, mouseX, mouseY, delta);
         }
     }
 
     private final class NoteEditorScreen extends Screen {
-        private final StructureExploration.Entry entry;
+        private final Entry entry;
+        private final StructureExploration owner = book;
+        private final String subtitle;
         private EditBox noteInput;
         private int boxLeft, boxTop, boxWidth, boxHeight;
 
-        NoteEditorScreen(StructureExploration.Entry entry) {
+        NoteEditorScreen(Entry entry, String name) {
             super(text("note_title"));
             this.entry = entry;
+            subtitle = name + " (" + entry.x() + ", " + entry.y() + ", " + entry.z() + ")";
         }
 
         @Override
@@ -595,13 +459,13 @@ final class StructureExplorationScreen extends Screen {
             int left = boxLeft + 14;
             int innerW = boxWidth - 28;
             noteInput = addRenderableWidget(new SettingsSearchBox(font, left, boxTop + 44, innerW, 20,
-                    text("note_hint"), text("note_hint")));
+                    text("note_hint")));
             noteInput.setMaxLength(320);
             noteInput.setValue(entry.note());
             setInitialFocus(noteInput);
             int half = (innerW - 6) / 2;
             addRenderableWidget(new SettingsButton(left, boxTop + boxHeight - 30, half, 20,
-                    Component.translatable("gui.spark_fix.collect_players.detail_save"), this::saveNote));
+                    Component.translatable("gui.spark_fix.collect_players.detail_save"), this::saveNote).primary());
             addRenderableWidget(new SettingsButton(left + half + 6, boxTop + boxHeight - 30, innerW - half - 6, 20,
                     CommonComponents.GUI_CANCEL, this::onClose));
         }
@@ -610,11 +474,9 @@ final class StructureExplorationScreen extends Screen {
             String raw = noteInput.getValue();
             StringBuilder clean = new StringBuilder(raw.length());
             raw.codePoints().filter(cp -> !Character.isISOControl(cp)).forEach(clean::appendCodePoint);
-            String finalNote = clean.toString().strip();
-            if (finalNote.length() > 320) finalNote = finalNote.substring(0, 320);
+            String note = clean.toString().strip();
             minecraft.setScreenAndShow(StructureExplorationScreen.this);
-            String noteToSave = finalNote;
-            mutateEntry(entry, exp -> exp.change(entry.id(), null, null, noteToSave));
+            if (owner == book && !note.equals(entry.note())) save(exp -> exp.change(entry.id(), null, null, note));
         }
 
         @Override
@@ -631,7 +493,6 @@ final class StructureExplorationScreen extends Screen {
             super.extractBackground(graphics, mouseX, mouseY, delta);
             IntegrationSettingsStyle.sheet(graphics, boxLeft, boxTop, boxWidth, boxHeight);
             IntegrationSettingsStyle.title(graphics, font, title, boxLeft + 14, boxTop + 12, boxWidth - 28);
-            String subtitle = structureDisplayName(entry.type()).getString() + " (" + entry.x() + ", " + entry.y() + ", " + entry.z() + ")";
             graphics.text(font, IntegrationSettingsStyle.fit(font, subtitle, boxWidth - 28),
                     boxLeft + 14, boxTop + 28, IntegrationSettingsStyle.SECONDARY, false);
         }
@@ -645,6 +506,8 @@ final class StructureExplorationScreen extends Screen {
     private final class UnsavedLeaveScreen extends Screen {
         private int boxLeft, boxTop, boxWidth, boxHeight;
         private Button saveActionBtn;
+        private BackendOperations.State previousSave;
+        private boolean previousRetry, previousRunning;
         private List<FormattedCharSequence> bodyLines = List.of();
         private int bodyColor = IntegrationSettingsStyle.WARNING;
 
@@ -654,9 +517,10 @@ final class StructureExplorationScreen extends Screen {
 
         @Override
         protected void init() {
-            clearWidgets();
-            boxWidth = Math.min(430, Math.max(240, width - 32));
+            previousSave = null;
+            boxWidth = Math.min(430, width - 32);
             int innerW = Math.max(1, boxWidth - 28);
+            saveActionBtn = new SettingsButton(0, 0, 1, 20, text("retry_save"), this::retryFromModal);
             refreshState(innerW);
             int bodyHeight = Math.max((font.lineHeight + 2) * 5, bodyLines.size() * (font.lineHeight + 2));
             boxHeight = Math.min(height - 24, 34 + bodyHeight + 44);
@@ -668,13 +532,12 @@ final class StructureExplorationScreen extends Screen {
             int gap = 6;
             int btnW = Math.max(1, (innerW - gap * 2) / 3);
             int lastW = Math.max(1, innerW - (btnW + gap) * 2);
-            saveActionBtn = addRenderableWidget(new SettingsButton(left, btnY, btnW, 20,
-                    text("retry_save"), this::retryFromModal));
+            saveActionBtn.setRectangle(btnW, 20, left, btnY);
+            addRenderableWidget(saveActionBtn);
             addRenderableWidget(new SettingsButton(left + btnW + gap, btnY, btnW, 20,
                     text("unsaved_leave_confirm"), () -> minecraft.setScreenAndShow(parent)));
             addRenderableWidget(new SettingsButton(left + (btnW + gap) * 2, btnY, lastW, 20,
                     CommonComponents.GUI_CANCEL, this::onClose));
-            refreshState(innerW);
         }
 
         @Override
@@ -690,11 +553,14 @@ final class StructureExplorationScreen extends Screen {
 
         private void refreshState(int innerW) {
             StructureExploration exploration = StructureFinder.exploration();
-            var saveState = BackendOperations.state("structure.exploration_save");
-            boolean canRetry = exploration != null && exploration.canRetrySave();
+            var saveState = BackendOperations.state(SAVE);
+            boolean canRetry = exploration != null && exploration == book && exploration.canRetrySave();
             boolean running = saveState.loading() || mutating;
-            boolean failedOrCancelled = saveState.phase() == BackendOperations.Phase.FAILED
-                    || saveState.phase() == BackendOperations.Phase.CANCELLED;
+            if (previousSave == saveState && previousRetry == canRetry && previousRunning == running) return;
+            previousSave = saveState;
+            previousRetry = canRetry;
+            previousRunning = running;
+            boolean failedOrCancelled = saveState.retryable();
             Component body;
             if (running) {
                 body = text("unsaved_leave_saving_body");
@@ -710,16 +576,13 @@ final class StructureExplorationScreen extends Screen {
                 bodyColor = IntegrationSettingsStyle.SUCCESS;
             }
             bodyLines = font.split(body, innerW);
-            if (saveActionBtn != null) {
-                saveActionBtn.setMessage(text(failedOrCancelled ? "retry_save" : "save_now"));
-                saveActionBtn.active = canRetry && !running;
-            }
+            saveActionBtn.setMessage(text(failedOrCancelled ? "retry_save" : "save_now"));
+            saveActionBtn.active = canRetry && !running;
         }
 
         private void retryFromModal() {
             StructureExploration exploration = StructureFinder.exploration();
-            var saveState = BackendOperations.state("structure.exploration_save");
-            if (exploration == null || !exploration.canRetrySave() || saveState.loading() || mutating) return;
+            if (exploration != book || !saveActionBtn.active) return;
             minecraft.setScreenAndShow(StructureExplorationScreen.this);
             retrySave();
         }

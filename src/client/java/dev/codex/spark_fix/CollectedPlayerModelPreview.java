@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 DianBing
+
 package dev.codex.spark_fix;
 
 import com.mojang.authlib.GameProfile;
@@ -6,7 +9,6 @@ import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.renderer.entity.state.AvatarRenderState;
-import net.minecraft.client.renderer.texture.DynamicTexture;
 import net.minecraft.core.ClientAsset;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.entity.player.PlayerModelType;
@@ -23,7 +25,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Renders archived player skins through the regular avatar renderer with 2nd-layer hat,
@@ -36,7 +37,6 @@ final class CollectedPlayerModelPreview {
     private static final Quaternionf ROTATE_Z_PI = new Quaternionf().rotateZ((float) Math.PI);
     private static final Quaternionf IDENTITY_QUAT = new Quaternionf();
     private static final AtomicInteger NEXT_ENTITY_ID = new AtomicInteger(-1);
-    private static final AtomicLong NEXT_TEXTURE = new AtomicLong();
     private final Minecraft client;
     private final PreviewPlayer entity;
     private final Identifier skinTexture;
@@ -50,8 +50,8 @@ final class CollectedPlayerModelPreview {
     private boolean closed;
     private int rotation = 22;
 
-    private CollectedPlayerModelPreview(Minecraft client, CollectedPlayerStore.Player player, byte[] skinPng,
-                                        PlayerModelType storedModel) throws java.io.IOException {
+    private CollectedPlayerModelPreview(Minecraft client, CollectedPlayerStore.Player player, NativeImage skin,
+                                        PlayerModelType storedModel, Identifier texture) {
         this.client = client;
         UUID uuid = player.uuid() == null ? UUID.nameUUIDFromBytes(player.key().getBytes(java.nio.charset.StandardCharsets.UTF_8)) : player.uuid();
         String name = player.name().isBlank() ? "CollectedPlayer" : player.name();
@@ -61,24 +61,26 @@ final class CollectedPlayerModelPreview {
         var profile = new GameProfile(previewUuid, sourceProfile.name());
         PlayerModelType model = storedModel != null ? storedModel
                 : info == null ? PlayerModelType.WIDE : info.getSkin().model();
-        skinTexture = Identifier.fromNamespaceAndPath("spark_fix", "collected/model_" + NEXT_TEXTURE.getAndIncrement());
-        byte[] normalizedPng = CollectedPlayerImages.normalizedSkinPng(skinPng);
-        entity = new PreviewPlayer(client, profile, installSkin(client, skinTexture, normalizedPng, model));
+        skinTexture = texture;
+        entity = new PreviewPlayer(client, profile, PlayerSkin.insecure(
+                new ClientAsset.ResourceTexture(skinTexture, skinTexture), null, null, model));
         entity.setXRot(0);
         entity.setYRot(180f + rotation);
         entity.setYBodyRot(180f + rotation);
         entity.setYHeadRot(180f + rotation);
-        bootstrapEtfTexture(normalizedPng);
+        bootstrapEtfTexture(skin);
         updateEmfPriority();
     }
 
-    static CollectedPlayerModelPreview create(Minecraft client, CollectedPlayerStore.Player player, byte[] skinPng,
+    /** The render thread takes ownership of a fully decoded image, even if installation fails. */
+    static CollectedPlayerModelPreview create(Minecraft client, CollectedPlayerStore.Player player, NativeImage skin,
                                               PlayerModelType model) {
-        if (client == null || client.level == null || player == null || skinPng == null) return null;
+        Identifier id = null;
         try {
-            CollectedPlayerImages.checkedSkin(skinPng);
-            return new CollectedPlayerModelPreview(client, player, skinPng, model);
-        } catch (Exception failure) {
+            id = CollectedPlayerTextures.register(client, "model", skin);
+            return new CollectedPlayerModelPreview(client, player, skin, model, id);
+        } catch (RuntimeException failure) {
+            if (id != null) client.getTextureManager().release(id);
             SparkFixClient.LOGGER.debug("Could not prepare a player model preview for {}", player.key(), failure);
             return null;
         }
@@ -193,7 +195,7 @@ final class CollectedPlayerModelPreview {
      * skull skins, and historical skins without hitting Mojang's SkinManager cache.
      */
     @SuppressWarnings("unchecked")
-    private void bootstrapEtfTexture(byte[] normalizedPng) {
+    private void bootstrapEtfTexture(NativeImage skin) {
         if (!EtfHandles.CAN_BOOTSTRAP) return;
         NativeImage etfCopy = null;
         try {
@@ -203,7 +205,8 @@ final class CollectedPlayerModelPreview {
             Map<Object, Object> playerMap = (Map<Object, Object>) rawPlayerMap;
 
             Object etfTexture = EtfHandles.TEXTURE_CTOR.newInstance(skinTexture, false);
-            etfCopy = NativeImage.read(normalizedPng);
+            etfCopy = new NativeImage(skin.getWidth(), skin.getHeight(), false);
+            etfCopy.copyFrom(skin);
             EtfHandles.PLAYER_FIELD.set(etfTexture, entity);
             EtfHandles.ORIGINAL_SKIN_FIELD.set(etfTexture, etfCopy);
             // Ownership of etfCopy is now held by ETFPlayerTexture.
@@ -224,7 +227,7 @@ final class CollectedPlayerModelPreview {
                 }
                 etfFeatureDetected = true;
             }
-        } catch (ReflectiveOperationException | LinkageError | RuntimeException | java.io.IOException failure) {
+        } catch (ReflectiveOperationException | LinkageError | RuntimeException failure) {
             if (etfCopy != null) etfCopy.close();
             SparkFixClient.LOGGER.debug("Direct ETF preview texture bootstrap unavailable, using standard lookup", failure);
         }
@@ -287,18 +290,6 @@ final class CollectedPlayerModelPreview {
                     && (id.getPath().equals(owner + ".png") || id.getPath().startsWith(owner + "_"))) {
                 textures.add(id);
             }
-        }
-    }
-
-    private static PlayerSkin installSkin(Minecraft client, Identifier id, byte[] png, PlayerModelType model) throws java.io.IOException {
-        var image = NativeImage.read(png);
-        try {
-            var texture = new DynamicTexture(id::toString, image);
-            client.getTextureManager().register(id, texture);
-            return PlayerSkin.insecure(new ClientAsset.ResourceTexture(id, id), null, null, model);
-        } catch (RuntimeException failure) {
-            image.close();
-            throw failure;
         }
     }
 

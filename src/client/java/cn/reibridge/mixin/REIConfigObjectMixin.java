@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 DianBing
+
 package cn.reibridge.mixin;
 
 import cn.reibridge.config.BridgeConfig;

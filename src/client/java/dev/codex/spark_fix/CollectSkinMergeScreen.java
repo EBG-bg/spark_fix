@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 DianBing
+
 package dev.codex.spark_fix;
 
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -13,6 +16,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
@@ -23,6 +27,9 @@ import static dev.codex.spark_fix.CollectPlayersScreen.text;
 
 /** Multi-select skin history grouping, representative selection, member inspection, and reversible unmerging. */
 final class CollectSkinMergeScreen extends Screen {
+    private static final int MERGE_ROW = 0xA5365068;
+    private static final int MERGE_ROW_HOVER = 0xC64B6E88;
+    private static final int MERGE_ROW_SELECTED = 0xD25581A0;
     private static final DateTimeFormatter DATE_FMT = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm")
             .withZone(ZoneId.systemDefault());
 
@@ -38,6 +45,8 @@ final class CollectSkinMergeScreen extends Screen {
     private String inspectingKey;
     private List<CollectedSkinHistory.Entry> inspectedMembers = List.of();
     private final List<EntryCard> cards = new ArrayList<>();
+    private List<CollectedSkinHistory.Entry> cardSource = List.of();
+    private int cardWindowStart = -1, cardWindowEnd = -1;
     private Button mergeBtn, clearSelBtn, refreshBtn, unmergeBtn, exitMembersBtn;
     private Component status = Component.empty();
     private int statusColor = IntegrationSettingsStyle.SECONDARY;
@@ -94,7 +103,7 @@ final class CollectSkinMergeScreen extends Screen {
                 text("skin_merge_back_list"), this::exitMembersView));
 
         addRenderableWidget(new SettingsButton(left + contentWidth - btnW, footerY, btnW, 20,
-                CommonComponents.GUI_BACK, this::onClose));
+                CommonComponents.GUI_BACK, this::onClose).primary());
 
         if (status.getString().isEmpty()) {
             status = text("skin_merge_hint");
@@ -147,11 +156,21 @@ final class CollectSkinMergeScreen extends Screen {
 
     private void applyFreshEntries(List<CollectedSkinHistory.Entry> updated) {
         entries = List.copyOf(updated);
-        selectedKeys.removeIf(k -> entries.stream().noneMatch(e -> e.markKey().equals(k)));
+        retainSelection(selectedKeys, entries);
         if (keepKey != null && !selectedKeys.contains(keepKey)) {
             keepKey = selectedKeys.isEmpty() ? null : selectedKeys.iterator().next();
         }
         if (onUpdated != null) onUpdated.accept(entries);
+    }
+
+    static void retainSelection(Set<String> selected, List<CollectedSkinHistory.Entry> entries) {
+        if (selected.isEmpty()) return;
+        var retained = new HashSet<String>(selected.size());
+        for (var entry : entries) {
+            String key = entry.markKey();
+            if (selected.contains(key)) retained.add(key);
+        }
+        selected.retainAll(retained);
     }
 
     private void toggleSelect(CollectedSkinHistory.Entry entry) {
@@ -321,15 +340,9 @@ final class CollectSkinMergeScreen extends Screen {
         dragSelection.reset();
         for (EntryCard c : cards) c.detach();
         cards.clear();
-        int contentWidth = Math.max(1, panelWidth - 36);
-        int y = 0;
-        List<CollectedSkinHistory.Entry> source = inspectingKey != null ? inspectedMembers : entries;
-        for (int i = 0; i < source.size(); i++) {
-            EntryCard card = new EntryCard(source.get(i), i, source.size(), inspectingKey != null, y, contentWidth);
-            cards.add(card);
-            y += card.height + 5;
-        }
-        int totalHeight = Math.max(0, y - 5);
+        cardWindowStart = cardWindowEnd = -1;
+        cardSource = inspectingKey != null ? inspectedMembers : entries;
+        int totalHeight = Math.max(0, cardSource.size() * (EntryCard.HEIGHT + EntryCard.GAP) - EntryCard.GAP);
         maxScroll = Math.max(0, totalHeight - (viewportBottom - viewportTop));
         targetScroll = Math.clamp(targetScroll, 0, maxScroll);
         scroll = Math.clamp(scroll, 0, maxScroll);
@@ -337,8 +350,23 @@ final class CollectSkinMergeScreen extends Screen {
     }
 
     private void syncCardButtons() {
+        int step = EntryCard.HEIGHT + EntryCard.GAP;
+        int offset = Math.max(0, (int) Math.round(scroll));
+        int first = Math.min(cardSource.size(), offset / step);
+        int end = Math.min(cardSource.size(),
+                (offset + Math.max(1, viewportBottom - viewportTop) + step - 1) / step);
+        if (first != cardWindowStart || end != cardWindowEnd) {
+            for (EntryCard card : cards) card.detach();
+            cards.clear();
+            int contentWidth = Math.max(1, panelWidth - 36);
+            boolean memberMode = inspectingKey != null;
+            for (int i = first; i < end; i++) {
+                cards.add(new EntryCard(cardSource.get(i), i, cardSource.size(), memberMode, i * step, contentWidth));
+            }
+            cardWindowStart = first;
+            cardWindowEnd = end;
+        }
         int left = panelLeft + 14;
-        int offset = (int) Math.round(scroll);
         for (EntryCard c : cards) c.position(left, viewportTop + c.y - offset);
     }
 
@@ -357,7 +385,7 @@ final class CollectSkinMergeScreen extends Screen {
                 && event.y() >= viewportTop && event.y() < viewportBottom) {
             int row = selectionRow(event.x(), event.y());
             if (row >= 0) {
-                dragSelection.begin(row, selectedKeys.contains(cards.get(row).entry.markKey()), System.nanoTime());
+                dragSelection.begin(row, selectedKeys.contains(cardSource.get(row).markKey()), System.nanoTime());
                 return true;
             }
         }
@@ -412,20 +440,18 @@ final class CollectSkinMergeScreen extends Screen {
     }
 
     private int selectionRow(double x, double y) {
-        if (x < panelLeft + 14 || x >= panelLeft + panelWidth - 22 || cards.isEmpty()) return -1;
+        if (x < panelLeft + 14 || x >= panelLeft + panelWidth - 22 || cardSource.isEmpty()) return -1;
         double contentY = Math.clamp(y, viewportTop, viewportBottom - 1) - viewportTop + Math.round(scroll);
-        for (int i = 0; i < cards.size(); i++) {
-            var card = cards.get(i);
-            if (contentY >= card.y && contentY < card.y + card.height) return i;
-        }
-        return -1;
+        int row = (int) (contentY / (EntryCard.HEIGHT + EntryCard.GAP));
+        if (row < 0 || row >= cardSource.size()) return -1;
+        return contentY - (double) row * (EntryCard.HEIGHT + EntryCard.GAP) < EntryCard.HEIGHT ? row : -1;
     }
 
     private void paintSelection(double x, double y, long now) {
         if (!canDragSelect()) { dragSelection.reset(); return; }
         if (dragSelection.update(selectionRow(x, y), now, (index, selected) -> {
-            if (index >= cards.size()) return;
-            String key = cards.get(index).entry.markKey();
+            if (index >= cardSource.size()) return;
+            String key = cardSource.get(index).markKey();
             if (selected) { selectedKeys.add(key); if (keepKey == null) keepKey = key; }
             else { selectedKeys.remove(key); if (Objects.equals(keepKey, key)) keepKey = selectedKeys.isEmpty() ? null : selectedKeys.iterator().next(); }
         })) {
@@ -445,8 +471,8 @@ final class CollectSkinMergeScreen extends Screen {
     @Override
     public void extractBackground(GuiGraphicsExtractor g, int mx, int my, float delta) {
         super.extractBackground(g, mx, my, delta);
-        IntegrationSettingsStyle.collectionSheet(g, panelLeft, 8, panelWidth, height - 16);
-        IntegrationSettingsStyle.title(g, font, title, panelLeft + 14, 18, panelWidth - 28);
+        IntegrationSettingsStyle.sheet(g, panelLeft, 8, panelWidth, height - 16);
+        IntegrationSettingsStyle.heading(g, font, title, panelLeft + 14, 18, panelWidth - 28, IntegrationSettingsStyle.Glyph.LAYERS);
         g.fill(panelLeft + 14, viewportTop - 4, panelLeft + panelWidth - 14, viewportTop - 3, IntegrationSettingsStyle.DIVIDER);
         g.fill(panelLeft + 14, height - 36, panelLeft + panelWidth - 14, height - 35, IntegrationSettingsStyle.DIVIDER);
     }
@@ -527,8 +553,9 @@ final class CollectSkinMergeScreen extends Screen {
     }
 
     private final class EntryCard {
+        static final int HEIGHT = 46, GAP = 5;
         final CollectedSkinHistory.Entry entry;
-        final int index, total, y, width, height = 46;
+        final int index, total, y, width, height = HEIGHT;
         final boolean memberMode;
         final Button selectBtn, keepBtn, membersBtn;
 
@@ -592,7 +619,8 @@ final class CollectSkinMergeScreen extends Screen {
         void render(GuiGraphicsExtractor g, int left, int top, int mx, int my, float delta) {
             boolean selected = !memberMode && selectedKeys.contains(entry.markKey());
             boolean isKeep = !memberMode && Objects.equals(keepKey, entry.markKey());
-            int bg = selected ? IntegrationSettingsStyle.LIST_ROW_SELECTED : IntegrationSettingsStyle.PATCH_ROW;
+            boolean hovered = mx >= left && mx < left + width && my >= top && my < top + height;
+            int bg = selected ? MERGE_ROW_SELECTED : hovered ? MERGE_ROW_HOVER : MERGE_ROW;
             IntegrationSettingsStyle.roundedRect(g, left, top, width, height, 6, bg);
             if (isKeep) {
                 g.fill(left + 2, top + 6, left + 4, top + height - 6, IntegrationSettingsStyle.ACCENT);
@@ -607,7 +635,7 @@ final class CollectSkinMergeScreen extends Screen {
             }
             var mark = player.skinMark(entry.markKey());
             if (mark != null) {
-                CollectPlayerDetailsScreen.drawSkinMarkBadge(g, avatarX + avatarSize - 7, avatarY + avatarSize - 7, mark);
+                CollectionSkinTile.badge(g, avatarX + avatarSize - 7, avatarY + avatarSize - 7, mark);
             }
 
             int textX = avatarX + avatarSize + 8;

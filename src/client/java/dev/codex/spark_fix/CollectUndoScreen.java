@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 DianBing
+
 package dev.codex.spark_fix;
 
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -15,6 +18,7 @@ import java.util.List;
 
 /** Lists recent batch-stamp and manual head-link operations for the active server and lets the player undo them. */
 final class CollectUndoScreen extends Screen {
+    private final IntegrationSettingsStyle.EmptyState emptyState = new IntegrationSettingsStyle.EmptyState();
     private static final DateTimeFormatter TIME_FORMAT = DateTimeFormatter.ofPattern("MM-dd HH:mm:ss")
             .withZone(ZoneId.systemDefault());
 
@@ -51,7 +55,7 @@ final class CollectUndoScreen extends Screen {
         addRenderableWidget(new SettingsButton(left, footerY, btnW, 20,
                 Component.translatable("gui.spark_fix.patch_monitor.refresh"), this::loadActions));
         addRenderableWidget(new SettingsButton(left + btnW + 8, footerY, contentWidth - btnW - 8, 20,
-                CommonComponents.GUI_BACK, this::onClose));
+                CommonComponents.GUI_BACK, this::onClose).primary());
         loadActions();
     }
 
@@ -132,10 +136,15 @@ final class CollectUndoScreen extends Screen {
     @Override
     public void extractBackground(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
         super.extractBackground(graphics, mouseX, mouseY, delta);
-        IntegrationSettingsStyle.collectionSheet(graphics, panelLeft, 8, panelWidth, height - 16);
-        IntegrationSettingsStyle.title(graphics, font, title, panelLeft + 14, 18, panelWidth - 28);
-        graphics.text(font, CollectedDisplayText.fit(font, status, panelWidth - 28),
-                panelLeft + 14, 38, statusColor, false);
+        IntegrationSettingsStyle.sheet(graphics, panelLeft, 8, panelWidth, height - 16);
+        IntegrationSettingsStyle.heading(graphics, font, title, panelLeft + 14, 18, panelWidth - 28, IntegrationSettingsStyle.Glyph.HISTORY);
+        if (actions.isEmpty()) {
+            emptyState.draw(graphics, font, IntegrationSettingsStyle.Glyph.HISTORY, status,
+                    width / 2, 38, height - 40, panelWidth - 28, statusColor);
+        } else {
+            graphics.text(font, CollectedDisplayText.fit(font, status, panelWidth - 28),
+                    panelLeft + 14, 38, statusColor, false);
+        }
     }
 
     @Override

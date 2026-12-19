@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 DianBing
+
 package dev.codex.spark_fix;
 
 import java.io.IOException;
@@ -18,7 +21,7 @@ final class CollectionSkinMerge {
 
     /** One metadata pass per observation batch, instead of one full read per rule. */
     static Map<String, Map<String, String>> index(CollectedPlayerStore store, Server server) throws IOException {
-        var all = CollectionSidecar.read(store, server, FILE, Link.class);
+        var all = CollectionSidecar.view(store, server, FILE, Link.class);
         var owners = new HashMap<String, Map<String, String>>();
         for (var e : all.entrySet()) {
             int slash = e.getKey().indexOf('/');
@@ -38,11 +41,12 @@ final class CollectionSkinMerge {
     }
 
     static String resolve(Map<String, String> links, String key) throws IOException {
-        if (!links.containsKey(key) || key.equals(links.get(key))) return key;
-        Set<String> visited = new HashSet<>();
-        while (links.containsKey(key) && !key.equals(links.get(key))) {
-            if (!visited.add(key)) throw new IOException("Cyclic skin aliases");
-            key = links.get(key);
+        // At most one distinct nonterminal step per key is possible in an acyclic chain.
+        int remaining = links.size();
+        String next;
+        while ((next = links.get(key)) != null && !key.equals(next)) {
+            if (remaining-- == 0) throw new IOException("Cyclic skin aliases");
+            key = next;
         }
         return key;
     }

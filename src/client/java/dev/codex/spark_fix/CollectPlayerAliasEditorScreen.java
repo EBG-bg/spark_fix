@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 DianBing
+
 package dev.codex.spark_fix;
 
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -10,6 +13,7 @@ import net.minecraft.client.input.CharacterEvent;
 import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.network.chat.Component;
+import net.minecraft.util.FormattedCharSequence;
 import org.lwjgl.glfw.GLFW;
 
 import java.util.ArrayList;
@@ -61,20 +65,26 @@ final class CollectPlayerAliasEditorScreen extends Screen {
     private int viewportBottom;
     private int scroll;
     private int maxScroll;
-    private boolean draggingScroll;
+    private double grabbedAt = -1;
+    private final IntegrationSettingsStyle.Caption statusLine = new IntegrationSettingsStyle.Caption();
+    private final IntegrationSettingsStyle.Initial initial;
+    private final Component account;
+    private String subtitle, mainHeading, aliasHeading;
+    private List<FormattedCharSequence> mainHint, aliasHint;
+    private FormattedCharSequence preview;
+    private boolean started;
     private Box mainBox;
     private Box aliasBox;
     private int mainLabelY;
-    private int mainHintY;
     private int aliasLabelY;
-    private int aliasHintY;
-    private long openedAt;
 
     CollectPlayerAliasEditorScreen(Screen parent, String serverKey, CollectedPlayerStore.View view) {
         super(text("alias_editor_title"));
         this.parent = parent;
         this.serverKey = serverKey;
         this.player = view.player();
+        account = player.name().isEmpty() ? text("unknown_head_owner") : Component.literal(player.name());
+        initial = IntegrationSettingsStyle.Initial.of(player.key(), player.name());
         seedTags(view.names());
     }
 
@@ -91,8 +101,8 @@ final class CollectPlayerAliasEditorScreen extends Screen {
 
     @Override
     protected void init() {
-        if (openedAt == 0) {
-            openedAt = System.nanoTime();
+        if (!started) {
+            started = true;
             loadPersistedNames();
         }
         layoutWidgets();
@@ -158,21 +168,28 @@ final class CollectPlayerAliasEditorScreen extends Screen {
         chips.clear();
         layoutDirty = false;
 
-        panelWidth = Math.min(700, Math.max(240, width - 24));
+        panelWidth = Math.min(518, Math.max(240, width - 24));
         panelLeft = (width - panelWidth) / 2;
-        viewportTop = 66;
+        viewportTop = 73;
         boolean compactFooter = panelWidth < 260;
-        int footerY = height - (compactFooter ? 56 : 36);
+        int footerY = height - (compactFooter ? 55 : 33);
         viewportBottom = Math.max(viewportTop + 24, footerY - 22);
         int boxX = panelLeft + 14;
         int boxWidth = Math.max(1, panelWidth - 52);
 
+        subtitle = IntegrationSettingsStyle.fit(font, text("alias_account_subtitle", account).getString(), panelWidth - 62);
+        preview = null;
+        mainHeading = heading("alias_main_label", mainTags.size(), boxWidth);
+        aliasHeading = heading("alias_search_label", aliasTags.size(), boxWidth);
+        mainHint = font.split(text("alias_main_hint"), boxWidth + 20);
+        aliasHint = font.split(text("alias_search_hint"), boxWidth + 20);
+
         mainLabelY = viewportTop;
-        mainHintY = mainLabelY + 12;
-        mainBox = layoutTags(true, boxX, mainHintY + 13, boxWidth, previousInputs);
-        aliasLabelY = mainBox.y + mainBox.height + 14;
-        aliasHintY = aliasLabelY + 12;
-        aliasBox = layoutTags(false, boxX, aliasHintY + 13, boxWidth, previousInputs);
+        int mainHintY = mainLabelY + 13;
+        mainBox = layoutTags(true, boxX, mainHintY + mainHint.size() * 11 + 4, boxWidth, previousInputs);
+        aliasLabelY = mainBox.y + mainBox.height + 9;
+        int aliasHintY = aliasLabelY + 13;
+        aliasBox = layoutTags(false, boxX, aliasHintY + aliasHint.size() * 11 + 4, boxWidth, previousInputs);
         maxScroll = Math.max(0, aliasBox.y + aliasBox.height + 10 - viewportBottom);
         scroll = Math.clamp(scroll, 0, maxScroll);
 
@@ -198,7 +215,7 @@ final class CollectPlayerAliasEditorScreen extends Screen {
                     Math.max(1, panelWidth - 28 - half - 4), 18,
                     Component.translatable("config.spark_fix.cancel"), this::onClose));
             saveButton = addRenderableWidget(new SettingsButton(panelLeft + 14, footerY + 22,
-                    Math.max(1, panelWidth - 28), 20, saveButtonLabel(), this::onPrimaryAction));
+                    Math.max(1, panelWidth - 28), 20, saveButtonLabel(), this::onPrimaryAction).primary());
         } else {
             int gap = 6;
             int contentWidth = Math.max(1, panelWidth - 28);
@@ -209,7 +226,7 @@ final class CollectPlayerAliasEditorScreen extends Screen {
             cancelButton = addRenderableWidget(new SettingsButton(rightStart, footerY, btnWidth, 20,
                     Component.translatable("config.spark_fix.cancel"), this::onClose));
             saveButton = addRenderableWidget(new SettingsButton(rightStart + btnWidth + gap, footerY, btnWidth, 20,
-                    saveButtonLabel(), this::onPrimaryAction));
+                    saveButtonLabel(), this::onPrimaryAction).primary());
         }
         clearButton.setTooltip(Tooltip.create(text("alias_clear_hint")));
 
@@ -221,9 +238,14 @@ final class CollectPlayerAliasEditorScreen extends Screen {
         }
     }
 
+    private String heading(String key, int size, int width) {
+        return IntegrationSettingsStyle.fit(font, text("alias_section_count", text(key), size, CollectionAliases.MAX_NAMES)
+                .getString(), width - 21);
+    }
+
     private Component saveButtonLabel() {
         if (loadFailed && !selectionExpired) return Component.translatable("config.spark_fix.operation.retry");
-        return text("detail_save");
+        return text("alias_save");
     }
 
     private Box layoutTags(boolean main, int x, int y, int boxWidth, Map<Object, EditBox> previousInputs) {
@@ -233,7 +255,7 @@ final class CollectPlayerAliasEditorScreen extends Screen {
         List<Tag> tags = main ? mainTags : aliasTags;
         int buttonReserve = main ? 40 : 22;
         for (Tag tag : tags) {
-            int chipWidth = Math.min(boxWidth, Math.min(280, Math.max(92, font.width(tag.text) + buttonReserve + 12)));
+            int chipWidth = chipWidth(tag.text, buttonReserve, boxWidth);
             if (cursorX > x && cursorX + chipWidth > right) {
                 cursorX = x;
                 cursorY += ROW_HEIGHT + 6;
@@ -249,11 +271,15 @@ final class CollectPlayerAliasEditorScreen extends Screen {
         String entryText = main ? pendingMainText : pendingAliasText;
         Component hint = text(main ? "alias_main_input" : "alias_search_input");
         EditBox entry = input(cursorX, cursorY + 6, Math.max(1, right - cursorX - 2), entryText, hint, previousInputs.get(entryKey));
-        entry.setHint(hint.copy().withColor(0xB8C7DC));
+        String placeholder = IntegrationSettingsStyle.fit(font, hint.getString(), entry.getWidth());
+        entry.setHint(Component.literal(placeholder).withColor(0xB8C7DC));
         entry.setResponder(value -> {
-            if (main) pendingMainText = value;
-            else pendingAliasText = value;
+            if (main) {
+                pendingMainText = value;
+                preview = null;
+            } else pendingAliasText = value;
             clearErrorStatus();
+            updateClearButton();
         });
         inputTags.put(entry, entryKey);
         if (main) mainEntry = entry;
@@ -263,19 +289,18 @@ final class CollectPlayerAliasEditorScreen extends Screen {
         int addY = cursorY + 3;
         SettingsIconButton addBtn = icon(addX, addY, SettingsIconButton.Icon.ADD,
                 text(main ? "alias_main_add" : "alias_search_add"), () -> {
-                    if (main) {
-                        if (!pendingMainText.isBlank()) commitEntry(true);
-                        else addBlankTag(true);
-                    } else {
-                        if (!pendingAliasText.isBlank()) commitEntry(false);
-                        else addBlankTag(false);
-                    }
+                    if ((main ? pendingMainText : pendingAliasText).isBlank()) addBlankTag(main);
+                    else commitEntry(main);
                 });
         if (main) mainAddButton = addBtn;
         else aliasAddButton = addBtn;
 
         int boxHeight = Math.max(34, cursorY + ROW_HEIGHT + 6 - y);
         return new Box(x, y, boxWidth, boxHeight);
+    }
+
+    private int chipWidth(String value, int reserve, int available) {
+        return Math.min(available, Math.clamp(font.width(value) + reserve + 12, 92, 280));
     }
 
     private void addTagInput(Tag tag, boolean main, int x, int y, int tagWidth, EditBox previous) {
@@ -287,8 +312,9 @@ final class CollectPlayerAliasEditorScreen extends Screen {
         input.setHint(Component.translatable("config.spark_fix.litematica_tag_empty").withColor(0xB8C7DC));
         input.setResponder(value -> {
             tag.text = value;
+            if (main) preview = null;
             clearErrorStatus();
-            layoutDirty = true;
+            if (chipWidth(value, buttonReserve, panelWidth - 52) != tagWidth) layoutDirty = true;
         });
         inputTags.put(input, tag);
         if (main) {
@@ -349,7 +375,7 @@ final class CollectPlayerAliasEditorScreen extends Screen {
     }
 
     private void clearErrorStatus() {
-        if (!loading && !saving && !loadFailed && !selectionExpired) {
+        if (canEdit() && !status.getString().isEmpty()) {
             status = Component.empty();
             statusColor = IntegrationSettingsStyle.SECONDARY;
         }
@@ -433,10 +459,9 @@ final class CollectPlayerAliasEditorScreen extends Screen {
 
     private void updateActionButtons() {
         boolean editable = canEdit();
-        if (mainEntry != null) mainEntry.setEditable(editable);
-        if (aliasEntry != null) aliasEntry.setEditable(editable);
-        for (var entry : inputTags.entrySet()) {
-            entry.getKey().setEditable(editable);
+        for (var widget : formWidgets) {
+            if (widget instanceof EditBox input) input.setEditable(editable);
+            else widget.active = editable;
         }
         if (mainAddButton != null) mainAddButton.active = editable && mainTags.size() < CollectionAliases.MAX_NAMES;
         if (aliasAddButton != null) aliasAddButton.active = editable && aliasTags.size() < CollectionAliases.MAX_NAMES;
@@ -444,15 +469,17 @@ final class CollectPlayerAliasEditorScreen extends Screen {
         for (SettingsIconButton btn : downButtons.values()) {
             btn.active = canMove;
         }
-        if (clearButton != null) {
-            clearButton.active = editable && (!mainTags.isEmpty() || !aliasTags.isEmpty()
-                    || !pendingMainText.isBlank() || !pendingAliasText.isBlank());
-        }
+        updateClearButton();
         if (cancelButton != null) cancelButton.active = !saving;
         if (saveButton != null) {
             saveButton.setMessage(saveButtonLabel());
             saveButton.active = (loadFailed && !selectionExpired && !loading) || editable;
         }
+    }
+
+    private void updateClearButton() {
+        if (clearButton != null) clearButton.active = canEdit() && (!mainTags.isEmpty() || !aliasTags.isEmpty()
+                || !pendingMainText.isBlank() || !pendingAliasText.isBlank());
     }
 
     private void onPrimaryAction() {
@@ -542,7 +569,7 @@ final class CollectPlayerAliasEditorScreen extends Screen {
         if (!previewMains.isEmpty()) {
             return CollectedDisplayText.label(String.join(" / ", previewMains));
         }
-        return player.name().isEmpty() ? text("unknown_head_owner") : Component.literal(player.name());
+        return account;
     }
 
     @Override
@@ -559,7 +586,6 @@ final class CollectPlayerAliasEditorScreen extends Screen {
     public void tick() {
         super.tick();
         if (layoutDirty) layoutWidgets();
-        else updateActionButtons();
     }
 
     @Override
@@ -580,7 +606,12 @@ final class CollectPlayerAliasEditorScreen extends Screen {
                 return true;
             }
         }
-        return super.keyPressed(event);
+        boolean handled = super.keyPressed(event);
+        if (handled && getFocused() instanceof AbstractWidget widget && formWidgets.contains(widget)) {
+            int delta = Math.min(0, widget.getY() - viewportTop - 4) + Math.max(0, widget.getBottom() - viewportBottom + 4);
+            applyScroll(Math.clamp(scroll + delta, 0, maxScroll));
+        }
+        return handled;
     }
 
     @Override
@@ -595,7 +626,10 @@ final class CollectPlayerAliasEditorScreen extends Screen {
         if (click.button() == GLFW.GLFW_MOUSE_BUTTON_LEFT && maxScroll > 0
                 && click.y() >= viewportTop && click.y() < viewportBottom
                 && click.x() >= panelLeft + panelWidth - 8 && click.x() < panelLeft + panelWidth) {
-            draggingScroll = true;
+            int thumb = IntegrationSettingsStyle.scrollThumbHeight(viewportTop, viewportBottom, maxScroll);
+            int top = IntegrationSettingsStyle.scrollThumbY(viewportTop, viewportBottom, maxScroll, thumb, scroll);
+            double offset = click.y() - top;
+            grabbedAt = offset >= 0 && offset < thumb ? offset : thumb / 2.0;
             scrollTo(click.y());
             return true;
         }
@@ -642,22 +676,22 @@ final class CollectPlayerAliasEditorScreen extends Screen {
 
     @Override
     public boolean mouseDragged(MouseButtonEvent event, double deltaX, double deltaY) {
-        if (!draggingScroll) return super.mouseDragged(event, deltaX, deltaY);
+        if (grabbedAt < 0) return super.mouseDragged(event, deltaX, deltaY);
         scrollTo(event.y());
         return true;
     }
 
     @Override
     public boolean mouseReleased(MouseButtonEvent event) {
-        if (!draggingScroll) return super.mouseReleased(event);
-        draggingScroll = false;
+        if (grabbedAt < 0) return super.mouseReleased(event);
+        grabbedAt = -1;
         return true;
     }
 
     private void scrollTo(double mouseY) {
         int thumb = IntegrationSettingsStyle.scrollThumbHeight(viewportTop, viewportBottom, maxScroll);
         double travel = Math.max(1, viewportBottom - viewportTop - thumb);
-        double fraction = Math.clamp((mouseY - viewportTop - thumb / 2.0) / travel, 0, 1);
+        double fraction = Math.clamp((mouseY - viewportTop - grabbedAt) / travel, 0, 1);
         applyScroll((int) Math.round(maxScroll * fraction));
     }
 
@@ -672,20 +706,15 @@ final class CollectPlayerAliasEditorScreen extends Screen {
     public void extractBackground(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
         if (layoutDirty) layoutWidgets();
         super.extractBackground(graphics, mouseX, mouseY, partialTick);
-        float progress = Math.clamp((System.nanoTime() - openedAt) / 140_000_000f, 0, 1);
-        int color = IntegrationSettingsStyle.blend(IntegrationSettingsStyle.PANEL, IntegrationSettingsStyle.SHEET,
-                progress * progress * (3 - 2 * progress));
-        IntegrationSettingsStyle.roundedRect(graphics, panelLeft, 10, panelWidth, height - 20, 12, color);
-        IntegrationSettingsStyle.title(graphics, font, title, panelLeft + 14, 20, panelWidth - 28);
-
-        Component account = player.name().isEmpty() ? text("unknown_head_owner") : Component.literal(player.name());
-        Component subtitle = text("alias_account_subtitle", account);
-        graphics.text(font, IntegrationSettingsStyle.fit(font, subtitle.getString(), panelWidth - 28),
-                panelLeft + 14, 34, IntegrationSettingsStyle.SECONDARY, false);
-
-        Component preview = text("alias_preview_line", previewDisplayName());
-        graphics.text(font, CollectedDisplayText.fit(font, preview, panelWidth - 28),
-                panelLeft + 14, 47, IntegrationSettingsStyle.TITLE, false);
+        IntegrationSettingsStyle.sheet(graphics, panelLeft, 7, panelWidth, height - 14);
+        IntegrationSettingsStyle.heading(graphics, font, title, panelLeft + 14, 17, panelWidth - 28,
+                IntegrationSettingsStyle.Glyph.TAG);
+        initial.draw(graphics, font, panelLeft + 14, 34);
+        graphics.text(font, subtitle, panelLeft + 48, 36, IntegrationSettingsStyle.SECONDARY, false);
+        if (preview == null) {
+            preview = CollectedDisplayText.fit(font, text("alias_preview_line", previewDisplayName()), panelWidth - 62);
+        }
+        graphics.text(font, preview, panelLeft + 48, 50, IntegrationSettingsStyle.TITLE, false);
         graphics.fill(panelLeft + 14, viewportTop - 4, panelLeft + panelWidth - 14, viewportTop - 3,
                 IntegrationSettingsStyle.DIVIDER);
 
@@ -696,23 +725,31 @@ final class CollectPlayerAliasEditorScreen extends Screen {
             IntegrationSettingsStyle.roundedRect(graphics, chip.x, chipY, chip.width, ROW_HEIGHT, 6,
                     chip.main ? IntegrationSettingsStyle.LIST_ROW_SELECTED : IntegrationSettingsStyle.LIST_ROW);
         }
-        Component mainHeading = text("alias_section_count", text("alias_main_label"), mainTags.size(), CollectionAliases.MAX_NAMES);
-        graphics.text(font, IntegrationSettingsStyle.fit(font, mainHeading.getString(), mainBox.width),
-                mainBox.x, mainLabelY - scroll + 1, IntegrationSettingsStyle.ACCENT, false);
-        graphics.text(font, IntegrationSettingsStyle.fit(font, text("alias_main_hint").getString(), mainBox.width),
-                mainBox.x, mainHintY - scroll + 1, IntegrationSettingsStyle.MUTED, false);
-
-        Component aliasHeading = text("alias_section_count", text("alias_search_label"), aliasTags.size(), CollectionAliases.MAX_NAMES);
-        graphics.text(font, IntegrationSettingsStyle.fit(font, aliasHeading.getString(), aliasBox.width),
-                aliasBox.x, aliasLabelY - scroll + 1, IntegrationSettingsStyle.ACCENT, false);
-        graphics.text(font, IntegrationSettingsStyle.fit(font, text("alias_search_hint").getString(), aliasBox.width),
-                aliasBox.x, aliasHintY - scroll + 1, IntegrationSettingsStyle.MUTED, false);
+        drawSection(graphics, mainLabelY, mainHeading, mainHint, IntegrationSettingsStyle.Glyph.TAG);
+        drawSection(graphics, aliasLabelY, aliasHeading, aliasHint, IntegrationSettingsStyle.Glyph.SEARCH);
         graphics.disableScissor();
 
         IntegrationSettingsStyle.scrollbar(graphics, panelLeft + panelWidth - 5,
                 viewportTop, viewportBottom, maxScroll, scroll);
         graphics.fill(panelLeft + 14, viewportBottom + 3, panelLeft + panelWidth - 14, viewportBottom + 4,
                 IntegrationSettingsStyle.DIVIDER);
+    }
+
+    private void drawSection(GuiGraphicsExtractor graphics, int top, String label, List<FormattedCharSequence> hint,
+                             IntegrationSettingsStyle.Glyph glyph) {
+        int y = top - scroll;
+        if (y + 12 > viewportBottom || y + 13 + 11 * hint.size() <= viewportTop) return;
+        int left = panelLeft + 14;
+        if (y >= viewportTop) {
+            glyph.draw(graphics, left, y - 2, IntegrationSettingsStyle.ACCENT);
+            graphics.text(font, label, left + 20, y + 2, IntegrationSettingsStyle.ACCENT, false);
+        }
+        y += 14;
+        for (var line : hint) {
+            if (y + font.lineHeight > viewportBottom) break;
+            if (y >= viewportTop) graphics.text(font, line, left, y, IntegrationSettingsStyle.SECONDARY, false);
+            y += 11;
+        }
     }
 
     @Override
@@ -726,10 +763,7 @@ final class CollectPlayerAliasEditorScreen extends Screen {
         }
         graphics.disableScissor();
 
-        if (!status.getString().isEmpty()) {
-            graphics.text(font, IntegrationSettingsStyle.fit(font, status.getString(), panelWidth - 28),
-                    panelLeft + 14, viewportBottom + 8, statusColor, false);
-        }
+        statusLine.draw(graphics, font, status, panelLeft + 14, viewportBottom + 8, panelWidth - 28, statusColor, false);
     }
 
     private static final class Tag {

@@ -1,11 +1,12 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 DianBing
+
 package dev.codex.spark_fix;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonParseException;
 
-import javax.imageio.ImageIO;
-import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
@@ -24,6 +25,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import net.minecraft.world.entity.player.PlayerModelType;
 
@@ -91,22 +93,23 @@ final class CollectedPlayerStore {
     }
 
     static String skinMarkKey(String kind, String hash) {
-        if (!isValidSkinMarkKey(kind + ":" + hash)) {
+        String key = kind + ":" + hash;
+        if (!isValidSkinMarkKey(key)) {
             throw new IllegalArgumentException("Invalid skin mark key");
         }
-        return kind + ":" + hash;
+        return key;
     }
 
     static boolean isValidSkinMarkKey(String key) {
         if (key == null) return false;
-        int colon = key.indexOf(':');
-        if (colon <= 0 || colon != key.lastIndexOf(':')) return false;
-        String kind = key.substring(0, colon);
-        if (!kind.equals("head") && !kind.equals("face") && !kind.equals("stamp")) return false;
-        String hash = key.substring(colon + 1);
-        if (hash.length() != 64) return false;
-        for (int i = 0; i < hash.length(); i++) {
-            char c = hash.charAt(i);
+        if (key.startsWith("head:") || key.startsWith("face:")) return validHash(key, 5);
+        return key.startsWith("stamp:") && validHash(key, 6);
+    }
+
+    static boolean validHash(String value, int start) {
+        if (value == null || value.length() != start + 64) return false;
+        for (int i = start; i < value.length(); i++) {
+            char c = value.charAt(i);
             if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
         }
         return true;
@@ -151,13 +154,27 @@ final class CollectedPlayerStore {
         }
 
         Player observe(Player observation) {
-            if (source.ordinal() > observation.source.ordinal()) return this;
-            if (observation.name.isEmpty() || (source == Source.HEAD && observation.source == Source.HEAD && !name.isEmpty())) return this;
-            // A plain TAB update (for example, before teams arrive on login) must not erase a known nickname.
-            boolean hasLabel = observation.tabName != null || observation.tabStyle != null;
-            var oldStyle = tabName != null || name.equals(observation.name) ? tabStyle : null;
-            return new Player(key, uuid, observation.name, observation.source, hasLabel ? observation.tabName : tabName,
-                    stamped, hasLabel ? observation.tabStyle : oldStyle, ignored, stamp, headLink, separate, containerFound, skinMarks);
+            return observe(observation.name, observation.source, observation.tabName, observation.tabStyle);
+        }
+
+        Player observe(String nextName, Source nextSource, CollectedDisplayText display) {
+            String plain = display == null ? null : display.plain();
+            return observe(nextName, nextSource, nextName.equals(plain) ? null : plain,
+                    display != null && display.styled() ? display : null);
+        }
+
+        private Player observe(String nextName, Source nextSource, String label, CollectedDisplayText style) {
+            if (source.ordinal() > nextSource.ordinal() || nextName.isEmpty()) return this;
+            if (source == Source.HEAD && nextSource == Source.HEAD && !name.isEmpty()) return this;
+            // A plain TAB update before team data arrives must preserve a known nickname.
+            if (label == null && style == null) {
+                label = tabName;
+                if (tabName != null || name.equals(nextName)) style = tabStyle;
+            }
+            if (source == nextSource && name.equals(nextName) && Objects.equals(tabName, label)
+                    && Objects.equals(tabStyle, style)) return this;
+            return new Player(key, uuid, nextName, nextSource, label, stamped, style, ignored, stamp, headLink,
+                    separate, containerFound, skinMarks);
         }
 
         Player withStamp(boolean value, Stamp record) {
@@ -350,10 +367,9 @@ final class CollectedPlayerStore {
     private boolean bundleMetadataMatches(Path folder, String filename, Path skin, Path head) throws IOException {
         Path nested = metaPath(folder, filename), legacy = folder.resolve(filename);
         BasicFileAttributes nestedAttributes = imageAttributes(nested), legacyAttributes = imageAttributes(legacy);
-        Path marker = legacyAttributes != null && legacyAttributes.isRegularFile()
-                && (nestedAttributes == null || !nestedAttributes.isRegularFile()
-                || legacyAttributes.lastModifiedTime().compareTo(nestedAttributes.lastModifiedTime()) > 0) ? legacy : nested;
-        BasicFileAttributes attributes = imageAttributes(marker);
+        boolean useLegacy = preferLegacy(nestedAttributes, legacyAttributes);
+        Path marker = useLegacy ? legacy : nested;
+        BasicFileAttributes attributes = useLegacy ? legacyAttributes : nestedAttributes;
         if (attributes == null || !attributes.isRegularFile() || bundleMarkerMatches(marker, skin, head)) return true;
         // A copied legacy archive can coexist with stale metadata in meta/. Validate both
         // against the actual PNGs instead of hiding a valid skin because one marker is old.
@@ -361,6 +377,11 @@ final class CollectedPlayerStore {
         BasicFileAttributes alternativeAttributes = imageAttributes(alternative);
         return alternativeAttributes != null && alternativeAttributes.isRegularFile() && bundleMarkerMatches(alternative, skin, head);
     }
+    static boolean preferLegacy(BasicFileAttributes nested, BasicFileAttributes legacy) {
+        return legacy != null && legacy.isRegularFile() && (nested == null || !nested.isRegularFile()
+                || legacy.lastModifiedTime().compareTo(nested.lastModifiedTime()) > 0);
+    }
+
     private boolean bundleMarkerMatches(Path marker, Path skin, Path head) throws IOException {
         FileStamp mark = imageStamp(marker), raw = imageStamp(skin), preview = imageStamp(head);
         BundleCheck cached = verifiedBundles.get(marker);
@@ -383,8 +404,9 @@ final class CollectedPlayerStore {
                         try {
                             var rawPng = CollectedPlayerImages.checkedSkin(Files.readAllBytes(skin));
                             var headPng = CollectedPlayerImages.checkedPreview(Files.readAllBytes(head), CollectedPlayerImages.HEAD_SIZE);
-                            valid = ImageIO.read(new ByteArrayInputStream(rawPng)) != null
-                                    && ImageIO.read(new ByteArrayInputStream(headPng)) != null;
+                            CollectedPlayerImages.decode(rawPng).flush();
+                            CollectedPlayerImages.decode(headPng).flush();
+                            valid = true;
                         } catch (IOException invalidImage) {
                             SparkFixClient.LOGGER.debug("Could not validate copied collection images for {}", marker, invalidImage);
                         }
@@ -396,11 +418,9 @@ final class CollectedPlayerStore {
         return valid;
     }
     private synchronized void saveBundleMarker(Server server, Player player, ImageKind skinKind, ImageKind headKind,
-                                  String markerName) throws IOException {
+                                  String markerName, byte[] skinBytes, byte[] headBytes) throws IOException {
         Path folder = directory(server);
-        Path skin = path(server, player, skinKind);
-        Path head = path(server, player, headKind);
-        String marker = "v2\n" + fileSignature(skin) + "\n" + fileSignature(head) + "\n";
+        String marker = "v2\n" + fileSignature(skinBytes) + "\n" + fileSignature(headBytes) + "\n";
         Path markerFile = metaPath(folder, player.key() + markerName);
         writeMetadata(folder, player.key() + markerName, marker.getBytes(StandardCharsets.UTF_8));
         Path legacyMarker = folder.resolve(player.key() + markerName);
@@ -411,6 +431,10 @@ final class CollectedPlayerStore {
         long size = Files.size(file);
         if (size > CollectedPlayerImages.MAX_SKIN_PNG_BYTES) throw new IOException("Collected image is too large: " + file);
         return size + ":" + hash(Files.readAllBytes(file));
+    }
+    private static String fileSignature(byte[] bytes) throws IOException {
+        if (bytes.length > CollectedPlayerImages.MAX_SKIN_PNG_BYTES) throw new IOException("Collected image is too large");
+        return bytes.length + ":" + hash(bytes);
     }
     byte[] savedHead(Path skin, Player player, ImageKind kind) throws IOException {
         boolean skull = kind == ImageKind.SKULL_SKIN;
@@ -626,10 +650,11 @@ final class CollectedPlayerStore {
         Player player = requirePlayer(entry, observed);
         if (entry.isDeleted(player.key()) || player.ignored()) return;
         Player account = player;
-        for (var link : headLinks(entry).entrySet()) if (link.getValue().key().equals(player.key())) {
+        var linked = headLinks(entry);
+        for (var link : linked.entrySet()) if (link.getValue().key().equals(player.key())) {
             account = entry.players().get(link.getKey()); break;
         }
-        Player head = headLinks(entry).get(account.key());
+        Player head = linked.get(account.key());
         if (account.ignored() || head != null && head.ignored()) return;
         var links = CollectionSkinMerge.links(this, server, account, head);
         for (String key : CollectionSkinMerge.members(links, skinKey)) {
@@ -872,7 +897,7 @@ final class CollectedPlayerStore {
         if (icon == null) return;
         try {
             CollectedPlayerImages.checkedPreview(icon, SERVER_ICON_SIZE);
-            if (ImageIO.read(new ByteArrayInputStream(icon)) == null) throw new IOException("Unreadable server icon");
+            CollectedPlayerImages.decode(icon).flush();
         } catch (IOException invalidIcon) {
             SparkFixClient.LOGGER.debug("Ignoring invalid icon for collected server {}", server.address(), invalidIcon);
             return;
@@ -1101,15 +1126,15 @@ final class CollectedPlayerStore {
         writeIfChanged(path(server, player, ImageKind.HEAD), head);
         writeMetadata(folder, player.key() + ".skin-model",
                 (model == PlayerModelType.SLIM ? "slim\n" : "wide\n").getBytes(StandardCharsets.UTF_8));
-        saveBundleMarker(server, player, ImageKind.SKIN, ImageKind.HEAD, ".skin.checksum");
+        saveBundleMarker(server, player, ImageKind.SKIN, ImageKind.HEAD, ".skin.checksum", skin, head);
     }
 
-    void saveTab(Server server, Player player, byte[] face) throws IOException {
+    boolean saveTab(Server server, Player player, byte[] face) throws IOException {
         histories.clear();
-        if (!hasSkin(server, player)) {
-            history.replace(this, server, player, ImageKind.TAB, face, null, null);
-            writeIfChanged(path(server, player, ImageKind.TAB), face);
-        }
+        if (hasSkin(server, player)) return false;
+        history.replace(this, server, player, ImageKind.TAB, face, null, null);
+        writeIfChanged(path(server, player, ImageKind.TAB), face);
+        return true;
     }
 
     SkullPreview skullPreview(Server server, Player observed) throws IOException {
@@ -1133,7 +1158,8 @@ final class CollectedPlayerStore {
             writeIfChanged(path(server, player, ImageKind.SKULL_HEAD), head);
             writeMetadata(folder, player.key() + ".skull-model",
                     (model == PlayerModelType.SLIM ? "slim\n" : "wide\n").getBytes(StandardCharsets.UTF_8));
-            saveBundleMarker(server, player, ImageKind.SKULL_SKIN, ImageKind.SKULL_HEAD, ".skull.checksum");
+            saveBundleMarker(server, player, ImageKind.SKULL_SKIN, ImageKind.SKULL_HEAD,
+                    ".skull.checksum", skin, head);
         } else if (face != null) {
             history.replace(this, server, player, ImageKind.SKULL_FACE, face, null, null);
             writeIfChanged(path(server, player, ImageKind.SKULL_FACE), face);
@@ -1179,6 +1205,10 @@ final class CollectedPlayerStore {
     Path root() { return root; }
     static Map<String, SkinMark> skinDecisions(Player player) { return player.skinMarks() == null ? Map.of() : player.skinMarks(); }
     Map<String, Player> rawPlayers(Server server) throws IOException { return Map.copyOf(catalog(server).players()); }
+    List<Player> activePlayers(Server server) throws IOException {
+        Catalog current = catalog(server);
+        return current.players().values().stream().filter(player -> !current.isDeleted(player.key())).toList();
+    }
     Map<String, Player> linkedHeads(Server server) throws IOException { return Map.copyOf(headLinks(catalog(server))); }
     boolean deleted(Server server, String key) throws IOException { return catalog(server).isDeleted(key); }
 

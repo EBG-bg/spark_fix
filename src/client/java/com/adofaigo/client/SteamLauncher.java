@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 DianBing
+
 package com.adofaigo.client;
 
 import com.adofaigo.AdofoigoMod;

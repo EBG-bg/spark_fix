@@ -1,6 +1,10 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 DianBing
+
 package dev.codex.spark_fix;
 
 import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.nio.file.attribute.BasicFileAttributes;
@@ -74,6 +78,23 @@ final class CollectionFiles {
                 digest.update(buffer, 0, count);
             }
         }
+        return HexFormat.of().formatHex(digest.digest());
+    }
+
+    static String copyAndDigest(Path source, OutputStream output, long expectedBytes) throws IOException {
+        MessageDigest digest = sha256();
+        byte[] buffer = new byte[65536];
+        long copied = 0;
+        try (var input = Files.newInputStream(source)) {
+            int count;
+            while ((count = input.read(buffer)) != -1) {
+                if ((copied += count) > expectedBytes)
+                    throw new CollectionOperationException("ARCHIVE_SOURCE_CHANGED");
+                digest.update(buffer, 0, count);
+                output.write(buffer, 0, count);
+            }
+        }
+        if (copied != expectedBytes) throw new CollectionOperationException("ARCHIVE_SOURCE_CHANGED");
         return HexFormat.of().formatHex(digest.digest());
     }
 

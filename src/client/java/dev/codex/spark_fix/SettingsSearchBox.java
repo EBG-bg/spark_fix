@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 DianBing
+
 package dev.codex.spark_fix;
 
 import net.minecraft.client.gui.Font;
@@ -12,6 +15,8 @@ class SettingsSearchBox extends EditBox {
     private final Font font;
     private final Component label;
     private final Component hint;
+    private final IntegrationSettingsStyle.Caption labelText = new IntegrationSettingsStyle.Caption();
+    private final IntegrationSettingsStyle.Caption hintText = new IntegrationSettingsStyle.Caption();
     private final IntegrationSettingsStyle.HoverFade floatFade = new IntegrationSettingsStyle.HoverFade(150_000_000f);
     private final IntegrationSettingsStyle.HoverFade focusFade = new IntegrationSettingsStyle.HoverFade(150_000_000f);
     private boolean invalid;
@@ -23,8 +28,8 @@ class SettingsSearchBox extends EditBox {
     SettingsSearchBox(Font font, int x, int y, int width, int height, Component label, Component hint) {
         super(font, x, y, width, height, label);
         this.font = font;
-        this.label = label.copy();
-        this.hint = hint.copy();
+        this.label = label;
+        this.hint = hint.equals(label) ? label : hint;
         setBordered(false);
         setTextShadow(false);
         setHint(Component.empty());
@@ -68,7 +73,7 @@ class SettingsSearchBox extends EditBox {
                 ? IntegrationSettingsStyle.CONTROL_ERROR
                 : IntegrationSettingsStyle.blend(IntegrationSettingsStyle.SECONDARY, IntegrationSettingsStyle.ACCENT, focus);
 
-        if (hint.getString().equals(label.getString())) {
+        if (hint == label) {
             drawLabel(graphics, label, labelY, labelScale, labelColor);
         } else {
             if (progress < 0.99f) {
@@ -81,15 +86,19 @@ class SettingsSearchBox extends EditBox {
             }
         }
 
-        IntegrationSettingsStyle.underlineAt(graphics, this, getX(), underlineY, getInnerWidth(),
-                isMouseOver(mouseX, mouseY), invalid);
+        IntegrationSettingsStyle.underlineAt(graphics, getX(), underlineY, getInnerWidth(),
+                isMouseOver(mouseX, mouseY), invalid, focus);
     }
 
     private void drawLabel(GuiGraphicsExtractor graphics, Component text, float y, float scale, int color) {
         if ((color >>> 24) < 4) return;
-        int maxWidth = Math.max(1, Math.round(getInnerWidth() / Math.max(0.5f, scale)));
-        String visible = IntegrationSettingsStyle.fit(font, text.getString(), maxWidth);
+        int maxWidth = Math.round(getInnerWidth() / scale);
+        String visible = (text == label ? labelText : hintText).fitText(font, text, maxWidth);
         if (visible.isEmpty()) return;
+        if (scale == 1f) {
+            graphics.text(font, visible, getX(), Math.round(y), color, false);
+            return;
+        }
         graphics.pose().pushMatrix();
         graphics.pose().translate(getX(), y);
         graphics.pose().scale(scale, scale);

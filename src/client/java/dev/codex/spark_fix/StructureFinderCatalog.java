@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 DianBing
+
 package dev.codex.spark_fix;
 
 import com.google.gson.JsonElement;
@@ -378,7 +381,8 @@ public final class StructureFinderCatalog {
                 }
             }
             return result;
-        } catch (RuntimeException | IOException ignored) {
+        } catch (RuntimeException | IOException failure) {
+            SparkFixClient.LOGGER.warn("Could not read built-in structure template manifest", failure);
             return Map.of();
         }
     }
@@ -437,7 +441,8 @@ public final class StructureFinderCatalog {
                         atLeast(size, 2), samples, anchor));
             }
             return result;
-        } catch (IOException | RuntimeException ignored) {
+        } catch (IOException | RuntimeException failure) {
+            SparkFixClient.LOGGER.debug("Could not read structure template {}", resource, failure);
             return List.of();
         }
     }

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 DianBing
+
 package dev.codex.spark_fix;
 
 import com.mojang.blaze3d.platform.NativeImage;
@@ -94,7 +97,7 @@ final class LitematicaModuleButton extends AbstractWidget {
         }
         int badgeX = x + SIZE - 10;
         int badgeY = y + SIZE - 10;
-        IntegrationSettingsStyle.roundedRect(graphics, badgeX - 1, badgeY - 1, 11, 11, 4, 0xEE111824);
+        IntegrationSettingsStyle.roundedRect(graphics, badgeX - 1, badgeY - 1, 11, 11, 4, 0xB83A5268);
         int color = shown ? IntegrationSettingsStyle.SUCCESS : IntegrationSettingsStyle.CONTROL_ERROR;
         if (shown) {
             for (int i = 0; i < 3; i++) graphics.fill(badgeX + i, badgeY + 3 + i, badgeX + i + 2, badgeY + 5 + i, color);

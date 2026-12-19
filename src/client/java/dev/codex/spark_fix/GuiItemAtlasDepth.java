@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: CC0-1.0
+
 package dev.codex.spark_fix;
 
 /** Iris 1.11.2 uses the world depth convention even for the independent vanilla GUI item atlas. */

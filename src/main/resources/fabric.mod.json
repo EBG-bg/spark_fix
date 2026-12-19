@@ -8,7 +8,7 @@
                     "Codex",
                     "DianBing"
                 ],
-    "license":  "CC0-1.0",
+    "license":  ["MIT", "CC0-1.0"],
     "icon":  "assets/spark_fix/icon.png",
     "contact":  {
                     "homepage":  "https://www.mcmod.cn/class/31287.html"

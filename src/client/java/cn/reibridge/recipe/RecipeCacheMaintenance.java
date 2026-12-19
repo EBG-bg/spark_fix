@@ -1,12 +1,17 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 DianBing
+
 package cn.reibridge.recipe;
 
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
 import net.minecraft.SharedConstants;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryIteratorException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
@@ -81,7 +86,7 @@ public final class RecipeCacheMaintenance {
                     reclaimed += current.size();
                     deleted++;
                 }
-            } catch (IOException | RuntimeException exception) {
+            } catch (IOException | SecurityException exception) {
                 problems.add(problem(server.directory(), exception));
             }
         }
@@ -102,7 +107,7 @@ public final class RecipeCacheMaintenance {
             List<Path> children;
             try (var stream = Files.list(root)) { children = stream.toList(); }
             for (Path child : children) {
-                if (Files.isRegularFile(child, LinkOption.NOFOLLOW_LINKS) && !Files.isSymbolicLink(child)) {
+                if (Files.isRegularFile(child, LinkOption.NOFOLLOW_LINKS)) {
                     total += Files.size(child);
                     continue;
                 }
@@ -112,7 +117,7 @@ public final class RecipeCacheMaintenance {
                     List<Candidate> parts = new ArrayList<>();
                     try (var files = Files.list(child)) {
                         for (Path file : files.toList()) {
-                            if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(file)) continue;
+                            if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) continue;
                             BasicFileAttributes attributes = regularFile(file);
                             total += attributes.size();
                             if (PART_NAME.matcher(file.getFileName().toString()).matches()) {
@@ -141,12 +146,12 @@ public final class RecipeCacheMaintenance {
                     reclaimable += unused.stream().mapToLong(Candidate::bytes).sum();
                     reclaimableFiles += unused.size();
                     servers.add(new ServerPlan(child, unused, List.copyOf(stamps)));
-                } catch (IOException | RuntimeException exception) {
+                } catch (IOException | DirectoryIteratorException | SecurityException exception) {
                     skipped++;
                     problems.add(problem(child, exception));
                 }
             }
-        } catch (IOException | RuntimeException exception) {
+        } catch (IOException | DirectoryIteratorException | SecurityException exception) {
             problems.add(problem(root, exception));
         }
         return new Plan(root, new Stats(total, reclaimable, reclaimableFiles, skipped, problems), List.copyOf(servers));
@@ -177,14 +182,14 @@ public final class RecipeCacheMaintenance {
                 references.add(part.get("file").getAsString());
             }
             return references;
-        } catch (IllegalArgumentException | IllegalStateException | NullPointerException exception) {
+        } catch (JsonParseException | IllegalArgumentException | IllegalStateException | NullPointerException exception) {
             throw new IOException("invalid manifest: " + file.getFileName(), exception);
         }
     }
 
     private static void requireDirectory(Path directory) throws IOException {
         BasicFileAttributes attributes = Files.readAttributes(directory, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-        if (!attributes.isDirectory() || attributes.isSymbolicLink() || Files.isSymbolicLink(directory)
+        if (!attributes.isDirectory()
                 || !directory.toRealPath().equals(directory.toAbsolutePath().normalize())) {
             throw new IOException("cache directory is not an ordinary local directory: " + directory);
         }
@@ -192,7 +197,7 @@ public final class RecipeCacheMaintenance {
 
     private static BasicFileAttributes regularFile(Path file) throws IOException {
         BasicFileAttributes attributes = Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-        if (!attributes.isRegularFile() || attributes.isSymbolicLink() || Files.isSymbolicLink(file)
+        if (!attributes.isRegularFile()
                 || !file.toRealPath().equals(file.toAbsolutePath().normalize())) {
             throw new IOException("cache manifest or part is not an ordinary local file: " + file);
         }

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 DianBing
+
 package dev.codex.spark_fix;
 
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -27,24 +30,21 @@ import org.lwjgl.glfw.GLFW;
 
 import java.io.IOException;
 import java.nio.file.Files;
-import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Comparator;
 import java.util.List;
-import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 
+import static dev.codex.spark_fix.IntegrationSettingsStyle.Glyph;
+
 /** Vanilla controls and a scrollable gallery of the selected server's local collection. */
 final class CollectPlayersScreen extends Screen {
     private static final String PREFIX = "gui.spark_fix.collect_players.";
-    private static final int LIST_TOP = 102;
+    private static final int COLLECTION_ROW = 0xA5365068;
+    private static final int COLLECTION_ROW_HOVER = 0xC64B6E88;
+    private static final int COLLECTION_ROW_SELECTED = 0xD25581A0;
     private static final int CHECK_SIZE = 17;
-    private static final Identifier UNCHECKED = Identifier.withDefaultNamespace("widget/checkbox");
-    private static final Identifier UNCHECKED_FOCUSED = Identifier.withDefaultNamespace("widget/checkbox_highlighted");
-    private static final Identifier CHECKED = Identifier.withDefaultNamespace("widget/checkbox_selected");
-    private static final Identifier CHECKED_FOCUSED = Identifier.withDefaultNamespace("widget/checkbox_selected_highlighted");
     private final Screen parent;
     private final CollectPlayers collector = CollectPlayers.get();
     private CollectedPlayerTextures textures;
@@ -72,6 +72,7 @@ final class CollectPlayersScreen extends Screen {
     private int nowCount;
     private ServerData selection;
     private List<CollectedPlayerStore.View> displayed = List.of();
+    private Row[] rowCache = new Row[0];
     private long revision = -1;
     private long wishlistRevision = -1;
     private long archiveRevision = -1;
@@ -79,11 +80,17 @@ final class CollectPlayersScreen extends Screen {
     private int viewTicks;
     private int left;
     private int panelWidth;
-    private int listTop = LIST_TOP;
+    private int listTop, statusY;
     private boolean directoryFailed;
     private boolean invalidServer;
     private String serverKey;
     private Component status = Component.empty();
+    private String fittedStatus = "";
+    private boolean statusClipped;
+    private String progress = "";
+    private int progressWidth;
+    private String emptyMessage = "";
+    private String emptyHint = "";
 
     private static Component speedLabel() {
         double speed = SparkFixConfig.collectionScroll();
@@ -123,33 +130,39 @@ final class CollectPlayersScreen extends Screen {
         updateArchiveRevision();
         String filter = search == null ? "" : search.getValue();
         double scroll = list == null ? 0 : list.scrollAmount();
-        panelWidth = Math.min(500, Math.max(1, width - 42));
+        panelWidth = Math.min(508, Math.max(1, width - 32));
         left = (width - panelWidth) / 2;
         boolean compactToolbar = panelWidth < 240;
-        int toolsY = compactToolbar ? 124 : 100;
-        listTop = toolsY + 22;
+        boolean compact = height < 256;
+        statusY = compact ? 59 : 64;
+        int searchY = compact ? 72 : 77;
+        int toolsY = searchY + (compactToolbar ? 48 : compact ? 22 : 24);
+        listTop = toolsY + (compact ? 21 : 23);
         int column = Math.max(1, (panelWidth - 16) / 5);
         int footer = height - 27;
         serverButton = addRenderableWidget(new ServerButton());
         int filterWidth = Math.min(panelWidth / 3, 14 + Arrays.stream(StampFilter.values())
                 .mapToInt(value -> font.width(value.label())).max().orElseThrow());
         int trashWidth = Math.min(panelWidth / 3, 16 + Math.max(font.width(text("recycle_open")), font.width(text("recycle_back"))));
-        search = addRenderableWidget(new SettingsSearchBox(font, left, 77, 1, 19, text("search"), text("search")));
+        search = addRenderableWidget(new SettingsSearchBox(font, left, searchY, 1, 19, text("search")));
         search.setMaxLength(CollectedPlayerStore.MAX_TAB_NAME);
         search.setTooltip(Tooltip.create(text("alias_search_box_hint")));
         search.setValue(filter);
-        search.setResponder(ignored -> rebuildRows());
+        search.setResponder(ignored -> {
+            list.setScrollAmount(0);
+            rebuildRows();
+        });
         int trashLeft = left + panelWidth - trashWidth;
-        stampFilterButton = addRenderableWidget(new SettingsButton(trashLeft - filterWidth - 4, 77, filterWidth, 20,
+        stampFilterButton = addRenderableWidget(new SettingsButton(trashLeft - filterWidth - 4, searchY, filterWidth, 20,
                 stampFilter.label(), () -> cycleStampFilter(1)));
         stampFilterButton.setTooltip(Tooltip.create(text("filter_help")));
-        recycleButton = addRenderableWidget(new SettingsButton(trashLeft, 77, trashWidth, 20, text("recycle_open"), () -> {
+        recycleButton = addRenderableWidget(new SettingsButton(trashLeft, searchY, trashWidth, 20, text("recycle_open"), () -> {
             recycleBin = !recycleBin;
             list.setScrollAmount(0);
             rebuildRows();
             updateStatus();
         }));
-        speed = addRenderableWidget(new SettingsButton(left, compactToolbar ? 101 : 77, 33, 20, speedLabel(), () -> {
+        speed = addRenderableWidget(new SettingsButton(left, compactToolbar ? searchY + 24 : searchY, 33, 20, speedLabel(), () -> {
             boolean saved = SparkFixConfig.cycleCollectionScroll();
             speed.setMessage(speedLabel());
             speed.setTooltip(Tooltip.create(text(saved ? "wheel_help" : "wheel_failed")));
@@ -169,18 +182,20 @@ final class CollectPlayersScreen extends Screen {
         integrityButton.setTooltip(Tooltip.create(text("integrity_open_hint")));
         list = addRenderableWidget(new PlayerList(Math.max(1, footer - listTop - 9)));
         list.setX(left);
+        // A rebuilt widget may have a new font, language or list owner.
+        rowCache = new Row[0];
         refresh = addRenderableWidget(footerButton("refresh", "refresh_short", left, footer, column, this::refresh));
         join = addRenderableWidget(footerButton("join", "join_short", left + column + 4, footer, column, this::joinServer));
         folder = addRenderableWidget(footerButton("folder", "folder_short", left + (column + 4) * 2, footer, column, this::openFolder));
         undoButton = addRenderableWidget(new SettingsButton(left + (column + 4) * 3, footer, column, 20,
                 Component.translatable("config.spark_fix.collect.undo.button"), this::openUndoScreen));
         addRenderableWidget(new SettingsButton(left + (column + 4) * 4, footer,
-                panelWidth - (column + 4) * 4, 20, CommonComponents.GUI_DONE, this::onClose));
+                panelWidth - (column + 4) * 4, 20, CommonComponents.GUI_DONE, this::onClose).primary());
         collector.open(minecraft);
         rebuildRows();
         list.setScrollAmount(scroll);
+        wishlistLoadedServer = null;
         updateStatus();
-        refreshWishlistBadge(true);
     }
 
     @Override protected void repositionElements() { rebuildWidgets(); }
@@ -193,8 +208,8 @@ final class CollectPlayersScreen extends Screen {
             collector.refreshViews(minecraft);
         }
         if (revision != collector.revision()) {
-            if (displayed != collector.views() || (!recycleBin && stampFilter == StampFilter.NOW
-                    && !collector.onlinePlayers().equals(previousOnline))) rebuildRows();
+            if (displayed != collector.sortedViews() || (!recycleBin && stampFilter == StampFilter.NOW
+                    && collector.onlinePlayers() != previousOnline)) rebuildRows();
             updateStatus();
         }
         long currentWishlistRevision = collector.wishlistRevision();
@@ -231,19 +246,10 @@ final class CollectPlayersScreen extends Screen {
         String refreshKey = collector.storageFailed() ? "retry_write" : "refresh";
         refresh.setMessage(footerLabel(refreshKey, collector.storageFailed() ? "retry_short" : "refresh_short", refresh.getWidth()));
         refresh.setTooltip(Tooltip.create(text(refreshKey)));
-        folder.active = target != null;
-        if (undoButton != null) undoButton.active = target != null;
-        if (wishlistButton != null) {
-            wishlistButton.active = target != null;
-            wishlistButton.setMessage(wishlistNoticeCount > 0
-                    ? text("wishlist_open_count", wishlistNoticeCount) : text("wishlist_open"));
-        }
-        if (locationsButton != null) {
-            locationsButton.active = target != null;
-            boolean highlighted = collector.headHighlightTarget() != null;
-            locationsButton.setMessage(text(highlighted ? "location_open_active" : "location_open"));
-        }
-        if (integrityButton != null) integrityButton.active = target != null;
+        folder.active = undoButton.active = wishlistButton.active = locationsButton.active = integrityButton.active = target != null;
+        wishlistButton.setMessage(wishlistNoticeCount > 0
+                ? text("wishlist_open_count", wishlistNoticeCount) : text("wishlist_open"));
+        locationsButton.setMessage(text(collector.headHighlightTarget() != null ? "location_open_active" : "location_open"));
         refreshWishlistBadge(false);
         if (invalidServer) status = text("invalid_address");
         else if (collector.recycleFailed()) status = text("recycle_failed");
@@ -262,6 +268,9 @@ final class CollectPlayersScreen extends Screen {
         };
         int pending = collector.pendingSkins();
         if (!recycleBin && pending > 0 && !collector.storageFailed() && !collector.stampFailed() && !collector.recycleFailed()) status = status.copy().append("  ·  ").append(text("pending", pending));
+        String full = status.getString();
+        fittedStatus = IntegrationSettingsStyle.fit(font, full, panelWidth);
+        statusClipped = !full.equals(fittedStatus);
     }
 
     private void rebuildRows() {
@@ -272,49 +281,60 @@ final class CollectPlayersScreen extends Screen {
             textures.clear();
             serverKey = key;
         }
-        displayed = collector.views();
+        var sorted = collector.sortedViews();
+        if (!sameServer || displayed != sorted || rowCache.length != sorted.size()) {
+            displayed = sorted;
+            rowCache = new Row[sorted.size()];
+            recycledCount = stampedCount = 0;
+            for (var view : sorted) {
+                if (view.deleted()) recycledCount++;
+                else if (view.player().stamped()) stampedCount++;
+            }
+            activeCount = sorted.size() - recycledCount;
+        }
         previousOnline = collector.onlinePlayers();
         CollectionAliases.Query query = CollectPlayers.playerSearch(search.getValue());
-        int recycled = 0;
-        int stamped = 0;
-        int now = 0;
-        var matchedViews = new ArrayList<CollectedPlayerStore.View>();
-        for (var view : displayed) {
-            var player = view.player();
-            if (view.deleted()) {
-                recycled++;
-                if (recycleBin && query.matches(view)) matchedViews.add(view);
-            } else {
-                if (player.stamped()) stamped++;
-                boolean canNow = canStampNow(player);
-                if (canNow) now++;
-                if (!recycleBin && stampFilter.includes(player, canNow) && query.matches(view)) {
-                    matchedViews.add(view);
-                }
-            }
-        }
-        recycledCount = recycled;
-        activeCount = displayed.size() - recycled;
-        stampedCount = stamped;
-        nowCount = now;
-        matchedViews.sort(Comparator.comparing(CollectedPlayerStore.View::displayName, String.CASE_INSENSITIVE_ORDER));
         double scroll = sameServer ? list.scrollAmount() : 0;
         Row selected = sameServer ? list.getSelected() : null;
         boolean focused = getFocused() == list;
         int previousIndex = selected != null && focused ? list.children().indexOf(selected) : -1;
-        List<Row> matches = new ArrayList<>(matchedViews.size());
         Row next = null;
         String selectedKey = selected == null ? null : selected.player().key();
-        for (var view : matchedViews) {
-            Row row = new Row(view);
-            matches.add(row);
+        list.clearRows();
+        nowCount = 0;
+        for (int i = 0; i < displayed.size(); i++) {
+            var view = displayed.get(i);
+            if (view.deleted() != recycleBin) continue;
+            if (!recycleBin) {
+                boolean canNow = stampFilter == StampFilter.NOW && canStampNow(view.player());
+                if (canNow) nowCount++;
+                if (!stampFilter.includes(view.player(), canNow)) continue;
+            }
+            if (!query.matches(view)) continue;
+            Row row = rowCache[i];
+            if (row == null) rowCache[i] = row = new Row(view);
+            list.append(row);
             if (selectedKey != null && selectedKey.equals(row.player().key())) next = row;
         }
-        list.replaceEntries(matches);
+        var matches = list.children();
         if (next == null && previousIndex >= 0 && !matches.isEmpty()) next = matches.get(Math.min(previousIndex, matches.size() - 1));
         list.setFocused(focused ? next : null);
         list.setSelected(next);
         list.setScrollAmount(scroll);
+        var summary = recycleBin ? text("recycle_count", recycledCount)
+                : stampFilter == StampFilter.NOW ? text("now_count", nowCount) : text("stamped_count", stampedCount, activeCount);
+        progress = target == null ? "" : IntegrationSettingsStyle.fit(font, summary.getString(), panelWidth / 2);
+        progressWidth = font.width(progress);
+        if (matches.isEmpty()) {
+            String empty = target == null ? "choose_hint"
+                    : recycleBin ? (recycledCount == 0 ? "recycle_empty" : "no_matches")
+                    : stampFilter == StampFilter.NOW && nowCount == 0 ? (collector.isLive() ? "now_empty" : "now_join")
+                    : stampFilter == StampFilter.IGNORED && search.getValue().isBlank() ? "ignored_empty"
+                    : activeCount == 0 ? "empty" : "no_matches";
+            emptyMessage = IntegrationSettingsStyle.fit(font, text(empty).getString(), panelWidth - 18);
+            emptyHint = empty.equals("no_matches")
+                    ? IntegrationSettingsStyle.fit(font, text("filter_hint").getString(), panelWidth - 18) : "";
+        }
     }
 
     private boolean canStampNow(CollectedPlayerStore.Player player) {
@@ -444,6 +464,7 @@ final class CollectPlayersScreen extends Screen {
         var target = collector.target();
         String key = target == null ? null : target.key();
         if (key == null) {
+            if (wishlistLoadedServer != null) wishlistRequest++;
             wishlistLoadedServer = null;
             wishlistNoticeCount = 0;
             return;
@@ -478,47 +499,49 @@ final class CollectPlayersScreen extends Screen {
     @Override public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
         super.extractRenderState(graphics, mouseX, mouseY, partialTick);
         boolean warning = collector.storageFailed() || collector.stampFailed() || collector.recycleFailed() || directoryFailed || invalidServer;
-        line(graphics, status, 64, mouseX, mouseY,
-                warning ? IntegrationSettingsStyle.WARNING : IntegrationSettingsStyle.SECONDARY);
-        if (list.children().isEmpty() && height - listTop >= 48) {
-            String empty = recycleBin ? (recycledCount == 0 ? "recycle_empty" : "no_matches")
-                    : stampFilter == StampFilter.NOW && nowCount == 0 ? (collector.isLive() ? "now_empty" : "now_join")
-                    : stampFilter == StampFilter.IGNORED && search.getValue().isBlank() ? "ignored_empty"
-                    : activeCount == 0 ? "empty" : "no_matches";
-            graphics.centeredText(font, text(empty), width / 2, listTop + 12, IntegrationSettingsStyle.SECONDARY);
+        graphics.text(font, fittedStatus, left, statusY,
+                warning ? IntegrationSettingsStyle.WARNING : IntegrationSettingsStyle.SECONDARY, false);
+        if (statusClipped && mouseX >= left && mouseX < left + panelWidth && mouseY >= statusY && mouseY < statusY + font.lineHeight) {
+            graphics.setTooltipForNextFrame(font, status, mouseX, mouseY);
+        }
+        if (list.children().isEmpty() && list.getHeight() >= 16) {
+            int center = listTop + list.getHeight() / 2;
+            boolean room = list.getHeight() >= 58;
+            int y = room ? center + (emptyHint.isEmpty() ? 8 : 2) : center - 4;
+            if (room) {
+                var icon = collector.target() == null ? Glyph.SERVER : recycleBin ? Glyph.TRASH : Glyph.SEARCH;
+                icon.draw(graphics, width / 2 - 8, y - 25, IntegrationSettingsStyle.ACCENT);
+            }
+            graphics.text(font, emptyMessage, (width - font.width(emptyMessage)) / 2, y, IntegrationSettingsStyle.TITLE, false);
+            if (room && !emptyHint.isEmpty()) graphics.text(font, emptyHint, (width - font.width(emptyHint)) / 2,
+                    y + 15, IntegrationSettingsStyle.SECONDARY, false);
         }
     }
 
     @Override public void extractBackground(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
         super.extractBackground(graphics, mouseX, mouseY, partialTick);
-        IntegrationSettingsStyle.collectionSheet(graphics, left - 9, 4, panelWidth + 18, height - 8);
-        int titleWidth = panelWidth;
-        if (collector.target() != null) {
-            var summary = recycleBin ? text("recycle_count", recycledCount)
-                    : stampFilter == StampFilter.NOW ? text("now_count", nowCount) : text("stamped_count", stampedCount, activeCount);
-            String progress = IntegrationSettingsStyle.fit(font, summary.getString(), panelWidth / 2);
-            int progressWidth = font.width(progress);
-            graphics.text(font, progress, left + panelWidth - progressWidth, 11, IntegrationSettingsStyle.SECONDARY, false);
-            titleWidth -= progressWidth + 6;
-        }
-        IntegrationSettingsStyle.title(graphics, font, recycleBin ? text("recycle_open") : title, left, 11, titleWidth);
-        graphics.fill(left, height - 32, left + panelWidth, height - 31, IntegrationSettingsStyle.DIVIDER);
-    }
-
-    private void line(GuiGraphicsExtractor graphics, Component text, int y, int mouseX, int mouseY, int color) {
-        String label = text.getString();
-        if (font.width(label) > panelWidth) {
-            label = IntegrationSettingsStyle.fit(font, label, panelWidth);
-            if (mouseX >= left && mouseX < left + panelWidth && mouseY >= y && mouseY < y + font.lineHeight) {
-                graphics.setTooltipForNextFrame(font, text, mouseX, mouseY);
+        IntegrationSettingsStyle.sheet(graphics, left - 10, 4, panelWidth + 20, height - 8);
+        int right = left + panelWidth;
+        if (progressWidth > 0) {
+            graphics.text(font, progress, right - progressWidth, 12, IntegrationSettingsStyle.ACCENT, false);
+            if (!recycleBin && stampFilter != StampFilter.NOW && activeCount > 0 && panelWidth >= 345) {
+                int x = right - progressWidth - 68;
+                graphics.fill(x, 15, x + 60, 17, IntegrationSettingsStyle.CONTROL_TRACK);
+                if (stampedCount > 0) graphics.fill(x, 15, x + Math.max(1, Math.round(60f * stampedCount / activeCount)),
+                        17, IntegrationSettingsStyle.SUCCESS);
             }
         }
-        graphics.text(font, label, left, y, color);
+        IntegrationSettingsStyle.heading(graphics, font, recycleBin ? text("recycle_open") : title, left, 12,
+                panelWidth - progressWidth - (panelWidth >= 345 ? 77 : 6), recycleBin ? Glyph.TRASH : Glyph.LAYERS);
+        graphics.fill(left, height - 32, right, height - 31, IntegrationSettingsStyle.DIVIDER);
     }
 
     @Override public void onClose() { minecraft.setScreenAndShow(parent); }
     @Override public boolean isPauseScreen() { return false; }
-    @Override public void removed() { if (textures != null) textures.clear(); }
+    @Override public void removed() {
+        wishlistRequest++;
+        if (textures != null) textures.clear();
+    }
 
     private Component footerLabel(String full, String shortLabel, int width) {
         Component label = text(full);
@@ -545,19 +568,25 @@ final class CollectPlayersScreen extends Screen {
         private Component name = text("choose");
         private Component subtitle = text("add_first_server");
         private final Component switchLabel = text("server_switch_short");
+        private final int controlWidth = font.width(switchLabel);
+        private FormattedCharSequence fittedName;
+        private FormattedCharSequence fittedSubtitle;
         private final IntegrationSettingsStyle.HoverFade hoverFade = new IntegrationSettingsStyle.HoverFade();
 
-        ServerButton() { super(left, 25, panelWidth, 34, text("choose")); }
+        ServerButton() { super(left, statusY - (statusY < 64 ? 37 : 39), panelWidth, statusY < 64 ? 32 : 34, text("choose")); }
 
         void setServer(CollectedPlayerStore.Server selected, CollectedPlayerStore.ServerView saved) {
             icon = saved == null ? null : saved.icon();
             var nextMotd = saved == null ? null : saved.motd();
-            if (Objects.equals(server, selected) && Objects.equals(motd, nextMotd)) return;
+            if (fittedName != null && Objects.equals(server, selected) && Objects.equals(motd, nextMotd)) return;
             server = selected;
             motd = nextMotd;
             name = selected == null ? text("choose") : serverName(selected);
             subtitle = selected == null ? text("add_first_server")
                     : motd == null ? Component.literal(selected.address()) : motd.component();
+            int available = getWidth() - 46 - controlWidth;
+            fittedName = CollectedDisplayText.fit(font, name, available);
+            fittedSubtitle = CollectedDisplayText.fit(font, subtitle, available);
             setMessage(text("server_switch_narration", name));
             if (selected == null) { setTooltip(null); return; }
             var details = name.copy().append("\n").append(selected.address());
@@ -575,48 +604,57 @@ final class CollectPlayersScreen extends Screen {
             int x = getX(), y = getY();
             float hover = hoverFade.sample(isHoveredOrFocused());
             IntegrationSettingsStyle.roundedRect(graphics, x, y, getWidth(), getHeight(), 8,
-                    IntegrationSettingsStyle.blend(IntegrationSettingsStyle.LIST_ROW,
-                            IntegrationSettingsStyle.LIST_ROW_SELECTED, hover));
+                    IntegrationSettingsStyle.blend(COLLECTION_ROW, COLLECTION_ROW_SELECTED, hover));
             if (hover > 0.02f) {
                 graphics.fill(x + 2, y + 8, x + 3, y + 26,
                         IntegrationSettingsStyle.withAlpha(IntegrationSettingsStyle.ACCENT, hover));
             }
-            textures.drawIcon(graphics, icon, x + 6, y + 5, 24);
-            int controlWidth = font.width(switchLabel);
-            int available = getWidth() - 44 - controlWidth;
-            graphics.text(font, CollectedDisplayText.fit(font, name, available), x + 36, y + 6, IntegrationSettingsStyle.TITLE);
-            graphics.text(font, CollectedDisplayText.fit(font, subtitle, available), x + 36, y + 19, IntegrationSettingsStyle.SECONDARY);
-            graphics.text(font, switchLabel, getRight() - controlWidth - 8, y + 13, IntegrationSettingsStyle.ACCENT);
+            if (icon != null) textures.drawIcon(graphics, icon, x + 6, y + 5, 24);
+            else {
+                IntegrationSettingsStyle.roundedRect(graphics, x + 6, y + 5, 24, 24, 6, IntegrationSettingsStyle.ACCENT_SOFT);
+                Glyph.SERVER.draw(graphics, x + 10, y + 9, IntegrationSettingsStyle.ACCENT);
+            }
+            graphics.text(font, fittedName, x + 36, y + 6, IntegrationSettingsStyle.TITLE, false);
+            graphics.text(font, fittedSubtitle, x + 36, y + 19, IntegrationSettingsStyle.SECONDARY, false);
+            graphics.text(font, switchLabel, getRight() - controlWidth - 8, y + 13, IntegrationSettingsStyle.ACCENT, false);
         }
     }
 
     private final class PlayerList extends CollectionList<Row> {
         PlayerList(int height) { super(CollectPlayersScreen.this.minecraft, panelWidth, height, listTop, 44); }
-
+        void clearRows() { clearEntries(); }
+        void append(Row row) { addEntry(row); }
     }
 
     private final class Row extends ObjectSelectionList.Entry<Row> {
         private final CollectedPlayerStore.View data;
         private final String ownerServer = serverKey;
-        private final boolean hasCustomMain;
-        private final boolean hasCustomNames;
-        private final Component name;
-        private final Component tabName;
-        private final boolean awaitingHeadReview;
-        private final CollectPlayers.ModulePortrait headPortrait;
-        private final CollectPlayers.ModulePortrait skullPortrait;
-        private final IntegrationSettingsStyle.HoverFade hoverFade = new IntegrationSettingsStyle.HoverFade();
+        private boolean hasCustomMain;
+        private boolean hasCustomNames;
+        private Component name;
+        private Component tabName;
+        private boolean awaitingHeadReview;
+        private CollectPlayers.ModulePortrait headPortrait;
+        private CollectPlayers.ModulePortrait skullPortrait;
+        private IntegrationSettingsStyle.HoverFade hoverFade;
         private int cachedAvailable = -1;
         private boolean cachedOnline;
         private String cachedPortrait;
         private FormattedCharSequence cachedAccount;
         private FormattedCharSequence cachedDisplay;
         private String cachedDetail = "";
+        private IntegrationSettingsStyle.Initial initial;
         private int cachedTooltipWidth = -1;
         private List<FormattedCharSequence> cachedTooltipLines = List.of();
 
         Row(CollectedPlayerStore.View data) {
             this.data = data;
+        }
+
+        private void prepareContent() {
+            if (name != null) return;
+            hoverFade = new IntegrationSettingsStyle.HoverFade();
+            initial = IntegrationSettingsStyle.Initial.of(player().key(), player().name());
             awaitingHeadReview = collector.needsHeadLinkReview(player());
             var names = data.names();
             hasCustomMain = names != null && !names.mainNames().isEmpty();
@@ -671,6 +709,7 @@ final class CollectPlayersScreen extends Screen {
         private void copyName() { minecraft.keyboardHandler.setClipboard(player().name().isEmpty() ? player().uuid().toString() : player().name()); }
 
         @Override public Component getNarration() {
+            prepareContent();
             var summary = name.copy();
             if (tabName != null) summary.append(". ").append(tabName);
             if (data.deleted()) return summary.append(". ").append(text("recycle_restore"));
@@ -710,12 +749,12 @@ final class CollectPlayersScreen extends Screen {
         }
 
         @Override public void extractContent(GuiGraphicsExtractor graphics, int mouseX, int mouseY, boolean hovered, float partialTick) {
+            prepareContent();
             int x = getContentX(), y = getContentY();
             boolean underMouse = hovered && graphics.containsPointInScissor(mouseX, mouseY);
             boolean focused = CollectPlayersScreen.this.getFocused() == list && list.getFocused() == this;
-            int rowColor = focused ? IntegrationSettingsStyle.LIST_ROW_SELECTED
-                    : IntegrationSettingsStyle.blend(IntegrationSettingsStyle.LIST_ROW,
-                            IntegrationSettingsStyle.LIST_ROW_HOVER, hoverFade.sample(underMouse));
+            int rowColor = focused ? COLLECTION_ROW_SELECTED
+                    : IntegrationSettingsStyle.blend(COLLECTION_ROW, COLLECTION_ROW_HOVER, hoverFade.sample(underMouse));
             IntegrationSettingsStyle.roundedRect(graphics, x, y, getContentWidth(), getContentHeight(), 6, rowColor);
             if (focused) graphics.fill(x + 1, y + 7, x + 3, getContentBottom() - 7, IntegrationSettingsStyle.ACCENT);
             boolean portraitHovered = underMouse && overPortrait(mouseX, mouseY);
@@ -747,10 +786,11 @@ final class CollectPlayersScreen extends Screen {
             }
             var account = cachedAccount;
             var display = cachedDisplay;
-            graphics.text(font, account, textX, nameY, IntegrationSettingsStyle.TITLE);
-            if (display != null) graphics.text(font, display, textX, y + 15, IntegrationSettingsStyle.SECONDARY);
-            graphics.text(font, cachedDetail, textX,
-                    y + (tabName == null ? 21 : 27), IntegrationSettingsStyle.MUTED);
+            if (online) IntegrationSettingsStyle.thumb(graphics, x + 31, y + 31, 6, IntegrationSettingsStyle.SUCCESS);
+            graphics.text(font, account, textX, nameY, IntegrationSettingsStyle.TITLE, false);
+            if (display != null) graphics.text(font, display, textX, y + 15, IntegrationSettingsStyle.MUTED, false);
+            graphics.text(font, cachedDetail, textX, y + (tabName == null ? 21 : 27),
+                    online ? IntegrationSettingsStyle.SUCCESS : IntegrationSettingsStyle.SECONDARY, false);
 
             boolean ignoreHovered = hasIgnoreAction() && underMouse && overAction(mouseX, mouseY, ignoreX());
             boolean aliasHovered = hasAliasAction() && underMouse && overAction(mouseX, mouseY, aliasX());
@@ -759,25 +799,20 @@ final class CollectPlayersScreen extends Screen {
             boolean pending = collector.stampPending(ownerServer, player().key());
             if (!data.deleted()) {
                 boolean highlighted = checkHovered || focused;
-                var sprite = player().stamped() ? (highlighted ? CHECKED_FOCUSED : CHECKED)
-                        : (highlighted ? UNCHECKED_FOCUSED : UNCHECKED);
-                int tint = pending ? 0xFFA3A7AD : player().stamped() ? 0xFFB8E2FF : 0xFFFFFFFF;
-                graphics.blitSprite(RenderPipelines.GUI_TEXTURED, sprite, checkX(), checkY(), CHECK_SIZE, CHECK_SIZE, tint);
-                if (!player().stamped() && !highlighted) graphics.outline(checkX(), checkY(), CHECK_SIZE, CHECK_SIZE,
-                        IntegrationSettingsStyle.SECONDARY);
+                int tint = pending ? IntegrationSettingsStyle.DISABLED : highlighted ? IntegrationSettingsStyle.ACCENT_HOVER
+                        : player().stamped() ? IntegrationSettingsStyle.SUCCESS : IntegrationSettingsStyle.SECONDARY;
+                (player().stamped() ? Glyph.CHECK : Glyph.BOX).draw(graphics, checkX(), checkY(), tint);
             }
             boolean historyHovered = underMouse && overAction(mouseX, mouseY, historyX());
-            int hx = historyX() + 3, hy = checkY() + 3;
-            int ink = historyHovered ? IntegrationSettingsStyle.ACCENT : IntegrationSettingsStyle.SECONDARY;
-            graphics.outline(hx, hy + 2, 10, 10, ink);
-            graphics.fill(hx + 3, hy, hx + 12, hy + 1, ink);
-            graphics.fill(hx + 11, hy, hx + 12, hy + 9, ink);
-            graphics.fill(hx + 4, hy + 4, hx + 5, hy + 8, ink);
-            graphics.fill(hx + 4, hy + 7, hx + 7, hy + 8, ink);
-            if (hasAliasAction()) aliasIcon(graphics, aliasHovered);
-            recycleIcon(graphics, actionHovered || (data.deleted() && focused), pending);
-            if (hasIgnoreAction()) ignoreIcon(graphics, ignoreHovered, pending);
-            boolean nameHovered = mouseX >= textX && ((mouseY >= nameY && mouseY < nameY + font.lineHeight
+            actionIcon(graphics, Glyph.HISTORY, historyX(), historyHovered, IntegrationSettingsStyle.SECONDARY);
+            if (hasAliasAction()) actionIcon(graphics, Glyph.TAG, aliasX(), aliasHovered,
+                    hasCustomNames ? IntegrationSettingsStyle.ACCENT : IntegrationSettingsStyle.SECONDARY);
+            actionIcon(graphics, data.deleted() ? Glyph.RESTORE : Glyph.TRASH, actionX(),
+                    actionHovered || (data.deleted() && focused), pending ? IntegrationSettingsStyle.DISABLED
+                            : data.deleted() ? IntegrationSettingsStyle.SUCCESS : IntegrationSettingsStyle.SECONDARY);
+            if (hasIgnoreAction()) actionIcon(graphics, player().ignored() ? Glyph.PLUS : Glyph.MINUS,
+                    ignoreX(), ignoreHovered, pending ? IntegrationSettingsStyle.DISABLED : IntegrationSettingsStyle.WARNING);
+            boolean nameHovered = underMouse && mouseX >= textX && ((mouseY >= nameY && mouseY < nameY + font.lineHeight
                     && mouseX < textX + font.width(account)) || (tabName != null && mouseY >= y + 15
                     && mouseY < y + 15 + font.lineHeight && mouseX < textX + font.width(display)));
             if (historyHovered) {
@@ -832,9 +867,7 @@ final class CollectPlayersScreen extends Screen {
                         collector.liveHat(player().uuid()), false, 0xFFFFFFFF);
                 return "has_tab";
             }
-            IntegrationSettingsStyle.roundedRect(graphics, x + 7, y + 7, 26, 26, 5, 0x553B5270);
-            String initial = player().name().isEmpty() ? "?" : player().name().substring(0, player().name().offsetByCodePoints(0, 1));
-            graphics.centeredText(font, initial, x + 20, y + 16, IntegrationSettingsStyle.MUTED);
+            initial.draw(graphics, font, x + 7, y + 7);
             return null;
         }
 
@@ -847,50 +880,13 @@ final class CollectPlayersScreen extends Screen {
             return true;
         }
 
-        private void aliasIcon(GuiGraphicsExtractor graphics, boolean highlighted) {
-            int x = aliasX(), y = checkY();
-            int color = highlighted || hasCustomNames ? IntegrationSettingsStyle.ACCENT : IntegrationSettingsStyle.SECONDARY;
-            if (highlighted) IntegrationSettingsStyle.roundedRect(graphics, x, y, CHECK_SIZE, CHECK_SIZE, 5, IntegrationSettingsStyle.ACCENT_SOFT);
-            // Crisp tag glyph: angled label silhouette with dot hole.
-            graphics.fill(x + 3, y + 5, x + 10, y + 6, color);
-            graphics.fill(x + 3, y + 11, x + 10, y + 12, color);
-            graphics.fill(x + 3, y + 6, x + 4, y + 11, color);
-            graphics.fill(x + 10, y + 6, x + 12, y + 7, color);
-            graphics.fill(x + 12, y + 7, x + 14, y + 10, color);
-            graphics.fill(x + 10, y + 10, x + 12, y + 11, color);
-            graphics.fill(x + 6, y + 8, x + 8, y + 9, color);
-        }
-
-        private void ignoreIcon(GuiGraphicsExtractor graphics, boolean highlighted, boolean pending) {
-            int x = ignoreX(), y = checkY();
-            int color = pending ? 0xFF7C8996 : player().ignored() ? IntegrationSettingsStyle.ACCENT : 0xFFD9BF9B;
-            if (highlighted) IntegrationSettingsStyle.roundedRect(graphics, x, y, CHECK_SIZE, CHECK_SIZE, 5, IntegrationSettingsStyle.ACCENT_SOFT);
-            graphics.outline(x + 3, y + 3, 11, 11, color);
-            graphics.fill(x + 5, y + 8, x + 12, y + 9, color);
-            if (player().ignored()) graphics.fill(x + 8, y + 5, x + 9, y + 12, color);
-        }
-
-        private void recycleIcon(GuiGraphicsExtractor graphics, boolean highlighted, boolean pending) {
-            int x = actionX(), y = checkY();
-            int color = pending ? IntegrationSettingsStyle.DISABLED : data.deleted()
-                    ? IntegrationSettingsStyle.SUCCESS : highlighted ? IntegrationSettingsStyle.CONTROL_ERROR
-                    : IntegrationSettingsStyle.SECONDARY;
-            if (highlighted) IntegrationSettingsStyle.roundedRect(graphics, x, y, CHECK_SIZE, CHECK_SIZE, 5, IntegrationSettingsStyle.ACCENT_SOFT);
-            if (data.deleted()) {
-                // Return arrow, aligned with the player's checkbox when in the main list.
-                graphics.fill(x + 5, y + 6, x + 12, y + 7, color);
-                graphics.fill(x + 11, y + 7, x + 12, y + 12, color);
-                graphics.fill(x + 7, y + 11, x + 11, y + 12, color);
-                graphics.fill(x + 5, y + 4, x + 6, y + 9, color);
-                graphics.fill(x + 4, y + 5, x + 5, y + 8, color);
-            } else {
-                graphics.fill(x + 4, y + 5, x + 13, y + 6, color);
-                graphics.fill(x + 7, y + 4, x + 10, y + 5, color);
-                graphics.fill(x + 5, y + 7, x + 6, y + 12, color);
-                graphics.fill(x + 11, y + 7, x + 12, y + 12, color);
-                graphics.fill(x + 6, y + 12, x + 11, y + 13, color);
-                graphics.fill(x + 8, y + 8, x + 9, y + 11, color);
+        private void actionIcon(GuiGraphicsExtractor graphics, Glyph glyph, int x, boolean highlighted, int color) {
+            if (highlighted) {
+                IntegrationSettingsStyle.roundedRect(graphics, x - 1, checkY() - 1, 18, 18, 5,
+                        glyph == Glyph.TRASH ? 0x45CB435B : IntegrationSettingsStyle.ACCENT_SOFT);
+                color = glyph == Glyph.TRASH ? IntegrationSettingsStyle.CONTROL_ERROR : IntegrationSettingsStyle.ACCENT_HOVER;
             }
+            glyph.draw(graphics, x, checkY(), color);
         }
     }
 }

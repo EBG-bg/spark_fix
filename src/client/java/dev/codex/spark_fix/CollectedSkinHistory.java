@@ -1,6 +1,9 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 DianBing
+
 package dev.codex.spark_fix;
 
-import javax.imageio.ImageIO;
+import java.awt.image.BufferedImage;
 import java.io.*;
 import java.nio.file.*;
 import java.nio.file.attribute.BasicFileAttributes;
@@ -27,12 +30,12 @@ final class CollectedSkinHistory {
         }
     }
     private record PixelHash(FileVersion version, long checkedAt, String hash) { }
-    record Entry(long firstSeen, String hash, Preview preview, String kind, Path skin, PlayerModelType model, String mergedKey) {
+    record Entry(long firstSeen, String hash, Preview preview, String kind, Path skin, PlayerModelType model, String markKey) {
         Entry(long firstSeen, String hash, Preview preview, String kind, Path skin, PlayerModelType model) {
-            this(firstSeen, hash, preview, kind, skin, model, null);
+            this(firstSeen, hash, preview, kind, skin, model, CollectedPlayerStore.skinMarkKey(kind, hash));
         }
         int size() { return kind.equals("face") ? CollectedPlayerImages.FACE_SIZE : CollectedPlayerImages.HEAD_SIZE; }
-        String markKey() { return mergedKey == null ? CollectedPlayerStore.skinMarkKey(kind, hash) : mergedKey; }
+        Preview original() { return skin == null ? null : new Preview(skin, firstSeen); }
     }
 
     void replace(CollectedPlayerStore store, Server s, Player p, ImageKind kind, byte[] raw, byte[] head,
@@ -247,23 +250,31 @@ final class CollectedSkinHistory {
         } finally { RuntimeMetrics.record("collection.pixel_hash_decode", started, failed); }
     }
     static String pixelHash(byte[] png) throws IOException {
-        var image = ImageIO.read(new ByteArrayInputStream(png));
-        if (image == null) throw new IOException("Unreadable collection image");
+        var image = CollectedPlayerImages.decode(png);
+        try { return pixelHash(image); }
+        finally { image.flush(); }
+    }
+
+    static String pixelHash(BufferedImage image) {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             int w = image.getWidth(), h = image.getHeight();
             digest.update((byte)(w >> 8)); digest.update((byte)w); digest.update((byte)(h >> 8)); digest.update((byte)h);
             int[] row = new int[w];
+            byte[] bytes = new byte[w * 4];
             for (int y = 0; y < h; y++) {
                 image.getRGB(0, y, w, 1, row, 0, w);
+                int i = 0;
                 for (int argb : row) {
                     if ((argb >>> 24) == 0) argb = 0;
-                    digest.update((byte)(argb >>> 24)); digest.update((byte)(argb >>> 16));
-                    digest.update((byte)(argb >>> 8)); digest.update((byte)argb);
+                    bytes[i++] = (byte)(argb >>> 24);
+                    bytes[i++] = (byte)(argb >>> 16);
+                    bytes[i++] = (byte)(argb >>> 8);
+                    bytes[i++] = (byte)argb;
                 }
+                digest.update(bytes);
             }
             return HexFormat.of().formatHex(digest.digest());
         } catch (NoSuchAlgorithmException impossible) { throw new AssertionError(impossible); }
-        finally { image.flush(); }
     }
 }

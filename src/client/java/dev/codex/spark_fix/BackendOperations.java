@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 DianBing
+
 package dev.codex.spark_fix;
 
 import java.util.LinkedHashMap;
@@ -12,12 +15,13 @@ public final class BackendOperations {
         public boolean loading() { return phase == Phase.RUNNING; }
         public boolean retryable() { return phase == Phase.FAILED || phase == Phase.CANCELLED; }
     }
+    private static final State IDLE = new State(0, Phase.IDLE, null, 0, 0);
     private static final Map<String, State> STATES = new LinkedHashMap<>();
     private static long sequence;
     private BackendOperations() { }
 
     public static synchronized State state(String key) {
-        return STATES.getOrDefault(key, new State(0, Phase.IDLE, null, 0, 0));
+        return STATES.getOrDefault(key, IDLE);
     }
     public static synchronized long begin(String key) {
         long request = ++sequence;
@@ -33,18 +37,21 @@ public final class BackendOperations {
     public static synchronized void finish(String key, long request, boolean empty, Throwable failure) {
         State old = STATES.get(key);
         if (old == null || old.request() != request) return;
-        Throwable cause = failure;
-        while ((cause instanceof CompletionException || cause instanceof java.util.concurrent.ExecutionException)
-                && cause.getCause() != null) cause = cause.getCause();
+        Throwable cause = unwrap(failure);
         Phase phase = cause == null ? empty ? Phase.EMPTY : Phase.SUCCEEDED
                 : cause instanceof CancellationException ? Phase.CANCELLED : Phase.FAILED;
         STATES.put(key, new State(request, phase, errorCode(cause),
                 old.startedAt(), System.currentTimeMillis()));
     }
 
-    public static String errorCode(Throwable failure) {
+    private static Throwable unwrap(Throwable failure) {
         while ((failure instanceof CompletionException || failure instanceof java.util.concurrent.ExecutionException)
                 && failure.getCause() != null) failure = failure.getCause();
+        return failure;
+    }
+
+    public static String errorCode(Throwable failure) {
+        failure = unwrap(failure);
         return failure == null ? null : failure instanceof CollectionOperationException coded ? coded.code()
                 : failure instanceof SkinFetchException skin ? skin.code()
                 : failure instanceof java.net.UnknownHostException ? "SKIN_DNS_FAILED"
@@ -52,8 +59,7 @@ public final class BackendOperations {
     }
 
     static long retryAt(Throwable failure) {
-        while ((failure instanceof CompletionException || failure instanceof java.util.concurrent.ExecutionException)
-                && failure.getCause() != null) failure = failure.getCause();
+        failure = unwrap(failure);
         return failure instanceof SkinFetchException skin ? skin.retryAtMillis() : System.currentTimeMillis() + 120_000;
     }
 }

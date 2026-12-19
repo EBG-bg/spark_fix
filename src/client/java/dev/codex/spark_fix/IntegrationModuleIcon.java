@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 DianBing
+
 package dev.codex.spark_fix;
 
 import io.wispforest.owo.ui.base.BaseUIComponent;
@@ -11,19 +14,19 @@ final class IntegrationModuleIcon extends BaseUIComponent {
 
     IntegrationModuleIcon(Identifier texture) {
         this.texture = texture;
-        this.sizing(io.wispforest.owo.ui.core.Sizing.fixed(texture == null ? 0 : 32),
-                io.wispforest.owo.ui.core.Sizing.fixed(texture == null ? 0 : 32));
-        this.margins(io.wispforest.owo.ui.core.Insets.right(texture == null ? 0 : 4));
+        this.sizing(io.wispforest.owo.ui.core.Sizing.fixed(32),
+                io.wispforest.owo.ui.core.Sizing.fixed(32));
+        this.margins(io.wispforest.owo.ui.core.Insets.right(4));
     }
 
     @Override
     protected int determineHorizontalContentSize(io.wispforest.owo.ui.core.Sizing sizing) {
-        return texture == null ? 0 : 32;
+        return 32;
     }
 
     @Override
     protected int determineVerticalContentSize(io.wispforest.owo.ui.core.Sizing sizing) {
-        return texture == null ? 0 : 32;
+        return 32;
     }
 
     @Override
@@ -31,6 +34,6 @@ final class IntegrationModuleIcon extends BaseUIComponent {
         if (texture != null) {
             graphics.blit(RenderPipelines.GUI_TEXTURED, texture, x(), y(), 0, 0, width(), height(),
                     width(), height(), width(), height());
-        }
+        } else IntegrationSettingsStyle.blueprint(graphics, x(), y());
     }
 }

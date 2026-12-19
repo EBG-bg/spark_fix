@@ -11,6 +11,7 @@
                    "IrisGuiDepthQueryMixin",
                    "ImmediatelyFastAnimatedAtlasMixin",
                    "CollectPlayersServerPickerMixin",
+                   "CollectionListAccessor",
                    "CollectPlayersDirectAddressMixin",
                    "CollectedSkullRenderCacheAccessor",
                    "CollectedSkullTextureManagerAccessor",

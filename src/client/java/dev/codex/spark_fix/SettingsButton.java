@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 DianBing
+
 package dev.codex.spark_fix;
 
 import net.minecraft.client.Minecraft;
@@ -9,28 +12,51 @@ import net.minecraft.network.chat.Component;
 final class SettingsButton extends Button {
     private final IntegrationSettingsStyle.HoverFade hoverFade = new IntegrationSettingsStyle.HoverFade();
 
+    private final IntegrationSettingsStyle.Caption caption = new IntegrationSettingsStyle.Caption();
+    private boolean primary, selected;
+    private IntegrationSettingsStyle.Glyph icon;
+
+    SettingsButton primary() {
+        primary = true;
+        return this;
+    }
+
+    void setSelectedTab(boolean value) {
+        selected = value;
+        active = !value;
+    }
+
+    SettingsButton navigation(IntegrationSettingsStyle.Glyph icon) {
+        this.icon = icon;
+        return this;
+    }
+
     SettingsButton(int x, int y, int width, int height, Component label, Runnable action) {
         super(x, y, width, height, label, ignored -> action.run(), DEFAULT_NARRATION);
     }
 
     @Override protected void extractContents(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
         float hover = hoverFade.sample(isHoveredOrFocused() && active);
-        int border = active
-                ? IntegrationSettingsStyle.blend(IntegrationSettingsStyle.CONTROL_BORDER_REST,
-                        IntegrationSettingsStyle.CONTROL_BORDER, hover)
-                : IntegrationSettingsStyle.CONTROL_DISABLED;
-        int background = active
-                ? IntegrationSettingsStyle.blend(IntegrationSettingsStyle.CONTROL_NORMAL,
-                        IntegrationSettingsStyle.CONTROL_HOVER, hover)
-                : IntegrationSettingsStyle.CONTROL_DISABLED;
-        IntegrationSettingsStyle.roundedRect(graphics, getX(), getY(), getWidth(), getHeight(), 6, border);
-        IntegrationSettingsStyle.roundedRect(graphics, getX() + 1, getY() + 1,
-                Math.max(0, getWidth() - 2), Math.max(0, getHeight() - 2), 5, background);
-        int textColor = active ? IntegrationSettingsStyle.TITLE : IntegrationSettingsStyle.DISABLED;
+        int x = getX(), y = getY(), w = getWidth(), h = getHeight();
+        if (selected) {
+            IntegrationSettingsStyle.roundedRect(graphics, x, y, w, h, 6, IntegrationSettingsStyle.LIST_ROW_SELECTED);
+            graphics.fill(x + w / 4, y + h - 1, x + w - w / 4, y + h, IntegrationSettingsStyle.ACCENT);
+        } else {
+            IntegrationSettingsStyle.button(graphics, x, y, w, h, primary, active, hover);
+        }
         var font = Minecraft.getInstance().font;
-        var message = Component.literal(IntegrationSettingsStyle.fit(font, getMessage().getString(), Math.max(1, getWidth() - 12)));
-        graphics.centeredText(font, message, getX() + getWidth() / 2,
-                getY() + (getHeight() - font.lineHeight) / 2, textColor);
+        int ink = selected ? IntegrationSettingsStyle.ACCENT : !active ? IntegrationSettingsStyle.DISABLED
+                : primary ? 0xFF0B2034 : IntegrationSettingsStyle.TITLE;
+        int textY = y + (h - font.lineHeight + 1) / 2;
+        if (icon != null && w >= 84) {
+            icon.draw(graphics, x + 7, y + (h - 16) / 2, IntegrationSettingsStyle.ACCENT);
+            IntegrationSettingsStyle.Glyph.NEXT.draw(graphics, x + w - 20, y + (h - 16) / 2,
+                    IntegrationSettingsStyle.SECONDARY);
+            caption.draw(graphics, font, getMessage(), x + 28, textY, w - 49, ink, false);
+        } else {
+            int pad = w < 68 ? 3 : 5;
+            caption.draw(graphics, font, getMessage(), x + pad, textY, w - 2 * pad, ink, true);
+        }
     }
 }
 

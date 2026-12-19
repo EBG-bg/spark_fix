@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: CC0-1.0
+
 package dev.codex.spark_fix.mixin.client;
 
 import net.minecraft.client.player.LocalPlayer;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 DianBing
+
 package dev.codex.spark_fix;
 
 import com.google.common.cache.CacheBuilder;
@@ -30,6 +33,7 @@ import java.net.InetSocketAddress;
 import java.net.Proxy;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
@@ -37,7 +41,7 @@ import java.util.concurrent.TimeUnit;
 final class CollectedSkinDownload {
     private static final int TIMEOUT_MS = 5_000;
     private static final com.google.common.cache.Cache<String, InetAddress> PUBLIC_DNS = CacheBuilder.newBuilder()
-            .maximumSize(32).expireAfterWrite(1, TimeUnit.MINUTES).build();
+            .maximumSize(32).expireAfterWrite(Duration.ofMinutes(1)).build();
     private static final java.util.Map<URI, SharedDownload> PENDING = new java.util.HashMap<>();
     private static final java.util.concurrent.ThreadPoolExecutor DOWNLOADS = new java.util.concurrent.ThreadPoolExecutor(
             2, 2, 30, TimeUnit.SECONDS, new java.util.concurrent.ArrayBlockingQueue<>(16),

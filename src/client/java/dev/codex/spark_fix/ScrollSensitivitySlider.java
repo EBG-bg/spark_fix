@@ -1,26 +1,31 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 DianBing
+
 package dev.codex.spark_fix;
 
-import net.minecraft.client.gui.components.AbstractSliderButton;
 import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.input.KeyEvent;
+import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.network.chat.Component;
 import org.lwjgl.glfw.GLFW;
 
 import java.util.Locale;
 
 /** Shared by the vanilla screen and owo's vanilla-widget adapter. */
-final class ScrollSensitivitySlider extends AbstractSliderButton {
+final class ScrollSensitivitySlider extends SettingsSlider {
     enum Scope { INTEGRATIONS, LITEMATICA }
 
     private final Scope scope;
+    private double savedSensitivity;
 
     ScrollSensitivitySlider(int x, int y, int width) {
         this(x, y, width, Scope.INTEGRATIONS);
     }
 
     ScrollSensitivitySlider(int x, int y, int width, Scope scope) {
-        super(x, y, width, 24, Component.empty(), normalize(configuredSensitivity(scope), scope));
+        super(x, y, width, 24, normalize(configuredSensitivity(scope), scope));
         this.scope = scope;
+        this.savedSensitivity = configuredSensitivity(scope);
         setTooltip(Tooltip.create(Component.translatable(scope == Scope.INTEGRATIONS ? "config.spark_fix.scroll_sensitivity_hint"
                 : "config.spark_fix.litematica_scroll_sensitivity_hint")));
         updateMessage();
@@ -56,20 +61,30 @@ final class ScrollSensitivitySlider extends AbstractSliderButton {
         double next = sensitivity();
         if (Double.compare(next, previous) == 0) return;
         if (scope == Scope.LITEMATICA) SparkFixConfig.setLitematicaScrollSensitivity(next);
+        else SparkFixConfig.setScrollSensitivity(next);
+    }
+
+    private void saveChange() {
+        if (scope != Scope.INTEGRATIONS || savedSensitivity == configuredSensitivity(scope)) return;
+        if (SettingsSaveFeedback.saveNow()) savedSensitivity = configuredSensitivity(scope);
         else {
-            SparkFixConfig.setScrollSensitivity(next);
-            if (!SettingsSaveFeedback.saveNow()) {
-                SparkFixConfig.setScrollSensitivity(previous);
-                this.value = normalize(previous, scope);
-                updateMessage();
-            }
+            SparkFixConfig.setScrollSensitivity(savedSensitivity);
+            value = normalize(savedSensitivity, scope);
+            updateMessage();
         }
+    }
+
+    @Override public boolean mouseReleased(MouseButtonEvent event) {
+        boolean handled = super.mouseReleased(event);
+        if (event.button() == GLFW.GLFW_MOUSE_BUTTON_LEFT) saveChange();
+        return handled;
     }
 
     @Override
     public boolean keyPressed(KeyEvent input) {
         if (input.key() == GLFW.GLFW_KEY_LEFT || input.key() == GLFW.GLFW_KEY_RIGHT) {
             setValue(normalize(sensitivity() + (input.key() == GLFW.GLFW_KEY_RIGHT ? 0.1 : -0.1), scope));
+            saveChange();
             return true;
         }
         return super.keyPressed(input);

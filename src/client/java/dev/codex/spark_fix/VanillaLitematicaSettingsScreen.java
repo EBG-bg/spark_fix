@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 DianBing
+
 package dev.codex.spark_fix;
 
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -221,7 +224,7 @@ class VanillaLitematicaSettingsScreen extends Screen {
         contentWidgets.clear();
         panelWidth = Math.max(1, width - 32);
         panelLeft = (width - panelWidth) / 2;
-        contentBottom = height;
+        contentBottom = height - 10;
         int slidersY = 30 + addModuleFilters();
         contentTop = slidersY + 22;
         int controlsWidth = panelWidth - 32;
@@ -237,7 +240,7 @@ class VanillaLitematicaSettingsScreen extends Screen {
         addRenderableWidget(scrollSensitivitySlider);
         addRenderableWidget(new SettingsButton(panelLeft + panelWidth - (narrowHeader ? 60 : 100),
                 narrowHeader ? 12 : slidersY, narrowHeader ? 44 : 84, narrowHeader ? 16 : 20,
-                Component.translatable("config.spark_fix.done"), this::closeScreen));
+                Component.translatable("config.spark_fix.done"), this::closeScreen).primary());
         int resetRight = panelLeft + panelWidth - 16 - (narrowHeader ? 48 : 0);
         Component resetLabel = Component.translatable("config.spark_fix.litematica_layout_reset");
         Component resetHint = Component.translatable("config.spark_fix.litematica_layout_reset_hint");
@@ -1107,21 +1110,19 @@ class VanillaLitematicaSettingsScreen extends Screen {
     }
 
     private void drawPanel(GuiGraphicsExtractor graphics, int mouseX, int mouseY) {
-        // The bottom corners extend beyond the viewport: the usable list reaches
-        // the screen edge instead of leaving an empty rounded footer.
-        IntegrationSettingsStyle.roundedRect(graphics, panelLeft, 12, panelWidth, height, 12, IntegrationSettingsStyle.PANEL);
+        IntegrationSettingsStyle.sheet(graphics, panelLeft, 5, panelWidth, height - 10);
         graphics.centeredText(font, Component.literal(font.plainSubstrByWidth(title.getString(), titleWidthLimit)),
                 width / 2, 17, 0xFFFFFFFF);
         graphics.enableScissor(panelLeft + 12, cardsViewportTop(), panelLeft + panelWidth - 12, contentBottom);
         graphics.fill(panelLeft + 18, othersHeaderY - 7,
-                panelLeft + panelWidth - 18, othersHeaderY - 6, 0x8887B1F9);
+                    panelLeft + panelWidth - 18, othersHeaderY - 6, 0x8870A1F6);
         for (Card card : cards) {
             if (!isCardVisible(card)) continue;
             if (card.option.key().equals(draggingKey)) {
                 IntegrationSettingsStyle.roundedRect(graphics, card.x, card.y, card.width, card.height, 8, 0x16000000);
                 int handle = Math.min(38, card.width / 3);
                 IntegrationSettingsStyle.roundedRect(graphics, card.x + (card.width - handle) / 2,
-                        card.y + 3, handle, 3, 2, 0x8087B1F9);
+                        card.y + 3, handle, 3, 2, 0x8070A1F6);
                 continue;
             }
             if (card.motion != null) continue;
@@ -1143,7 +1144,7 @@ class VanillaLitematicaSettingsScreen extends Screen {
                         IntegrationSettingsStyle.MUTED);
             }
             graphics.fill(x + 6, divider.y + divider.height - 3,
-                    x + panelWidth - 38, divider.y + divider.height - 2, 0x7087B1F9);
+                    x + panelWidth - 38, divider.y + divider.height - 2, 0x7070A1F6);
         }
         drawDropIndicator(graphics);
         graphics.disableScissor();
@@ -1216,7 +1217,7 @@ class VanillaLitematicaSettingsScreen extends Screen {
         if (addonMenuBounds != null) {
             graphics.nextStratum();
             IntegrationSettingsStyle.roundedRect(graphics, addonMenuBounds.left(), addonMenuBounds.top(),
-                    addonMenuBounds.width(), addonMenuBounds.height(), 6, 0xE8253D5E);
+                    addonMenuBounds.width(), addonMenuBounds.height(), 6, 0xC642647E);
             for (Button entry : addonCategoryButtons) entry.extractRenderState(graphics, menuMouseX, menuMouseY, partialTick);
         }
         if (categoryMenu != null) {
@@ -1244,7 +1245,7 @@ class VanillaLitematicaSettingsScreen extends Screen {
                 panelWidth - 24, sectionHeight, 6,
                 pinned ? IntegrationSettingsStyle.SETTINGS_PANEL : IntegrationSettingsStyle.MODULE_CARD);
         if (pinned) graphics.fill(panelLeft + 18, y + sectionHeight - 2,
-                panelLeft + panelWidth - 18, y + sectionHeight - 1, 0x8887B1F9);
+                    panelLeft + panelWidth - 18, y + sectionHeight - 1, 0x8870A1F6);
         heading.extractRenderState(graphics, mouseX, mouseY, partialTick);
         search.extractRenderState(graphics, mouseX, mouseY, partialTick);
         var bar = heading == favoritesHeading ? favoritesCategories : allCategories;

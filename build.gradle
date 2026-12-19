@@ -55,10 +55,13 @@ dependencies {
     clientCompileOnly "maven.modrinth:owo-lib:${project.owo_version}"
 }
 
+def modVersion = project.version.toString()
+def modName = project.name
+
 processResources {
-    inputs.property "version", project.version
+    inputs.property "version", modVersion
     filesMatching("fabric.mod.json") {
-        expand "version": project.version
+        expand "version": modVersion
     }
 }
 
@@ -73,14 +76,14 @@ java {
     withSourcesJar()
 }
 
-jar {
+tasks.withType(Jar).configureEach {
     from("LICENSE") {
-        rename { "LICENSE_${project.name}" }
+        rename { "LICENSE_${modName}" }
     }
     from("LICENSE-MIT") {
-        rename { "LICENSE_${project.name}_MIT" }
+        rename { "LICENSE_${modName}_MIT" }
     }
     from("LICENSING.md") {
-        rename { "LICENSING_${project.name}.md" }
+        rename { "LICENSING_${modName}.md" }
     }
 }

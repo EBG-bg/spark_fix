@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 DianBing
+
 package dev.codex.spark_fix;
 
 import net.fabricmc.loader.api.FabricLoader;
@@ -50,6 +53,7 @@ final class CollectionBackupScreen extends Screen {
     private List<Path> discoveredArchives = List.of();
     private final List<Button> archivePickButtons = new ArrayList<>();
     private Component status = Component.empty();
+    private String section;
     private int statusColor = IntegrationSettingsStyle.SECONDARY;
     private int panelLeft, panelWidth;
 
@@ -68,6 +72,9 @@ final class CollectionBackupScreen extends Screen {
         int left = panelLeft + 14;
         int contentWidth = Math.max(1, panelWidth - 28);
 
+        String fullSection = Component.translatable("config.spark_fix.collect.import.section").getString();
+        section = font.width(fullSection) <= contentWidth ? fullSection
+                : IntegrationSettingsStyle.fit(font, Component.translatable("config.spark_fix.collect.import.section_short").getString(), contentWidth);
         int topBtnGap = 4;
         int exportWidth = Math.max(1, contentWidth / 2 - topBtnGap);
         int keepWidth = Math.max(1, (contentWidth - exportWidth - topBtnGap * 2) / 2);
@@ -95,15 +102,17 @@ final class CollectionBackupScreen extends Screen {
         int footerY = height - 30;
         int fGap = 6;
         int fCol = Math.max(1, (contentWidth - fGap * 2) / 3);
+        Component discard = Component.translatable("config.spark_fix.collect.import.discard");
         discardBtn = addRenderableWidget(new SettingsButton(left, footerY, fCol, 20,
-                Component.translatable("config.spark_fix.collect.import.discard"), this::discardAndRefresh));
+                font.width(discard) <= fCol - 10 ? discard : Component.translatable("config.spark_fix.collect.import.discard_short"),
+                this::discardAndRefresh));
         integrityBtn = addRenderableWidget(new SettingsButton(left + fCol + fGap, footerY, fCol, 20,
                 CollectPlayersScreen.text("integrity_open"), () -> {
             var target = collector.target();
             if (target != null) minecraft.setScreenAndShow(new CollectionIntegrityScreen(this, target.key()));
         }));
         addRenderableWidget(new SettingsButton(left + (fCol + fGap) * 2, footerY, contentWidth - (fCol + fGap) * 2, 20,
-                CommonComponents.GUI_BACK, this::onClose));
+                CommonComponents.GUI_BACK, this::onClose).primary());
 
         scanArchives();
         archivePathField.setResponder(value -> {
@@ -131,7 +140,8 @@ final class CollectionBackupScreen extends Screen {
                         .sorted(Comparator.comparing(Path::toString).reversed())
                         .limit(4)
                         .toList();
-            } catch (IOException ignored) {
+            } catch (IOException failure) {
+                SparkFixClient.LOGGER.warn("Could not list collection backups in {}", dir, failure);
                 discoveredArchives = List.of();
             }
         } else {
@@ -487,9 +497,9 @@ final class CollectionBackupScreen extends Screen {
     @Override
     public void extractBackground(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
         super.extractBackground(graphics, mouseX, mouseY, delta);
-        IntegrationSettingsStyle.collectionSheet(graphics, panelLeft, 8, panelWidth, height - 16);
-        IntegrationSettingsStyle.title(graphics, font, title, panelLeft + 14, 18, panelWidth - 28);
-        graphics.text(font, Component.translatable("config.spark_fix.collect.import.section"),
+        IntegrationSettingsStyle.sheet(graphics, panelLeft, 8, panelWidth, height - 16);
+        IntegrationSettingsStyle.heading(graphics, font, title, panelLeft + 14, 18, panelWidth - 28, IntegrationSettingsStyle.Glyph.FOLDER);
+        graphics.text(font, section,
                 panelLeft + 14, 64, IntegrationSettingsStyle.SECONDARY, false);
         int previewY = height - 88;
         if (!status.getString().isEmpty()) {

@@ -1,8 +1,10 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 DianBing
+
 package dev.codex.spark_fix;
 
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
-import net.minecraft.client.gui.components.Checkbox;
 import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.screens.ConfirmScreen;
 import net.minecraft.client.gui.screens.Screen;
@@ -25,6 +27,7 @@ import static dev.codex.spark_fix.CollectPlayersScreen.text;
 
 /** Inspects local collection archive files and performs guarded, backup-first integrity repairs. */
 final class CollectionIntegrityScreen extends Screen {
+    private final IntegrationSettingsStyle.EmptyState emptyState = new IntegrationSettingsStyle.EmptyState();
     private static final int MAX_REPAIR_BATCH = 64;
 
     private final Screen parent;
@@ -43,7 +46,6 @@ final class CollectionIntegrityScreen extends Screen {
     private boolean repairing;
     private int requestId;
     private Button scanBtn, selectAllBtn, clearSelBtn, repairBtn, openBackupBtn;
-    private Checkbox allowNetworkBox;
     private Component status = Component.empty();
     private int statusColor = IntegrationSettingsStyle.SECONDARY;
     private int panelLeft, panelWidth, viewportTop, viewportBottom, maxScroll;
@@ -70,7 +72,7 @@ final class CollectionIntegrityScreen extends Screen {
         int contentWidth = Math.max(1, panelWidth - 28);
 
         int gap = 4;
-        int netW = Math.min(contentWidth / 2, font.width(text("integrity_allow_network")) + Checkbox.getBoxSize(font) + 6);
+        int netW = Math.min(contentWidth / 2, font.width(text("integrity_allow_network")) + 22);
         int btnsArea = Math.max(1, contentWidth - netW - gap);
         int scanW = Math.max(1, (btnsArea - gap * 2) / 3);
         int selW = Math.max(1, (btnsArea - gap * 2) / 3);
@@ -79,18 +81,16 @@ final class CollectionIntegrityScreen extends Screen {
         scanBtn = addRenderableWidget(new SettingsButton(left, 38, scanW, 20,
                 text(report == null ? "integrity_scan" : "integrity_rescan"), this::runScan));
         selectAllBtn = addRenderableWidget(new SettingsButton(left + scanW + gap, 38, selW, 20,
-                text("integrity_select_all"), this::selectRepairable));
+                text(font.width(text("integrity_select_all")) > selW - 10 ? "integrity_select_all_short" : "integrity_select_all"),
+                this::selectRepairable));
         selectAllBtn.setTooltip(Tooltip.create(text("drag_select_hint")));
         clearSelBtn = addRenderableWidget(new SettingsButton(left + scanW + selW + gap * 2, 38, clrW, 20,
                 text("integrity_clear_selection"), this::clearSelection));
-        allowNetworkBox = Checkbox.builder(text("integrity_allow_network"), font)
-                .pos(left + contentWidth - netW, 39)
-                .maxWidth(netW)
-                .selected(allowNetwork)
-                .onValueChange((box, value) -> {
-                    allowNetwork = value;
+        var allowNetworkBox = SettingsToggleButton.checkbox(left + contentWidth - netW, 38, netW,
+                text("integrity_allow_network"), () -> allowNetwork, () -> {
+                    allowNetwork = !allowNetwork;
                     updateButtons();
-                }).build();
+                });
         allowNetworkBox.setTooltip(Tooltip.create(text("integrity_allow_network_hint")));
         addRenderableWidget(allowNetworkBox);
 
@@ -106,7 +106,7 @@ final class CollectionIntegrityScreen extends Screen {
         openBackupBtn = addRenderableWidget(new SettingsButton(left + repairW + fGap, footerY, backupW, 20,
                 text("integrity_open_backup"), this::openBackupDir));
         addRenderableWidget(new SettingsButton(left + contentWidth - backW, footerY, backW, 20,
-                CommonComponents.GUI_BACK, this::onClose));
+                CommonComponents.GUI_BACK, this::onClose).primary());
 
         indexPlayerNames();
         rebuildCards();
@@ -167,8 +167,7 @@ final class CollectionIntegrityScreen extends Screen {
                     }
                 }
                 if (report == null || report.issues().isEmpty()) {
-                    int checked = report == null ? 0 : report.filesChecked();
-                    status = text("integrity_empty_hint", checked);
+                    status = text("integrity_healthy");
                     statusColor = IntegrationSettingsStyle.SUCCESS;
                 } else {
                     status = text("integrity_summary", report.filesChecked(), report.issues().size(), repairableCount);
@@ -311,23 +310,15 @@ final class CollectionIntegrityScreen extends Screen {
     }
 
     private void updateButtons() {
-        if (scanBtn != null) {
-            scanBtn.active = !scanning && !repairing;
-            scanBtn.setMessage(text(report == null ? "integrity_scan" : "integrity_rescan"));
-        }
-        boolean canSelect = report != null && !reportConsumed && !scanning && !repairing
-                && report.issues().stream().anyMatch(CollectionIntegrity.Issue::repairable);
-        if (selectAllBtn != null) selectAllBtn.active = canSelect;
-        if (clearSelBtn != null) clearSelBtn.active = !selectedIds.isEmpty() && !scanning && !repairing;
-        if (repairBtn != null) {
-            repairBtn.setMessage(text("integrity_repair_selected", selectedIds.size()));
-            repairBtn.active = report != null && !reportConsumed && !selectedIds.isEmpty() && !scanning && !repairing;
-        }
-        if (openBackupBtn != null) {
-            boolean hasBackup = lastResult != null && lastResult.backup() != null;
-            openBackupBtn.visible = hasBackup;
-            openBackupBtn.active = hasBackup;
-        }
+        boolean idle = !scanning && !repairing;
+        boolean canRepair = idle && report != null && !reportConsumed;
+        scanBtn.active = idle;
+        scanBtn.setMessage(text(report == null ? "integrity_scan" : "integrity_rescan"));
+        selectAllBtn.active = canRepair && report.issues().stream().anyMatch(CollectionIntegrity.Issue::repairable);
+        clearSelBtn.active = idle && !selectedIds.isEmpty();
+        repairBtn.setMessage(text("integrity_repair_selected", selectedIds.size()));
+        repairBtn.active = canRepair && !selectedIds.isEmpty();
+        openBackupBtn.visible = lastResult != null && lastResult.backup() != null;
     }
 
     private void rebuildCards() {
@@ -462,8 +453,8 @@ final class CollectionIntegrityScreen extends Screen {
     @Override
     public void extractBackground(GuiGraphicsExtractor g, int mx, int my, float delta) {
         super.extractBackground(g, mx, my, delta);
-        IntegrationSettingsStyle.collectionSheet(g, panelLeft, 8, panelWidth, height - 16);
-        IntegrationSettingsStyle.title(g, font, title, panelLeft + 14, 18, panelWidth - 28);
+        IntegrationSettingsStyle.sheet(g, panelLeft, 8, panelWidth, height - 16);
+        IntegrationSettingsStyle.heading(g, font, title, panelLeft + 14, 18, panelWidth - 28, IntegrationSettingsStyle.Glyph.SHIELD);
         g.fill(panelLeft + 14, viewportTop - 4, panelLeft + panelWidth - 14, viewportTop - 3, IntegrationSettingsStyle.DIVIDER);
         g.fill(panelLeft + 14, height - 36, panelLeft + panelWidth - 14, height - 35, IntegrationSettingsStyle.DIVIDER);
     }
@@ -531,8 +522,8 @@ final class CollectionIntegrityScreen extends Screen {
             Component empty = report != null
                     ? text("integrity_empty_hint", report.filesChecked())
                     : text("integrity_not_scanned");
-            g.centeredText(font, IntegrationSettingsStyle.fit(font, empty.getString(), contentWidth),
-                    panelLeft + panelWidth / 2, viewportTop + 22, IntegrationSettingsStyle.SECONDARY);
+            emptyState.draw(g, font, IntegrationSettingsStyle.Glyph.SHIELD, empty, width / 2,
+                    viewportTop, viewportBottom, contentWidth, IntegrationSettingsStyle.SECONDARY);
         } else {
             for (IssueCard c : cards) {
                 int drawY = viewportTop + c.y - offset;

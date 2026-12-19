@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 DianBing
+
 package dev.codex.spark_fix;
 
 import net.minecraft.client.Minecraft;
@@ -29,7 +32,7 @@ public final class ProjectionButton extends AbstractWidget {
     @Override
     protected void extractWidgetRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
         float hover = hoverFade.sample(active && isHoveredOrFocused());
-        int fill = IntegrationSettingsStyle.blend(0x18000000, 0x383A5E8C, hover);
+        int fill = IntegrationSettingsStyle.blend(0x20344D61, 0xA0436D8B, hover);
         IntegrationSettingsStyle.roundedRect(graphics, getX(), getY(), getWidth(), getHeight(), 8, fill);
         IntegrationSettingsStyle.moduleToggleOutline(graphics, getX(), getY(), getWidth(), getHeight(), hover);
         int iconSize = Math.min(48, Math.max(32, getWidth() - 20));

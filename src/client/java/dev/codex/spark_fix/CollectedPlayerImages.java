@@ -1,6 +1,11 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 DianBing
+
 package dev.codex.spark_fix;
 
 import javax.imageio.ImageIO;
+import javax.imageio.stream.MemoryCacheImageInputStream;
+import javax.imageio.stream.MemoryCacheImageOutputStream;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -29,6 +34,10 @@ final class CollectedPlayerImages {
     private CollectedPlayerImages() { }
 
     static byte[] head(byte[] skinPng) throws IOException {
+        return png(renderHead(skinPng));
+    }
+
+    static BufferedImage renderHead(byte[] skinPng) throws IOException {
         BufferedImage skin = prepareEtfSkin(readSkin(skinPng));
         BufferedImage head = new BufferedImage(HEAD_SIZE, HEAD_SIZE, BufferedImage.TYPE_INT_ARGB);
         boolean baseTransparent = hasBaseHeadTransparency(skin);
@@ -55,7 +64,7 @@ final class CollectedPlayerImages {
         paintCubeFace(head, skin, 40, 0, 1.09, HAT_SCALE, false, false, false, true, false);  // hat top
         paintCubeFace(head, skin, 48, 8, 0.72, HAT_SCALE, false, false, false, false, false); // hat viewer-right
         paintCubeFace(head, skin, 40, 8, 0.94, HAT_SCALE, false, true, false, false, false);  // hat front
-        return png(head);
+        return head;
     }
 
     /** Detects standard ETF player skin feature marker at (0..3, 16..19). */
@@ -263,63 +272,46 @@ final class CollectedPlayerImages {
         return png;
     }
 
-    static byte[] normalizedSkinPng(byte[] png) throws IOException {
-        BufferedImage skin = ImageIO.read(new ByteArrayInputStream(checkedSkin(png)));
-        if (skin == null) throw new IOException("Could not decode Minecraft skin PNG");
-        int width = skin.getWidth();
-        int height = skin.getHeight();
-        if (height == width) return png;
-        // Upgrade legacy W x (W/2) skins to W x W so PlayerModel 2nd-layer hat UVs align cleanly.
-        BufferedImage normalized = new BufferedImage(width, width, BufferedImage.TYPE_INT_ARGB);
-        int half = width / 2;
-        int quarter = width / 4;
-        boolean opaqueHat = true;
-        for (int y = 0; y < quarter && opaqueHat; y++) {
-            for (int x = half; x < width; x++) {
-                if ((skin.getRGB(x, y) >>> 24) < 128) { opaqueHat = false; break; }
-            }
+    /** Small, size-checked collection PNGs never need ImageIO's process-wide temp file cache. */
+    static BufferedImage decode(byte[] png) throws IOException {
+        var readers = ImageIO.getImageReadersByFormatName("png");
+        if (!readers.hasNext()) throw new IOException("No PNG reader available");
+        var reader = readers.next();
+        try (var input = new MemoryCacheImageInputStream(new ByteArrayInputStream(png))) {
+            reader.setInput(input, true, true);
+            return reader.read(0);
+        } finally {
+            reader.dispose();
         }
-        for (int y = 0; y < half; y++) {
-            for (int x = 0; x < width; x++) {
-                if (opaqueHat && x >= half && y < quarter) continue;
-                normalized.setRGB(x, y, skin.getRGB(x, y));
-            }
+    }
+
+    // Old half-height skins often fill the unused hat rectangle with a solid color.
+    static boolean opaqueLegacyHat(int width, java.util.function.IntBinaryOperator pixel) {
+        for (int y = 0; y < width / 4; y++) {
+            for (int x = width / 2; x < width; x++) if ((pixel.applyAsInt(x, y) >>> 24) != 255) return false;
         }
-        return png(normalized);
+        return true;
     }
 
     private static BufferedImage readSkin(byte[] png) throws IOException {
-        BufferedImage skin = ImageIO.read(new ByteArrayInputStream(checkedSkin(png)));
-        if (skin == null) throw new IOException("Could not decode Minecraft skin PNG");
+        BufferedImage skin = decode(checkedSkin(png));
         int width = skin.getWidth();
-        if (skin.getHeight() == width / 2) {
-            // Vanilla treats the legacy hat rectangle (x: W/2..W, y: 0..W/4) as unused
-            // when fully opaque (e.g. old skins filled with solid black).
-            int half = width / 2;
+        int half = width / 2;
+        if (skin.getHeight() == half && opaqueLegacyHat(width, skin::getRGB)) {
             int quarter = width / 4;
-            boolean opaque = true;
-            for (int y = 0; y < quarter && opaque; y++) {
-                for (int x = half; x < width; x++) {
-                    if ((skin.getRGB(x, y) >>> 24) < 128) { opaque = false; break; }
-                }
+            var alpha = new BufferedImage(width, half, BufferedImage.TYPE_INT_ARGB);
+            int[] colors = skin.getRGB(0, 0, width, half, null, 0, width);
+            for (int y = 0; y < quarter; y++) {
+                java.util.Arrays.fill(colors, y * width + half, (y + 1) * width, 0);
             }
-            if (opaque) {
-                BufferedImage alpha = new BufferedImage(width, half, BufferedImage.TYPE_INT_ARGB);
-                for (int y = 0; y < half; y++) {
-                    for (int x = 0; x < width; x++) {
-                        if (x >= half && y < quarter) continue;
-                        alpha.setRGB(x, y, skin.getRGB(x, y));
-                    }
-                }
-                return alpha;
-            }
+            alpha.setRGB(0, 0, width, half, colors, 0, width);
+            return alpha;
         }
         return skin;
     }
 
     static byte[] stampPortrait(byte[] png, int size) throws IOException {
-        BufferedImage source = ImageIO.read(new ByteArrayInputStream(checkedPreview(png, size)));
-        if (source == null) throw new IOException("Could not decode collected portrait PNG");
+        BufferedImage source = decode(checkedPreview(png, size));
         if (size == HEAD_SIZE) return png;
         BufferedImage target = new BufferedImage(HEAD_SIZE, HEAD_SIZE, BufferedImage.TYPE_INT_ARGB);
         for (int y = 0; y < HEAD_SIZE; y++) {
@@ -342,9 +334,11 @@ final class CollectedPlayerImages {
                 | (bytes[offset + 2] & 255) << 8 | (bytes[offset + 3] & 255);
     }
 
-    private static byte[] png(BufferedImage image) throws IOException {
+    static byte[] png(BufferedImage image) throws IOException {
         var buffer = new ByteArrayOutputStream();
-        if (!ImageIO.write(image, "png", buffer)) throw new IOException("No PNG writer available");
+        try (var output = new MemoryCacheImageOutputStream(buffer)) {
+            if (!ImageIO.write(image, "png", output)) throw new IOException("No PNG writer available");
+        }
         return buffer.toByteArray();
     }
 }

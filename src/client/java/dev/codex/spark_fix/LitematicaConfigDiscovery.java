@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 DianBing
+
 package dev.codex.spark_fix;
 
 import net.fabricmc.loader.api.FabricLoader;
@@ -184,13 +187,9 @@ final class LitematicaConfigDiscovery {
             for (ModContainer container : FabricLoader.getInstance().getAllMods()) {
                 var metadata = container.getMetadata();
                 if (ids.contains(metadata.getId())) continue;
-                for (ModDependency dependency : metadata.getDepends()) {
-                    if (ids.contains(dependency.getModId())) {
-                        ids.add(metadata.getId());
-                        changed = true;
-                        break;
-                    }
-                }
+                boolean dependsOnRelated = metadata.getDependencies().stream().anyMatch(dependency ->
+                        dependency.getKind() == ModDependency.Kind.DEPENDS && ids.contains(dependency.getModId()));
+                if (dependsOnRelated) { ids.add(metadata.getId()); changed = true; }
             }
         } while (changed);
         return ids;

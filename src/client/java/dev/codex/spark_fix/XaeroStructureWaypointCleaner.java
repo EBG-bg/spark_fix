@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 DianBing
+
 package dev.codex.spark_fix;
 
 import xaero.common.minimap.waypoints.Waypoint;
@@ -58,7 +61,7 @@ public final class XaeroStructureWaypointCleaner {
     public static boolean isStructureWaypoint(Waypoint waypoint) {
         if (waypoint == null || waypoint.isThirdParty()) return false;
         if (waypoint.getPurpose() != null && waypoint.getPurpose().isDeath()) return false;
-        if (!INITIALS.equalsIgnoreCase(waypoint.getSymbol())) return false;
+        if (!INITIALS.equalsIgnoreCase(waypoint.getInitials())) return false;
         String name = waypoint.getName();
         return StructureFinderCatalog.entries().stream()
                 .anyMatch(entry -> entry.matchesWaypointName(name));

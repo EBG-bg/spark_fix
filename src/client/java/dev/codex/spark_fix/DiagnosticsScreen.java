@@ -1,16 +1,16 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 DianBing
+
 package dev.codex.spark_fix;
 
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
-import net.minecraft.client.gui.components.Checkbox;
 import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.KeyEvent;
-import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.network.chat.Component;
 import net.minecraft.util.FormattedCharSequence;
-import org.lwjgl.glfw.GLFW;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -23,7 +23,7 @@ import java.util.Locale;
 import java.util.Map;
 
 /** On-demand view for item texture observation snapshots/diffs/exports and low-frequency runtime metrics. */
-final class DiagnosticsScreen extends Screen {
+final class DiagnosticsScreen extends SettingsListScreen {
     private static final DateTimeFormatter EXPORT_TIME = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss", Locale.ROOT)
             .withZone(ZoneId.systemDefault());
 
@@ -43,11 +43,10 @@ final class DiagnosticsScreen extends Screen {
     private int statusColor = IntegrationSettingsStyle.SECONDARY;
     private Path lastExportPath;
     private Path lastFaultExportPath;
-    private int panelLeft, panelWidth, viewportTop, viewportBottom, maxScroll, metricTicks;
-    private double scroll, targetScroll;
-    private long lastFrame;
-    private boolean draggingScroll;
-    private Button textureTabBtn, faultsTabBtn, perfTabBtn, exportBtn, retrySaveBtn, refreshBtn;
+    private int metricTicks, rowsHeight;
+    private Button exportBtn, retrySaveBtn;
+    private BackendOperations.State lastLoad, lastSave, lastExport;
+    private final IntegrationSettingsStyle.Caption banner = new IntegrationSettingsStyle.Caption();
 
     DiagnosticsScreen(Screen parent) {
         super(Component.translatable("config.spark_fix.diagnostics.title"));
@@ -56,9 +55,7 @@ final class DiagnosticsScreen extends Screen {
 
     @Override
     protected void init() {
-        clearWidgets();
         rows.clear();
-        draggingScroll = false;
         panelWidth = Math.min(700, Math.max(240, width - 20));
         panelLeft = (width - panelWidth) / 2;
         int left = panelLeft + 14;
@@ -66,47 +63,37 @@ final class DiagnosticsScreen extends Screen {
         int right = left + contentWidth;
 
         int tabY = 38;
-        int tabWidth = Math.max(1, Math.min(136, (contentWidth - 12) / 3));
-        textureTabBtn = addRenderableWidget(new SettingsButton(left, tabY, tabWidth, 20,
-                Component.translatable("config.spark_fix.diagnostics.texture.tab"), () -> switchTab(Tab.TEXTURE)));
-        faultsTabBtn = addRenderableWidget(new SettingsButton(left + tabWidth + 6, tabY, tabWidth, 20,
-                Component.translatable("gui.spark_fix.diagnostics.fault_tab"), () -> switchTab(Tab.FAULTS)));
-        perfTabBtn = addRenderableWidget(new SettingsButton(left + (tabWidth + 6) * 2, tabY, tabWidth, 20,
-                Component.translatable("config.spark_fix.diagnostics.performance.tab"), () -> switchTab(Tab.PERFORMANCE)));
-        textureTabBtn.active = activeTab != Tab.TEXTURE;
-        faultsTabBtn.active = activeTab != Tab.FAULTS;
-        perfTabBtn.active = activeTab != Tab.PERFORMANCE;
+        int tabWidth = Math.min(136, (contentWidth - 12) / 3);
+        tab(Tab.TEXTURE, left, tabY, tabWidth, "config.spark_fix.diagnostics.texture.tab");
+        tab(Tab.FAULTS, left + tabWidth + 6, tabY, tabWidth, "gui.spark_fix.diagnostics.fault_tab");
+        tab(Tab.PERFORMANCE, left + 2 * (tabWidth + 6), tabY, tabWidth, "config.spark_fix.diagnostics.performance.tab");
 
         int subBarY = tabY + 26;
         if (activeTab == Tab.TEXTURE) {
             var filterLabel = Component.translatable("config.spark_fix.diagnostics.texture.issues_only");
-            int filterWidth = Math.min(contentWidth, font.width(filterLabel) + Checkbox.getBoxSize(font) + 8);
-            var filter = Checkbox.builder(filterLabel, font).pos(left, subBarY).maxWidth(filterWidth)
-                    .selected(issuesOnly).onValueChange((box, value) -> {
-                        issuesOnly = value;
-                        targetScroll = scroll = 0;
-                        rebuildRows();
-                    }).build();
+            int filterWidth = Math.min(contentWidth, font.width(filterLabel) + 22);
+            var filter = SettingsToggleButton.checkbox(left, subBarY, filterWidth, filterLabel, () -> issuesOnly, () -> {
+                issuesOnly = !issuesOnly;
+                resetScroll();
+                rebuildRows();
+            });
             filter.setTooltip(Tooltip.create(Component.translatable("config.spark_fix.diagnostics.texture.scope")));
             addRenderableWidget(filter);
-            viewportTop = subBarY + 24 + font.lineHeight * 2 + 6;
-        } else {
-            viewportTop = subBarY + font.lineHeight * 2 + 10;
         }
 
-        viewportBottom = Math.max(viewportTop + 20, height - 46);
+        viewportBottom = height - 46;
         int footerY = height - 32;
         int btnCount = activeTab == Tab.FAULTS ? 4 : activeTab == Tab.TEXTURE ? 3 : 2;
         int btnWidth = Math.max(1, Math.min(120, (contentWidth - (btnCount - 1) * 6) / btnCount));
-        refreshBtn = addRenderableWidget(new SettingsButton(left, footerY, btnWidth, 20,
+        addRenderableWidget(new SettingsButton(left, footerY, btnWidth, 20,
                 Component.translatable("gui.spark_fix.patch_monitor.refresh"), this::refreshNow));
         if (activeTab == Tab.TEXTURE) {
             exportBtn = addRenderableWidget(new SettingsButton(left + btnWidth + 6, footerY, btnWidth, 20,
-                    Component.translatable("config.spark_fix.diagnostics.texture.export"), this::exportSnapshot));
+                    Component.translatable("config.spark_fix.diagnostics.texture.export"), this::export));
             retrySaveBtn = null;
         } else if (activeTab == Tab.FAULTS) {
             exportBtn = addRenderableWidget(new SettingsButton(left + btnWidth + 6, footerY, btnWidth, 20,
-                    Component.translatable("gui.spark_fix.diagnostics.fault_export"), this::exportFaultJournal));
+                    Component.translatable("gui.spark_fix.diagnostics.fault_export"), this::export));
             retrySaveBtn = addRenderableWidget(new SettingsButton(left + (btnWidth + 6) * 2, footerY, btnWidth, 20,
                     Component.translatable("gui.spark_fix.diagnostics.fault_retry_save"), this::retryFaultSave));
         } else {
@@ -114,20 +101,23 @@ final class DiagnosticsScreen extends Screen {
             retrySaveBtn = null;
         }
         addRenderableWidget(new SettingsButton(right - btnWidth, footerY, btnWidth, 20,
-                Component.translatable("config.spark_fix.done"), this::onClose));
+                Component.translatable("config.spark_fix.done"), this::onClose).primary());
 
         refreshNow();
     }
 
-    @Override
-    protected void repositionElements() {
-        rebuildWidgets();
+    private void tab(Tab value, int x, int y, int width, String label) {
+        var full = Component.translatable(label);
+        var title = font.width(full) <= width - 10 ? full : Component.translatable(label + "_short");
+        var button = addRenderableWidget(new SettingsButton(x, y, width, 20, title, () -> switchTab(value)));
+        button.active = value != activeTab;
+        button.setTooltip(Tooltip.create(full));
     }
 
     private void switchTab(Tab tab) {
         if (activeTab == tab) return;
         activeTab = tab;
-        targetScroll = scroll = 0;
+        resetScroll();
         rebuildWidgets();
     }
 
@@ -143,72 +133,44 @@ final class DiagnosticsScreen extends Screen {
         rebuildRows();
     }
 
-    private void exportSnapshot() {
-        BackendOperations.State op = BackendOperations.state("diagnostic.export");
-        if (op.loading()) return;
+    private void export() {
+        boolean faults = activeTab == Tab.FAULTS;
+        if (BackendOperations.state(faults ? "diagnostic.faults.export" : "diagnostic.export").loading()) return;
         Path dir = FabricLoader.getInstance().getConfigDir().resolve("spark_fix").resolve("diagnostics");
-        String base = "texture-diagnostic-" + EXPORT_TIME.format(Instant.now());
+        String base = (faults ? "item-texture-faults-" : "texture-diagnostic-") + EXPORT_TIME.format(Instant.now());
         Path target = dir.resolve(base + ".json");
         int suffix = 1;
-        while (Files.exists(target)) {
-            target = dir.resolve(base + "-" + (suffix++) + ".json");
+        while (Files.exists(target)) target = dir.resolve(base + "-" + suffix++ + ".json");
+        if (faults) {
+            lastFaultExportPath = target;
+            TextureFaultJournal.export(target);
+        } else {
+            lastExportPath = target;
+            ItemTextureDiagnostics.export(target);
         }
-        final Path chosen = target;
-        lastExportPath = chosen;
-        updateStatusFromOperation();
-        ItemTextureDiagnostics.export(chosen).whenComplete((path, failure) -> {
-            if (minecraft != null) {
-                minecraft.execute(() -> {
-                    if (path != null) lastExportPath = path;
-                    updateStatusFromOperation();
-                    if (exportBtn != null) exportBtn.active = !BackendOperations.state("diagnostic.export").loading();
-                });
-            }
-        });
-        updateStatusFromOperation();
-        if (exportBtn != null) exportBtn.active = false;
-    }
-
-    private void exportFaultJournal() {
-        BackendOperations.State op = BackendOperations.state("diagnostic.faults.export");
-        if (op.loading()) return;
-        Path dir = FabricLoader.getInstance().getConfigDir().resolve("spark_fix").resolve("diagnostics");
-        String base = "item-texture-faults-" + EXPORT_TIME.format(Instant.now());
-        Path target = dir.resolve(base + ".json");
-        int suffix = 1;
-        while (Files.exists(target)) {
-            target = dir.resolve(base + "-" + (suffix++) + ".json");
-        }
-        final Path chosen = target;
-        lastFaultExportPath = chosen;
-        updateStatusFromOperation();
-        TextureFaultJournal.export(chosen).whenComplete((path, failure) -> {
-            if (minecraft != null) {
-                minecraft.execute(() -> {
-                    if (path != null) lastFaultExportPath = path;
-                    updateStatusFromOperation();
-                });
-            }
-        });
         updateStatusFromOperation();
     }
 
     private void retryFaultSave() {
-        BackendOperations.State op = BackendOperations.state("diagnostic.faults.save");
-        if (op.loading()) return;
-        TextureFaultJournal.retrySave().whenComplete((path, failure) -> {
-            if (minecraft != null) {
-                minecraft.execute(() -> {
-                    faultEntries = TextureFaultJournal.faults();
-                    updateStatusFromOperation();
-                    rebuildRows();
-                });
-            }
-        });
+        if (BackendOperations.state("diagnostic.faults.save").loading()) return;
+        TextureFaultJournal.retrySave().whenCompleteAsync((path, failure) -> {
+            if (minecraft.gui.screen() == this && activeTab == Tab.FAULTS) refreshNow();
+        }, minecraft);
         updateStatusFromOperation();
     }
 
     private void updateStatusFromOperation() {
+        updateBanner();
+        int nextTop = statusY() + banner.wrap(font, statusBanner, panelWidth - 28).size() * font.lineHeight + 8;
+        if (nextTop != viewportTop) {
+            viewportTop = Math.min(viewportBottom - 20, nextTop);
+            layoutRows(rowsHeight);
+        }
+    }
+
+    private int statusY() { return activeTab == Tab.TEXTURE ? 90 : 66; }
+
+    private void updateBanner() {
         if (activeTab == Tab.PERFORMANCE) {
             statusBanner = Component.translatable("config.spark_fix.diagnostics.performance.notice");
             statusColor = IntegrationSettingsStyle.SECONDARY;
@@ -218,12 +180,15 @@ final class DiagnosticsScreen extends Screen {
             BackendOperations.State loadState = BackendOperations.state("diagnostic.faults.load");
             BackendOperations.State saveState = BackendOperations.state("diagnostic.faults.save");
             BackendOperations.State exportState = BackendOperations.state("diagnostic.faults.export");
-            if (exportState.phase() == BackendOperations.Phase.RUNNING) {
+            lastLoad = loadState;
+            lastSave = saveState;
+            lastExport = exportState;
+            if (exportState.loading()) {
                 statusBanner = Component.translatable("config.spark_fix.operation.running");
                 statusColor = IntegrationSettingsStyle.ACCENT;
-            } else if (exportState.phase() == BackendOperations.Phase.SUCCEEDED && lastFaultExportPath != null) {
-                String fileName = lastFaultExportPath.getFileName() != null
-                        ? lastFaultExportPath.getFileName().toString() : "item-texture-faults.json";
+            } else if ((exportState.phase() == BackendOperations.Phase.SUCCEEDED || exportState.phase() == BackendOperations.Phase.EMPTY)
+                    && lastFaultExportPath != null) {
+                String fileName = lastFaultExportPath.getFileName().toString();
                 statusBanner = Component.translatable("gui.spark_fix.diagnostics.fault_export_ok", fileName);
                 statusColor = IntegrationSettingsStyle.SUCCESS;
             } else if (exportState.phase() == BackendOperations.Phase.FAILED) {
@@ -241,22 +206,20 @@ final class DiagnosticsScreen extends Screen {
                 statusBanner = Component.translatable("gui.spark_fix.diagnostics.fault_scope");
                 statusColor = IntegrationSettingsStyle.SECONDARY;
             }
-            if (exportBtn != null) exportBtn.active = !exportState.loading();
-            if (retrySaveBtn != null) {
-                boolean loadCorrupted = loadState.phase() == BackendOperations.Phase.FAILED;
-                retrySaveBtn.visible = saveState.phase() == BackendOperations.Phase.FAILED && !loadCorrupted;
-                retrySaveBtn.active = retrySaveBtn.visible && !saveState.loading();
-            }
+            exportBtn.active = !exportState.loading();
+            retrySaveBtn.visible = saveState.phase() == BackendOperations.Phase.FAILED
+                    && loadState.phase() != BackendOperations.Phase.FAILED;
             return;
         }
         BackendOperations.State state = BackendOperations.state("diagnostic.export");
+        lastExport = state;
         switch (state.phase()) {
             case RUNNING -> {
                 statusBanner = Component.translatable("config.spark_fix.operation.running");
                 statusColor = IntegrationSettingsStyle.ACCENT;
             }
             case SUCCEEDED -> {
-                String fileName = lastExportPath != null && lastExportPath.getFileName() != null
+                String fileName = lastExportPath != null
                         ? lastExportPath.getFileName().toString() : "texture-diagnostic.json";
                 statusBanner = Component.translatable("config.spark_fix.diagnostics.texture.export_ok", fileName);
                 statusColor = IntegrationSettingsStyle.SUCCESS;
@@ -275,7 +238,7 @@ final class DiagnosticsScreen extends Screen {
                 statusColor = IntegrationSettingsStyle.SECONDARY;
             }
         }
-        if (exportBtn != null) exportBtn.active = !state.loading();
+        exportBtn.active = !state.loading();
     }
 
     @Override
@@ -285,12 +248,11 @@ final class DiagnosticsScreen extends Screen {
             metricTicks = 0;
             metricsSnapshot = RuntimeMetrics.snapshot();
             rebuildRows();
-        } else if (activeTab == Tab.TEXTURE) {
-            BackendOperations.State state = BackendOperations.state("diagnostic.export");
-            if (exportBtn != null && exportBtn.active == state.loading()) {
-                updateStatusFromOperation();
-            }
-        } else if (activeTab == Tab.FAULTS) {
+        } else if (activeTab == Tab.TEXTURE && lastExport != BackendOperations.state("diagnostic.export")) {
+            updateStatusFromOperation();
+        } else if (activeTab == Tab.FAULTS && (lastLoad != BackendOperations.state("diagnostic.faults.load")
+                || lastSave != BackendOperations.state("diagnostic.faults.save")
+                || lastExport != BackendOperations.state("diagnostic.faults.export"))) {
             updateStatusFromOperation();
         }
     }
@@ -432,10 +394,8 @@ final class DiagnosticsScreen extends Screen {
             }
         }
 
-        maxScroll = Math.max(0, offset - 6 - (viewportBottom - viewportTop));
-        targetScroll = Math.clamp(targetScroll, 0, maxScroll);
-        scroll = Math.clamp(scroll, 0, maxScroll);
-        positionRows();
+        rowsHeight = offset - 6;
+        layoutRows(rowsHeight);
     }
 
     private int addRow(Component heading, Component body, int titleColor, int offset) {
@@ -445,97 +405,34 @@ final class DiagnosticsScreen extends Screen {
         return offset + row.getHeight() + 6;
     }
 
-    private boolean inViewport(double x, double y) {
-        return x >= panelLeft + 10 && x < panelLeft + panelWidth - 10 && y >= viewportTop && y < viewportBottom;
+    @Override protected void positionRows(int offset) {
+        for (EntryRow row : rows) row.setY(viewportTop + row.offset - offset);
     }
 
-    private void positionRows() {
-        for (EntryRow row : rows) row.setY(viewportTop + row.offset - (int) Math.round(scroll));
-    }
-
-    private void animateScroll() {
-        long now = System.nanoTime();
-        double elapsed = lastFrame == 0 ? 1.0 / 60 : Math.min(0.1, (now - lastFrame) / 1_000_000_000.0);
-        lastFrame = now;
-        scroll += (targetScroll - scroll) * (1 - Math.exp(-elapsed * 18));
-        if (Math.abs(targetScroll - scroll) < 0.1) scroll = targetScroll;
-        positionRows();
-    }
-
-    @Override
-    public boolean mouseScrolled(double x, double y, double horizontal, double vertical) {
-        if (!inViewport(x, y)) return super.mouseScrolled(x, y, horizontal, vertical);
-        targetScroll = Math.clamp(targetScroll - vertical * 30 * SparkFixConfig.scrollSensitivity(), 0, maxScroll);
-        return true;
-    }
-
-    @Override
-    public boolean keyPressed(KeyEvent event) {
-        return super.keyPressed(event);
-    }
-
-    @Override
-    public boolean mouseClicked(MouseButtonEvent event, boolean doubled) {
-        if (maxScroll > 0 && event.button() == GLFW.GLFW_MOUSE_BUTTON_LEFT
-                && event.x() >= panelLeft + panelWidth - 13 && event.x() < panelLeft + panelWidth - 5
-                && event.y() >= viewportTop && event.y() < viewportBottom) {
-            draggingScroll = true;
-            moveScrollbar(event.y());
-            return true;
-        }
-        return super.mouseClicked(event, doubled);
-    }
-
-    @Override
-    public boolean mouseDragged(MouseButtonEvent event, double dx, double dy) {
-        if (draggingScroll && event.button() == GLFW.GLFW_MOUSE_BUTTON_LEFT) { moveScrollbar(event.y()); return true; }
-        return super.mouseDragged(event, dx, dy);
-    }
-
-    @Override
-    public boolean mouseReleased(MouseButtonEvent event) {
-        if (draggingScroll && event.button() == GLFW.GLFW_MOUSE_BUTTON_LEFT) { draggingScroll = false; return true; }
-        return super.mouseReleased(event);
-    }
-
-    private int thumbHeight() {
-        int viewport = viewportBottom - viewportTop;
-        return Math.min(viewport, Math.max(18, (int) Math.round(viewport * (double) viewport / (viewport + maxScroll))));
-    }
-
-    private void moveScrollbar(double y) {
-        int thumb = thumbHeight();
-        targetScroll = Math.clamp((y - viewportTop - thumb / 2.0) / Math.max(1, viewportBottom - viewportTop - thumb) * maxScroll, 0, maxScroll);
-        scroll = targetScroll;
-        positionRows();
+    @Override public boolean keyPressed(KeyEvent event) {
+        boolean handled = super.keyPressed(event);
+        if (handled && getFocused() instanceof EntryRow row) reveal(row.offset, row.getHeight());
+        return handled;
     }
 
     @Override
     public void extractBackground(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
         super.extractBackground(graphics, mouseX, mouseY, partialTick);
-        animateScroll();
         IntegrationSettingsStyle.sheet(graphics, panelLeft, 10, panelWidth, height - 20);
-        IntegrationSettingsStyle.title(graphics, font, title, panelLeft + 14, 20, panelWidth - 28);
-        int statusY = activeTab == Tab.TEXTURE ? 90 : 66;
-        graphics.textWithWordWrap(font, statusBanner, panelLeft + 14, statusY,
-                Math.max(1, panelWidth - 28), statusColor);
+        IntegrationSettingsStyle.heading(graphics, font, title, panelLeft + 14, 20,
+                panelWidth - 28, IntegrationSettingsStyle.Glyph.PULSE);
+        int statusY = statusY();
+        for (var line : banner.wrap(font, statusBanner, panelWidth - 28)) {
+            graphics.text(font, line, panelLeft + 14, statusY, statusColor, false);
+            statusY += font.lineHeight;
+        }
     }
 
-    @Override
-    public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
-        super.extractRenderState(graphics, mouseX, mouseY, partialTick);
-        graphics.enableScissor(panelLeft + 10, viewportTop, panelLeft + panelWidth - 14, viewportBottom);
+    @Override protected void extractRows(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
         for (EntryRow row : rows) {
             if (row.getBottom() > viewportTop && row.getY() < viewportBottom) {
                 row.extractRenderState(graphics, mouseX, mouseY, partialTick);
             }
-        }
-        graphics.disableScissor();
-        if (maxScroll > 0) {
-            int x = panelLeft + panelWidth - 10, thumb = thumbHeight();
-            int y = viewportTop + (int) Math.round(scroll / maxScroll * (viewportBottom - viewportTop - thumb));
-            graphics.fill(x, viewportTop, x + 2, viewportBottom, 0x30FFFFFF);
-            IntegrationSettingsStyle.roundedRect(graphics, x - 1, y, 4, thumb, 4, 0xBFFFFFFF);
         }
     }
 

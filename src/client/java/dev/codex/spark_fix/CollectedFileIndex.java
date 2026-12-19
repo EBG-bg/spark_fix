@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 DianBing
+
 package dev.codex.spark_fix;
 
 import java.io.IOException;
@@ -11,7 +14,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-/** A fresh directory index for one immutable player-list snapshot; never caches external copies indefinitely. */
+/** A fresh directory index for one player-list snapshot or integrity scan. */
 final class CollectedFileIndex {
     private final Map<Path, BasicFileAttributes> files = new HashMap<>();
     private final Set<Path> directories = new HashSet<>();
@@ -29,7 +32,7 @@ final class CollectedFileIndex {
         try (var entries = Files.newDirectoryStream(folder)) {
             for (Path path : entries) {
                 String name = path.getFileName().toString();
-                if (!name.endsWith(".png") && !name.endsWith(".checksum")) continue;
+                if (!imageFile(name)) continue;
                 BasicFileAttributes attributes = read(path);
                 if (attributes != null) files.put(path, attributes);
                 reads++;
@@ -43,13 +46,17 @@ final class CollectedFileIndex {
     }
 
     BasicFileAttributes attributes(Path path) throws IOException {
-        if (directories.contains(path.getParent()) && (path.getFileName().toString().endsWith(".png")
-                || path.getFileName().toString().endsWith(".checksum"))) return files.get(path);
+        if (directories.contains(path.getParent()) && imageFile(path.getFileName().toString())) return files.get(path);
         if (files.containsKey(path)) return files.get(path);
         BasicFileAttributes attributes = read(path);
         files.put(path, attributes);
         reads++;
         return attributes;
+    }
+
+    private static boolean imageFile(String name) {
+        return name.regionMatches(true, name.length() - 4, ".png", 0, 4)
+                || name.regionMatches(true, name.length() - 9, ".checksum", 0, 9);
     }
 
     long reads() { return reads; }

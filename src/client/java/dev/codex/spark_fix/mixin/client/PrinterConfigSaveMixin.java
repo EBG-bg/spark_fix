@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 DianBing
+
 package dev.codex.spark_fix.mixin.client;
 
 import com.google.gson.JsonElement;
@@ -33,6 +36,9 @@ abstract class PrinterConfigSaveMixin {
         return profile.isPresent() ? PrinterConfigPersistence.load(parsed, file, profile.get()) : parsed;
     }
 
+    // SPDX-SnippetBegin
+    // SPDX-License-Identifier: CC0-1.0
+    // SPDX-SnippetCopyrightText: 2026 DianBing
     @WrapOperation(
             method = "load()V",
             at = @At(value = "INVOKE", target = "Lfi/dy/masa/malilib/config/ConfigUtils;readConfigBase(Lcom/google/gson/JsonObject;Ljava/lang/String;Ljava/util/List;)V"),
@@ -52,6 +58,7 @@ abstract class PrinterConfigSaveMixin {
     private void sparkFix$saveHiddenOptions(JsonObject root, String section, List<?> options, Operation<Void> original) {
         original.call(root, section, PrinterConfigIdentity.completeOptions(getClass(), options));
     }
+    // SPDX-SnippetEnd
 
     @WrapOperation(
             method = "save()V",

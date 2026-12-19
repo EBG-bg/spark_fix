@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 DianBing
+
 package dev.codex.spark_fix;
 
 import java.io.IOException;
@@ -30,8 +33,8 @@ final class CollectedHeadLocations {
     private CollectedHeadLocations() { }
 
     static boolean sameLocations(java.nio.file.Path before, java.nio.file.Path after) throws IOException {
-        var previous = CollectionSidecar.readFile(before, Sighting.class);
-        var current = CollectionSidecar.readFile(after, Sighting.class);
+        var previous = CollectionSidecar.viewFile(before, Sighting.class);
+        var current = CollectionSidecar.viewFile(after, Sighting.class);
         if (!previous.keySet().equals(current.keySet())) return false;
         for (var entry : previous.entrySet()) {
             Sighting a = entry.getValue(), b = current.get(entry.getKey());
@@ -42,27 +45,42 @@ final class CollectedHeadLocations {
     }
 
     static List<Sighting> list(CollectedPlayerStore store, Server server) throws IOException {
-        return CollectionSidecar.read(store, server, FILE, Sighting.class).values().stream()
+        return CollectionSidecar.view(store, server, FILE, Sighting.class).values().stream()
                 .filter(Sighting::present).sorted(Comparator.comparingLong(Sighting::lastSeen).reversed()).toList();
     }
+
+    static Sighting find(CollectedPlayerStore store, Server server, String id) throws IOException {
+        var sighting = CollectionSidecar.view(store, server, FILE, Sighting.class).get(id);
+        if (sighting == null || !sighting.present() || !sighting.id().equals(id)) {
+            throw new CollectionOperationException("LOCATION_STALE");
+        }
+        return sighting;
+    }
+
     static void observe(CollectedPlayerStore store, Server server, Set<String> scopes, List<Sighting> sightings) throws IOException {
         var all = CollectionSidecar.read(store, server, FILE, Sighting.class);
         Set<String> now = new HashSet<>();
-        for (var sighting : sightings) { now.add(sighting.id()); all.put(sighting.id(), sighting); }
-        for (var e : new ArrayList<>(all.entrySet())) {
-            var old = e.getValue();
-            if (old.present() && scopes.contains(old.place().scope()) && !now.contains(e.getKey()))
-                all.put(e.getKey(), new Sighting(old.id(), old.playerKey(), old.token(), old.skinKey(), old.place(), old.lastSeen(), false));
+        boolean changed = false;
+        for (var sighting : sightings) {
+            now.add(sighting.id());
+            if (!sighting.equals(all.put(sighting.id(), sighting))) changed = true;
         }
-        CollectionSidecar.write(store.directory(server).resolve(FILE), all);
+        for (var entry : all.entrySet()) {
+            var old = entry.getValue();
+            if (old.present() && scopes.contains(old.place().scope()) && !now.contains(entry.getKey())) {
+                entry.setValue(new Sighting(old.id(), old.playerKey(), old.token(), old.skinKey(), old.place(), old.lastSeen(), false));
+                changed = true;
+            }
+        }
+        if (changed) CollectionSidecar.write(store.directory(server).resolve(FILE), all);
     }
     static void resolveSkin(CollectedPlayerStore store, Server server, String token, String skinKey) throws IOException {
         var all = CollectionSidecar.read(store, server, FILE, Sighting.class);
         boolean changed = false;
-        for (var e : new ArrayList<>(all.entrySet())) {
-            var old = e.getValue();
+        for (var entry : all.entrySet()) {
+            var old = entry.getValue();
             if (old.present() && old.token().equals(token) && !Objects.equals(old.skinKey(), skinKey)) {
-                all.put(e.getKey(), new Sighting(old.id(), old.playerKey(), old.token(), skinKey, old.place(), old.lastSeen(), true));
+                entry.setValue(new Sighting(old.id(), old.playerKey(), old.token(), skinKey, old.place(), old.lastSeen(), true));
                 changed = true;
             }
         }
