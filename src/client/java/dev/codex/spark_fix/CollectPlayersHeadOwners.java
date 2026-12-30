@@ -11,6 +11,7 @@ import net.minecraft.util.Util;
 import net.minecraft.world.entity.player.PlayerSkin;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.item.component.ItemContainerContents;
 import net.minecraft.world.item.component.ResolvableProfile;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.SkullBlockEntity;
@@ -39,6 +40,13 @@ final class CollectPlayersHeadOwners {
     private static Attempt attempt;
     private static AbstractContainerMenu boundMenu;
     private static Place menuPlace;
+    private static Place inventoryPlace;
+    private static CachedSlot[] inventorySlots;
+    private static CachedSlot[] menuSlots;
+
+    // Component values are immutable. The ItemStack itself can be edited without changing identity.
+    private record CachedSlot(ResolvableProfile profile, ItemContainerContents contents, int count,
+                              int nestedCost, List<Found> found) { }
     private static final LinkedHashSet<String> observedBlocks = new LinkedHashSet<>();
     private static final class Budget {
         int remaining = 4096;
@@ -58,7 +66,7 @@ final class CollectPlayersHeadOwners {
     static void register() {
         UseBlockCallback.EVENT.register((player, level, hand, hit) -> {
             var client = Minecraft.getInstance();
-            if (player == client.player && level == client.level) {
+            if (player == client.player && level == client.level && SparkFixConfig.collectPlayersEnabled()) {
                 var entity = level.getBlockEntity(hit.getBlockPos());
                 attempt = entity instanceof net.minecraft.world.Container
                         || entity instanceof net.minecraft.world.level.block.entity.EnderChestBlockEntity
@@ -68,7 +76,19 @@ final class CollectPlayersHeadOwners {
         });
     }
 
-    static void reset() { attempt = null; boundMenu = null; menuPlace = null; observedBlocks.clear(); }
+    static void reset() {
+        attempt = null;
+        inventoryPlace = null;
+        inventorySlots = null;
+        clearMenu();
+        observedBlocks.clear();
+    }
+
+    static void clearMenu() {
+        boundMenu = null;
+        menuPlace = null;
+        menuSlots = null;
+    }
 
     static void scan(Minecraft client, Observer accept) {
         for (var head : scanDetailed(client).heads()) accept.accept(head.owner(), head.profile(), head.owned()
@@ -83,16 +103,20 @@ final class CollectPlayersHeadOwners {
         String ownScope = "inventory:" + client.player.getUUID();
         scopes.add(ownScope);
         var inventory = client.player.getInventory();
-        for (int i = 0; i < inventory.getContainerSize(); i++) {
-            var stack = inventory.getItem(i);
-            if (budget.inspectable(stack, ownScope)) inspect(stack, true,
-                    new Place(ownScope, Kind.INVENTORY, dimension, null, null, null, "", Integer.toString(i),
-                            stack.getCount(), false), 0, budget, found);
+        int size = inventory.getContainerSize();
+        if (inventoryPlace == null || !inventoryPlace.scope().equals(ownScope)
+                || !inventoryPlace.dimension().equals(dimension) || inventorySlots.length != size) {
+            inventoryPlace = new Place(ownScope, Kind.INVENTORY, dimension, null, null, null, "", "", 1, false);
+            inventorySlots = new CachedSlot[size];
+        }
+        for (int i = 0; i < size; i++) {
+            inspectSlot(inventorySlots, i, inventory.getItem(i), inventoryPlace, budget, found);
         }
         if (client.gui.screen() instanceof AbstractContainerScreen<?> screen && screen.getMenu() == client.player.containerMenu
                 && screen.getMenu() != client.player.inventoryMenu) {
             if (boundMenu != screen.getMenu()) {
                 boundMenu = screen.getMenu();
+                menuSlots = null;
                 boolean hint = attempt != null && attempt.level() == client.level && attempt.previous() != boundMenu
                         && System.nanoTime() - attempt.at() < 3_000_000_000L
                         && (boundMenu instanceof net.minecraft.world.inventory.ChestMenu
@@ -107,21 +131,20 @@ final class CollectPlayersHeadOwners {
                 attempt = null;
             }
             scopes.add(menuPlace.scope());
-            for (var slot : screen.getMenu().slots) if (slot.container != inventory) {
+            var slots = screen.getMenu().slots;
+            if (menuSlots == null || menuSlots.length != slots.size()) menuSlots = new CachedSlot[slots.size()];
+            for (var slot : slots) if (slot.container != inventory) {
                 // Recipe/merchant output is only a preview, not a head in storage.
                 boolean stored = !(slot instanceof net.minecraft.world.inventory.ResultSlot)
                         && !(slot instanceof net.minecraft.world.inventory.MerchantResultSlot)
                         && !(slot.container instanceof net.minecraft.world.inventory.ResultContainer);
                 if (!stored || slot.isFake()) continue;
-                var stack = slot.getItem();
-                if (budget.inspectable(stack, menuPlace.scope())) {
-                    inspect(stack, true, menuPlace.nested(slot.index, stack.getCount()), 0, budget, found);
-                }
+                inspectSlot(menuSlots, slot.index, slot.getItem(), menuPlace, budget, found);
             }
             var carried = screen.getMenu().getCarried();
             if (budget.inspectable(carried, ownScope)) inspect(carried, true, new Place(ownScope, Kind.INVENTORY, dimension,
                     null, null, null, "", "carried", carried.getCount(), false), 0, budget, found);
-        } else { boundMenu = null; menuPlace = null; }
+        } else clearMenu();
         if (client.hitResult instanceof BlockHitResult hit && hit.getType() == HitResult.Type.BLOCK) {
             BlockPos pos = hit.getBlockPos();
             String scope = "block:" + dimension + ":" + pos.asLong();
@@ -134,6 +157,34 @@ final class CollectPlayersHeadOwners {
         }
         scopes.removeAll(budget.incomplete);
         return new Scan(List.copyOf(found), Set.copyOf(scopes));
+    }
+
+    private static void inspectSlot(CachedSlot[] slots, int index, ItemStack stack, Place parent,
+                                    Budget budget, ArrayList<Found> found) {
+        if (!budget.inspectable(stack, parent.scope())) {
+            slots[index] = null;
+            return;
+        }
+        var profile = stack.is(Items.PLAYER_HEAD) ? stack.get(DataComponents.PROFILE) : null;
+        var contents = stack.get(DataComponents.CONTAINER);
+        int count = stack.getCount();
+        var cached = slots[index];
+        if (cached != null && cached.profile() == profile && cached.contents() == contents
+                && cached.count() == count && budget.remaining >= cached.nestedCost()) {
+            budget.remaining -= cached.nestedCost();
+            for (int i = 0; i < cached.found().size(); i++) found.add(cached.found().get(i));
+            return;
+        }
+        int before = budget.remaining, start = found.size();
+        Place place = parent.kind() == Kind.INVENTORY
+                ? new Place(parent.scope(), Kind.INVENTORY, parent.dimension(), null, null, null, "",
+                        Integer.toString(index), count, false)
+                : parent.nested(index, count);
+        inspect(stack, true, place, 0, budget, found);
+        // A truncated scan must never suppress a subsequent complete one or mark old sightings missing.
+        slots[index] = budget.incomplete.contains(parent.scope()) ? null
+                : new CachedSlot(profile, contents, count, before - budget.remaining,
+                        List.copyOf(found.subList(start, found.size())));
     }
 
     private static void inspect(ItemStack stack, boolean stored, Place place, int depth, Budget budget, List<Found> found) {

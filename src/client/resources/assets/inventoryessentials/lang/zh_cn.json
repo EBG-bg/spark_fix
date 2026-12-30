@@ -1,0 +1,14 @@
+{
+  "key.category.inventoryessentials.default": "物品栏实用功能",
+  "key.inventoryessentials.single_transfer": "转移一个",
+  "key.inventoryessentials.bulk_transfer": "转移全部同类物品",
+  "key.inventoryessentials.bulk_transfer_single": "逐个转移",
+  "key.inventoryessentials.bulk_transfer_all": "全部转移",
+  "key.inventoryessentials.bulk_drop": "批量丢弃",
+  "key.inventoryessentials.screen_bulk_drop": "界面外批量丢弃",
+  "key.inventoryessentials.drag_transfer": "悬停转移（按住）",
+  "key.inventoryessentials.sort_inventory": "整理物品栏",
+  "key.inventoryessentials.restock_container": "补充容器",
+  "key.inventoryessentials.restock_inventory": "补充物品栏",
+  "key.inventoryessentials.dump_to_container": "全部存入容器"
+}

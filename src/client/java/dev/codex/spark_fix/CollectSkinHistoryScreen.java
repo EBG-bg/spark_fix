@@ -19,9 +19,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.List;
 import static dev.codex.spark_fix.CollectPlayersScreen.text;
 
-final class CollectSkinHistoryScreen extends Screen {
-    private static final int HISTORY_CARD = 0xA538526A;
-    private static final int HISTORY_SELECTED = 0xD25581A0;
+final class CollectSkinHistoryScreen extends ThemedScreen {
     private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm").withZone(ZoneId.systemDefault());
     private final Screen parent;
     private final String server;
@@ -58,7 +56,7 @@ final class CollectSkinHistoryScreen extends Screen {
     }
 
     CollectSkinHistoryScreen(Screen parent, String server, CollectedPlayerStore.Player player) {
-        super(text("history_title", player.name().isEmpty() ? player.key() : player.name()));
+        super(text("history_title", player.name().isEmpty() ? player.key() : player.name()), parent);
         this.parent = parent; this.server = server; this.player = player;
     }
     @Override protected void init() {
@@ -255,7 +253,7 @@ final class CollectSkinHistoryScreen extends Screen {
         var e = entries.get(current);
         int x = imageX, y = imageTop;
         drawInfo(g, mx, my);
-        IntegrationSettingsStyle.roundedRect(g, x - 8, y - 8, imageSize + 16, imageSize + 16, 8, HISTORY_CARD);
+        IntegrationSettingsStyle.roundedRect(g, x - 8, y - 8, imageSize + 16, imageSize + 16, 8, IntegrationSettingsStyle.MODULE_CARD);
         boolean drew3dModel = false;
         if (rawView && e.skin() != null) {
             var raw = portrait.skin();
@@ -346,7 +344,7 @@ final class CollectSkinHistoryScreen extends Screen {
         int x = sideBySide ? infoX : (width - kindWidth - stateWidth - 8) / 2;
         g.text(font, kind, x, infoTop, IntegrationSettingsStyle.TITLE, false);
         int badgeX = sideBySide ? infoX + infoWidth - stateWidth : x + kindWidth + 8;
-        IntegrationSettingsStyle.roundedRect(g, badgeX, infoTop - 3, stateWidth, 14, 6, HISTORY_SELECTED);
+        IntegrationSettingsStyle.roundedRect(g, badgeX, infoTop - 3, stateWidth, 14, 6, IntegrationSettingsStyle.FINDER_ROW_SELECTED);
         g.text(font, state, badgeX + 6, infoTop, stateColor, false);
         g.text(font, date, sideBySide ? infoX : (width - dateWidth) / 2, infoTop + (sideBySide ? 17 : 13),
                 IntegrationSettingsStyle.SECONDARY, false);
@@ -393,6 +391,5 @@ final class CollectSkinHistoryScreen extends Screen {
         models.clear();
         if (textures != null) textures.clear();
     }
-    @Override public boolean isPauseScreen() { return false; }
     @Override public void onClose() { minecraft.setScreenAndShow(parent); }
 }

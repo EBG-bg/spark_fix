@@ -24,6 +24,7 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 import java.util.HashSet;
+import java.util.concurrent.CompletableFuture;
 
 /** Small client-only configuration used by the optional compatibility fixes. */
 public final class SparkFixConfig {
@@ -78,6 +79,8 @@ public final class SparkFixConfig {
     private static final int CONFIG_FIELD_PART_LENGTH = 1800;
 
     private static int maxReiClicks = DEFAULT_MAX_REI_CLICKS;
+    private static SettingsAppearance appearance = SettingsAppearance.DEFAULT;
+    private static CompletableFuture<Boolean> lastSave = CompletableFuture.completedFuture(true);
     private static boolean scanAllTranslations;
     private static boolean adofaigoEnabled;
     private static int adofaigoLaunchDelaySeconds;
@@ -141,6 +144,7 @@ public final class SparkFixConfig {
         Properties properties = new Properties();
         try (InputStream input = Files.newInputStream(file)) {
             properties.load(input);
+            appearance = SettingsAppearance.read(properties);
             maxReiClicks = readMaxReiClicks(properties.getProperty(MAX_REI_CLICKS_KEY));
             collectionScroll = readScrollSensitivity(properties, "collect_players.scroll_speed", 3.0);
             scrollSensitivity = readScrollSensitivity(properties, SCROLL_SENSITIVITY_KEY, MAX_SCROLL_SENSITIVITY);
@@ -226,26 +230,55 @@ public final class SparkFixConfig {
         captureStartupValues();
     }
 
-    public static synchronized void save() { trySave(); }
+    static synchronized SettingsAppearance appearance() {
+        load();
+        return appearance;
+    }
 
-    public static synchronized boolean trySave() {
+    static synchronized void setAppearance(SettingsAppearance value) {
+        load();
+        appearance = value;
+    }
+
+    public static void save() { trySave(); }
+
+    public static boolean trySave() {
+        return trySaveAsync().join();
+    }
+
+    /** Queue in snapshot order. Callers may cancel their own future without cancelling the shared write. */
+    static synchronized CompletableFuture<Boolean> trySaveAsync() {
         long operation = BackendOperations.begin("settings.save");
         try {
-            boolean saved = saveToDisk();
-            BackendOperations.finish("settings.save", operation, false,
-                    saved ? null : new IOException("Configuration write failed"));
-            return saved;
+            Properties properties = snapshot();
+            Path file = configFile();
+            lastSave = lastSave.thenApplyAsync(previous -> {
+                boolean saved = saveToDisk(file, properties);
+                BackendOperations.finish("settings.save", operation, false,
+                        saved ? null : new IOException("Configuration write failed"));
+                return saved;
+            }, Thread::startVirtualThread);
+            return lastSave.copy();
         } catch (RuntimeException exception) {
             BackendOperations.finish("settings.save", operation, false, exception);
             LOGGER.warn("Could not encode spark_fix configuration.", exception);
-            return false;
+            return CompletableFuture.completedFuture(false);
         }
     }
 
-    private static boolean saveToDisk() {
+    static void flushPendingSaves() {
+        CompletableFuture<Boolean> pending;
+        synchronized (SparkFixConfig.class) {
+            pending = lastSave;
+        }
+        pending.join();
+    }
+
+    private static Properties snapshot() {
         load();
 
         Properties properties = new Properties();
+        appearance.write(properties);
         properties.setProperty(MAX_REI_CLICKS_KEY, Integer.toString(maxReiClicks));
         properties.setProperty("collect_players.scroll_speed", Double.toString(collectionScroll));
         properties.setProperty(SCROLL_SENSITIVITY_KEY, Double.toString(scrollSensitivity));
@@ -285,7 +318,11 @@ public final class SparkFixConfig {
                 LITEMATICA_CUSTOM_ALIASES_SAVED_KEY, litematicaCustomAliasesSaved);
         if (litematicaCategoryOrdered != null) writeStringList(properties, LITEMATICA_CATEGORY_ORDERED_KEY, litematicaCategoryOrdered);
 
-        Path file = configFile();
+        return properties;
+    }
+
+    /** This worker only owns the encoded snapshot. Configuration readers never wait on the file. */
+    private static boolean saveToDisk(Path file, Properties properties) {
         Path temporary = null;
         try {
             Files.createDirectories(file.getParent());

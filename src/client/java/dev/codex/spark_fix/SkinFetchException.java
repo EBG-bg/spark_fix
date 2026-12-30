@@ -3,18 +3,16 @@
 
 package dev.codex.spark_fix;
 
-import java.io.IOException;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 
-final class SkinFetchException extends IOException {
-    private final String code;
+final class SkinFetchException extends BackendOperationException {
     private final long retryAtMillis;
     SkinFetchException(String code, long retryAtMillis) {
-        super(code); this.code = code; this.retryAtMillis = retryAtMillis;
+        super(code);
+        this.retryAtMillis = retryAtMillis;
     }
-    String code() { return code; }
     long retryAtMillis() { return retryAtMillis; }
     static SkinFetchException http(int status, String retryAfter) {
         String code = status == 429 ? "SKIN_RATE_LIMITED" : status == 404 ? "SKIN_NOT_FOUND"

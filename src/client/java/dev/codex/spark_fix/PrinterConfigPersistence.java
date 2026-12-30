@@ -67,7 +67,7 @@ public final class PrinterConfigPersistence {
     public static synchronized boolean save(JsonElement current, Path file, Profile profile) {
         long request = BackendOperations.begin("settings.printer.save");
         if (BLOCKED_WRITES.contains(file.toAbsolutePath().normalize())) {
-            BackendOperations.finish("settings.printer.save", request, false, new CollectionOperationException("PRINTER_SOURCE_UNREADABLE"));
+            BackendOperations.finish("settings.printer.save", request, false, new BackendOperationException("PRINTER_SOURCE_UNREADABLE"));
             return false;
         }
         try {

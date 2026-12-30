@@ -404,20 +404,23 @@ public final class StructureFinderCatalog {
             List<Pattern> result = new ArrayList<>();
             for (int paletteIndex = 0; paletteIndex < palettes.size(); paletteIndex++) {
                 ListTag current = palettes.get(paletteIndex);
-                List<RawSample> raw = new ArrayList<>();
-                for (Tag tag : blocks) {
-                    CompoundTag block = tag.asCompound().orElse(null);
-                    if (block == null) continue;
-                    int state = block.getIntOr("state", -1);
-                    if (state < 0 || state >= current.size()) continue;
+                String[] usable = new String[current.size()];
+                for (int state = 0; state < current.size(); state++) {
                     String id = current.getCompoundOrEmpty(state).getStringOr("Name", "");
+                    if (isStrong(id) && (!type.equals("ruined_portal") || isStablePortalSample(id))) usable[state] = id;
+                }
+                Map<String, List<CandidatePosition>> byBlock = new LinkedHashMap<>();
+                for (Tag tag : blocks) {
+                    if (!(tag instanceof CompoundTag block)) continue;
+                    int state = block.getIntOr("state", -1);
+                    if (state < 0 || state >= usable.length || usable[state] == null) continue;
                     int[] pos = vector(block, "pos");
-                    if (pos.length == 3 && isStrong(id)
-                            && (!type.equals("ruined_portal") || isStablePortalSample(id))) {
-                        raw.add(new RawSample(pos[0], pos[1], pos[2], id));
+                    if (pos.length == 3) {
+                        byBlock.computeIfAbsent(usable[state], ignored -> new ArrayList<>())
+                                .add(new CandidatePosition(pos[0], pos[1], pos[2]));
                     }
                 }
-                List<Sample> samples = selectSamples(raw);
+                List<Sample> samples = selectSamples(byBlock);
                 if (samples.size() < 8) continue;
                 // A village fingerprint without a bed, bell or workstation is
                 // only a generic wooden fragment and causes farm false positives.
@@ -456,40 +459,51 @@ public final class StructureFinderCatalog {
         return new int[]{list.getIntOr(0, 0), list.getIntOr(1, 0), list.getIntOr(2, 0)};
     }
 
-    private record RawSample(int x, int y, int z, String id) { }
+    /** The selected list only grows, so each pair of positions needs one comparison. */
+    private static final class CandidatePosition {
+        final int x, y, z;
+        int compared;
+        long nearest = Long.MAX_VALUE;
 
-    private static List<Sample> selectSamples(List<RawSample> raw) {
-        Map<String, List<RawSample>> byBlock = new LinkedHashMap<>();
-        for (RawSample sample : raw) byBlock.computeIfAbsent(sample.id, ignored -> new ArrayList<>()).add(sample);
+        CandidatePosition(int x, int y, int z) {
+            this.x = x;
+            this.y = y;
+            this.z = z;
+        }
+
+        long distanceTo(List<Sample> selected) {
+            while (nearest > 0 && compared < selected.size()) {
+                Sample sample = selected.get(compared++);
+                long dx = (long) x - sample.x(), dy = (long) y - sample.y(), dz = (long) z - sample.z();
+                nearest = Math.min(nearest, dx * dx + dy * dy + dz * dz);
+            }
+            return nearest;
+        }
+    }
+
+    private static List<Sample> selectSamples(Map<String, List<CandidatePosition>> byBlock) {
         List<String> blocks = new ArrayList<>(byBlock.keySet());
         blocks.sort(Comparator.comparingInt((String id) -> rarity(id) * 1000 - byBlock.get(id).size()).reversed());
-        List<Sample> selected = new ArrayList<>();
-        Set<String> positions = new HashSet<>();
+        List<Sample> selected = new ArrayList<>(24);
         // Round-robin between block types preserves a composition, then spread
         // positions out. Taking the first 24 bricks creates a weak compact patch.
         boolean added = true;
         while (added && selected.size() < 24) {
             added = false;
             for (String id : blocks) {
-                RawSample farthest = null;
-                long farthestDistance = -1;
-                for (RawSample candidate : byBlock.get(id)) {
-                    if (positions.contains(position(candidate))) continue;
-                    long distance = selected.isEmpty() ? 0 : Long.MAX_VALUE;
-                    for (Sample existing : selected) {
-                        long dx = (long) candidate.x - existing.x();
-                        long dy = (long) candidate.y - existing.y();
-                        long dz = (long) candidate.z - existing.z();
-                        distance = Math.min(distance, dx * dx + dy * dy + dz * dz);
-                    }
+                CandidatePosition farthest = null;
+                // Zero means the coordinate was already selected, even under
+                // another material. Equal distances keep the first block in file order.
+                long farthestDistance = 0;
+                for (CandidatePosition candidate : byBlock.get(id)) {
+                    long distance = candidate.distanceTo(selected);
                     if (distance > farthestDistance) {
                         farthestDistance = distance;
                         farthest = candidate;
                     }
                 }
                 if (farthest == null) continue;
-                positions.add(position(farthest));
-                selected.add(new Sample(farthest.x, farthest.y, farthest.z, farthest.id));
+                selected.add(new Sample(farthest.x, farthest.y, farthest.z, id));
                 added = true;
                 if (selected.size() == 24) break;
             }
@@ -497,21 +511,19 @@ public final class StructureFinderCatalog {
         return selected;
     }
 
-    private static String position(RawSample sample) {
-        return sample.x + ":" + sample.y + ":" + sample.z;
-    }
-
     private static int atLeast(int[] size, int index) {
         return size.length > index ? Math.max(1, size[index]) : 1;
     }
 
     private static int span(List<Sample> samples) {
-        int minX = samples.stream().mapToInt(Sample::x).min().orElse(0);
-        int minY = samples.stream().mapToInt(Sample::y).min().orElse(0);
-        int minZ = samples.stream().mapToInt(Sample::z).min().orElse(0);
-        int maxX = samples.stream().mapToInt(Sample::x).max().orElse(0);
-        int maxY = samples.stream().mapToInt(Sample::y).max().orElse(0);
-        int maxZ = samples.stream().mapToInt(Sample::z).max().orElse(0);
+        Sample first = samples.getFirst();
+        int minX = first.x(), minY = first.y(), minZ = first.z();
+        int maxX = minX, maxY = minY, maxZ = minZ;
+        for (Sample s : samples) {
+            minX = Math.min(minX, s.x()); maxX = Math.max(maxX, s.x());
+            minY = Math.min(minY, s.y()); maxY = Math.max(maxY, s.y());
+            minZ = Math.min(minZ, s.z()); maxZ = Math.max(maxZ, s.z());
+        }
         return Math.max(maxX - minX, Math.max(maxY - minY, maxZ - minZ));
     }
 

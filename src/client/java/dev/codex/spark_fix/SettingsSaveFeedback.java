@@ -19,13 +19,17 @@ public final class SettingsSaveFeedback {
 
     public static boolean saveNow() {
         if (SparkFixConfig.trySave()) return true;
+        notifyFailure();
+        return false;
+    }
+
+    static void notifyFailure() {
         Minecraft client = Minecraft.getInstance();
         if (client != null && client.gui != null && client.gui.toastManager() != null) {
             SystemToast.addOrUpdate(client.gui.toastManager(), SAVE_FAILURE_TOAST,
                     Component.translatable("config.spark_fix.save_failed"),
                     Component.translatable("config.spark_fix.save_failed_toast"));
         }
-        return false;
     }
 
     static void showFailure(Screen editor, List<Component> failures, Runnable retry) {

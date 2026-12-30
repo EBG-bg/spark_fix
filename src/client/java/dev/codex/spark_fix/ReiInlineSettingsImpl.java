@@ -97,7 +97,7 @@ final class ReiInlineSettingsImpl implements ReiInlineSettings {
         List<Line> lines = new ArrayList<>();
         if (saveFailed()) {
             lines.add(new Line(Component.translatable(BridgeConfig.loadFailed()
-                    ? "rei_recipe_bridge.config_read_failed" : "rei_recipe_bridge.config_save_failed"), 0xFFFFD782));
+                    ? "rei_recipe_bridge.config_read_failed" : "rei_recipe_bridge.config_save_failed"), IntegrationSettingsStyle.WARNING));
             if (BridgeConfig.lastError() != null) {
                 lines.add(new Line(Component.literal(BridgeConfig.lastError()), IntegrationSettingsStyle.MUTED));
             }
@@ -110,7 +110,7 @@ final class ReiInlineSettingsImpl implements ReiInlineSettings {
                 diagnosticsConnection = null;
                 wasLoading = false;
                 lines.add(new Line(Component.translatable(canRefresh()
-                        ? "config.spark_fix.restart_required" : "rei_recipe_bridge.no_recipes"), 0xFFFFD782));
+                        ? "config.spark_fix.restart_required" : "rei_recipe_bridge.no_recipes"), IntegrationSettingsStyle.WARNING));
             } else {
                 var connection = Minecraft.getInstance().getConnection();
                 var loading = RecipeCaptureStore.loadingProgress();
@@ -119,7 +119,7 @@ final class ReiInlineSettingsImpl implements ReiInlineSettings {
                 wasLoading = loading.loading();
                 if (displayDiagnostics == null) displayDiagnostics = RecipeDiagnostics.collect();
                 RecipeDiagnostics diagnostics = displayDiagnostics;
-                lines.add(new Line(Component.translatable("rei_recipe_bridge.total", diagnostics.totalDisplays()), 0xFFFFFFFF));
+                lines.add(new Line(Component.translatable("rei_recipe_bridge.total", diagnostics.totalDisplays()), IntegrationSettingsStyle.TITLE));
                 lines.add(new Line(Component.translatable("rei_recipe_bridge.named", diagnostics.namedDisplays()), IntegrationSettingsStyle.MUTED));
                 lines.add(new Line(Component.translatable("rei_recipe_bridge.vanilla", diagnostics.vanillaDisplays()), IntegrationSettingsStyle.MUTED));
                 lines.add(new Line(Component.translatable("rei_recipe_bridge.cached", RecipeCaptureStore.currentServerCount()), IntegrationSettingsStyle.MUTED));
@@ -127,22 +127,22 @@ final class ReiInlineSettingsImpl implements ReiInlineSettings {
                         RecipeCaptureStore.lastMergedCount(), RecipeCaptureStore.lastRegisteredCount()), IntegrationSettingsStyle.MUTED));
                 if (loading.loading()) lines.add(new Line(Component.translatable(loading.total() < 0
                         ? "rei_recipe_bridge.cache_loading_files" : "rei_recipe_bridge.cache_loading_records",
-                        loading.restored(), loading.total()), 0xFFAFCEF9));
+                        loading.restored(), loading.total()), IntegrationSettingsStyle.ACCENT_INK));
                 int unsaved = RecipeCaptureStore.unsavedRecipeCount();
                 int unavailable = RecipeCaptureStore.unavailableRecipeCount();
-                if (unsaved > 0) lines.add(new Line(Component.translatable("rei_recipe_bridge.cache_unsaved", unsaved), 0xFFFFD782));
-                if (unavailable > 0) lines.add(new Line(Component.translatable("rei_recipe_bridge.cache_unavailable", unavailable), 0xFFFFD782));
-                if (RecipeCaptureStore.cacheReadFailed()) lines.add(new Line(Component.translatable("rei_recipe_bridge.cache_read_failed"), 0xFFFFD782));
-                if (RecipeCaptureStore.cacheWriteFailed()) lines.add(new Line(Component.translatable("rei_recipe_bridge.cache_write_failed"), 0xFFFFD782));
+                if (unsaved > 0) lines.add(new Line(Component.translatable("rei_recipe_bridge.cache_unsaved", unsaved), IntegrationSettingsStyle.WARNING));
+                if (unavailable > 0) lines.add(new Line(Component.translatable("rei_recipe_bridge.cache_unavailable", unavailable), IntegrationSettingsStyle.WARNING));
+                if (RecipeCaptureStore.cacheReadFailed()) lines.add(new Line(Component.translatable("rei_recipe_bridge.cache_read_failed"), IntegrationSettingsStyle.WARNING));
+                if (RecipeCaptureStore.cacheWriteFailed()) lines.add(new Line(Component.translatable("rei_recipe_bridge.cache_write_failed"), IntegrationSettingsStyle.WARNING));
                 if (diagnostics.totalDisplays() == 0) {
-                    lines.add(new Line(Component.translatable("config.spark_fix.rei_empty_in_world"), 0xFFFFD782));
+                    lines.add(new Line(Component.translatable("config.spark_fix.rei_empty_in_world"), IntegrationSettingsStyle.WARNING));
                 }
             }
         } catch (RuntimeException | LinkageError exception) {
             SparkFixClient.LOGGER.warn("Could not refresh inline REI Recipe Bridge settings", exception);
-            lines.add(new Line(Component.translatable("config.spark_fix.rei_settings_failed"), 0xFFFFD782));
+            lines.add(new Line(Component.translatable("config.spark_fix.rei_settings_failed"), IntegrationSettingsStyle.WARNING));
         }
-        if (refreshFailed) lines.add(new Line(Component.translatable("config.spark_fix.rei_settings_failed"), 0xFFFFD782));
+        if (refreshFailed) lines.add(new Line(Component.translatable("config.spark_fix.rei_settings_failed"), IntegrationSettingsStyle.WARNING));
         lines.add(new Line(Component.translatable("rei_recipe_bridge.capture_hint"), IntegrationSettingsStyle.MUTED));
         information = List.copyOf(lines);
     }

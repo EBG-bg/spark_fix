@@ -5,7 +5,7 @@
 | 许可 | 适用范围 | 示例 |
 | --- | --- | --- |
 | [MIT](LICENSE-MIT) | SparkFix 自有功能、整合实现与配套工具的开发和维护，含新增、优化、重构、缺陷修复及兼容适配 | Collect Players 的档案导入导出、读取、愿望单和头颅高亮，Structure Finder 的探索清单和 Xaero 联动，REI Recipe Bridge 的配方缓存，投影设置和诊断工具 |
-| [CC0-1.0](LICENSE) | 专门修复 Minecraft 原版或其他独立模组自身缺陷、兼容问题的补丁 | 原版路径点更新和单人世界退出，TabTPS 退出、Chat Patches 保存、Player Locator Plus 投影、REI 配方摆放及打印机扫描补丁 |
+| [CC0-1.0](LICENSE) | 专门修复 Minecraft 原版或其他独立模组自身缺陷、兼容问题的补丁 | 原版世界加载进度图、界面图层检查、路径点更新和单人世界退出，TabTPS 退出、Chat Patches 保存、Player Locator Plus 投影、REI 配方摆放及打印机扫描补丁 |
 
 例如，修复 SparkFix 自己的配方桥接缓存用 MIT。修复 REI 自己的配方摆放用 CC0-1.0。调用其他模组、使用 Mixin 或把改动写成“修复”均不改变归属。
 
@@ -18,7 +18,7 @@
 
 ## English
 
-Starting with **2.1.13**, each license applies to its own parts of SparkFix. **MIT** covers SparkFix features, integrations, shared tooling and their maintenance, including fixes, refactoring and compatibility work. **CC0-1.0** covers patches that correct defects or incompatibilities in vanilla Minecraft or other independent mods. For example, fixing the SparkFix recipe bridge cache falls under MIT. Fixing REI's own recipe transfer falls under CC0-1.0.
+Starting with **2.1.13**, each license applies to its own parts of SparkFix. **MIT** covers SparkFix features, integrations, shared tooling and their maintenance, including fixes, refactoring and compatibility work. **CC0-1.0** covers patches that correct defects or incompatibilities in vanilla Minecraft or other independent mods. For example, fixing the SparkFix recipe bridge cache falls under MIT. Patches for vanilla Minecraft's world loading grid and GUI layer checks, as well as REI's own recipe transfer, fall under CC0-1.0.
 
 Java files carry SPDX license identifiers. Marked snippets have their own scope within a file. Non-commentable resources use adjacent `.license` sidecar files. Both JARs include the terms and this scope guide. Retain the copyright and permission notices when distributing copies or substantial portions of MIT-licensed material.
 

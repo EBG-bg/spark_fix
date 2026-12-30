@@ -46,9 +46,21 @@ public final class ItemTextureDiagnostics {
                            List<Difference> differences, long observationFailures, RuntimeMetrics.Snapshot performance,
                            List<SettingsContract.Module> settings, String scope) { }
     private static final int MAX_ITEMS = 512, MAX_SPRITES = 64, MAX_QUADS = 4096;
-    private record SampleKey(Identifier item, Identifier model, ItemDisplayContext context, int variant) {}
+    private static final long RESAMPLE_NANOS = TimeUnit.SECONDS.toNanos(2);
+    private record SampleKey(net.minecraft.world.item.Item type, Identifier model, ItemDisplayContext context, int variant) {}
+    private record RecentSample(SampleKey key, long nanos) {
+        boolean matches(Identifier model, ItemDisplayContext context, int variant, long now) {
+            return now - nanos < RESAMPLE_NANOS && key.context == context && key.variant == variant
+                    && Objects.equals(key.model, model);
+        }
+    }
     private record SpriteKey(Identifier atlas, Identifier id) {}
     private static final LinkedHashMap<SampleKey, Item> ITEMS = new LinkedHashMap<>();
+    // One fast check per item type for repeated renders. Keep neither stacks nor model data.
+    private static final Map<net.minecraft.world.item.Item, RecentSample> RECENT = new IdentityHashMap<>();
+    // Resource pack provenance is shared by models and variants until the next reload.
+    // Retain sanitized names only. Model layers and texture observations are always sampled anew.
+    private static final LinkedHashMap<Identifier, ResourceTrace> TRACES = new LinkedHashMap<>();
     private static final Pattern DRIVE_PATH = Pattern.compile(".*[A-Za-z]:[\\\\/].*");
     private static final Pattern CONTROL = Pattern.compile("\\p{Cntrl}");
     private static final RandomSource SAMPLE_RANDOM = RandomSource.create(0);
@@ -82,6 +94,8 @@ public final class ItemTextureDiagnostics {
                             for (Item item : previous.items()) BEFORE_ITEMS.put(item.key(), item);
                             generation++;
                             ITEMS.clear();
+                            RECENT.clear();
+                            TRACES.clear();
                             packs = state.resourceManager().listPacks().map(PackResources::packId).map(ItemTextureDiagnostics::safeName).toList();
                             windowSamples = 0; window = 0;
                         }
@@ -97,17 +111,19 @@ public final class ItemTextureDiagnostics {
             long now = System.nanoTime();
             if (now - window >= TimeUnit.SECONDS.toNanos(1)) { window = now; windowSamples = 0; }
             if (windowSamples >= 32) return;
-            Identifier item = BuiltInRegistries.ITEM.getKey(stack.getItem()), model = stack.get(DataComponents.ITEM_MODEL);
+            var type = stack.getItem();
+            Identifier model = stack.get(DataComponents.ITEM_MODEL);
             int variant = Objects.hashCode(stack.get(DataComponents.CUSTOM_MODEL_DATA));
-            // Most model updates repeat an observation made in the last two seconds.
-            // Format the public diagnostic key only when a sample will actually be collected.
-            var sampleKey = new SampleKey(item, model, context, variant);
+            RecentSample recent = RECENT.get(type);
+            if (recent != null && recent.matches(model, context, variant, now)) return;
+            var sampleKey = new SampleKey(type, model, context, variant);
             Item previous = ITEMS.get(sampleKey);
-            if (previous != null && System.currentTimeMillis() - previous.observedAt() < 2000) return;
+            if (previous != null && System.currentTimeMillis() - previous.observedAt() < TimeUnit.NANOSECONDS.toMillis(RESAMPLE_NANOS)) return;
             windowSamples++;
             long started = System.nanoTime();
             boolean failed = false;
             try {
+                Identifier item = BuiltInRegistries.ITEM.getKey(type);
                 ResourceManager resources = client.getResourceManager();
                 var accessor = (ItemDiagnosticStateAccessor) state;
                 var layers = accessor.sparkFix$layers();
@@ -144,7 +160,8 @@ public final class ItemTextureDiagnostics {
                         model == null ? null : trace(resources, Identifier.fromNamespaceAndPath(model.getNamespace(), "items/" + model.getPath() + ".json")),
                         System.currentTimeMillis());
                 ITEMS.putLast(sampleKey, observed);
-                while (ITEMS.size() > MAX_ITEMS) ITEMS.pollFirstEntry();
+                RECENT.put(type, new RecentSample(sampleKey, now));
+                if (ITEMS.size() > MAX_ITEMS) RECENT.remove(ITEMS.pollFirstEntry().getKey().type());
                 TextureFaultJournal.observe(observed, BEFORE_ITEMS.get(key), generation,
                         before == null ? List.of() : before.packOrderAsReturned(), packs, observedVersions);
             } catch (RuntimeException failure) {
@@ -165,8 +182,13 @@ public final class ItemTextureDiagnostics {
                 trace(resources, Identifier.fromNamespaceAndPath(id.getNamespace(), "textures/" + id.getPath() + ".png")), declaration);
     }
     private static ResourceTrace trace(ResourceManager resources, Identifier id) {
-        return new ResourceTrace(id.toString(), resources.getResource(id).map(Resource::sourcePackId).map(ItemTextureDiagnostics::safeName).orElse(null),
+        ResourceTrace cached = TRACES.get(id);
+        if (cached != null) return cached;
+        ResourceTrace trace = new ResourceTrace(id.toString(), resources.getResource(id).map(Resource::sourcePackId).map(ItemTextureDiagnostics::safeName).orElse(null),
                 resources.getResourceStack(id).stream().map(Resource::sourcePackId).map(ItemTextureDiagnostics::safeName).toList());
+        if (TRACES.size() >= MAX_ITEMS) TRACES.pollFirstEntry();
+        TRACES.put(id, trace);
+        return trace;
     }
     private static String safeName(String name) {
         if (name.contains("://") || DRIVE_PATH.matcher(name).matches()) return "<private-path>";

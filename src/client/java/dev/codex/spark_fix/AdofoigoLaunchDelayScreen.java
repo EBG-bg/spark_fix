@@ -12,7 +12,7 @@ import net.minecraft.network.chat.Component;
 import org.lwjgl.glfw.GLFW;
 
 /** A streamlined numeric editor opened by a brief right-click on the pause-menu icon. */
-public final class AdofoigoLaunchDelayScreen extends Screen {
+public final class AdofoigoLaunchDelayScreen extends ThemedScreen {
     private static final int[] QUICK_PRESETS = {0, 5, 15, 30};
     private final Screen parent;
     private int seconds = SparkFixConfig.adofaigoLaunchDelaySeconds();

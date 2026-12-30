@@ -259,7 +259,7 @@ final class LitematicaConfigDiscovery {
             }
         }
         BackendOperations.finish("settings.litematica.save", request, groups.isEmpty(),
-                failed.isEmpty() ? null : new CollectionOperationException("LITEMATICA_SAVE_FAILED"));
+                failed.isEmpty() ? null : new BackendOperationException("LITEMATICA_SAVE_FAILED"));
         return List.copyOf(failed);
     }
 

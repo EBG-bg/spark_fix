@@ -17,7 +17,7 @@ final class PauseMenuTools {
 
     static void add(Minecraft client, PauseScreen pause) {
         boolean finder = SparkFixConfig.structureFinderEnabledAtStartup();
-        boolean collect = SparkFixConfig.collectPlayersEnabled();
+        boolean collect = SettingsContract.collectionActive();
         if (!pause.showsPauseMenu() || !(finder || collect)) return;
         var widgets = Screens.getWidgets(pause);
         int span = finder && collect ? 44 : 20;
@@ -29,8 +29,7 @@ final class PauseMenuTools {
                     ignored -> client.setScreenAndShow(new StructureFinderScreen(pause))));
             x += 24;
         }
-        if (collect) widgets.add(new CollectPlayersIconButton(x, slot.y(),
-                () -> client.setScreenAndShow(new CollectPlayersScreen(pause))));
+        if (collect) widgets.add(CollectPlayersIconButton.forPauseMenu(client, pause, x, slot.y()));
     }
 
     record Slot(int x, int y) {}

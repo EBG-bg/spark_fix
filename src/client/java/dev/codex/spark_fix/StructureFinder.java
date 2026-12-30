@@ -5,6 +5,9 @@ package dev.codex.spark_fix;
 
 import io.netty.buffer.Unpooled;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.longs.LongArrayList;
+import it.unimi.dsi.fastutil.longs.LongLinkedOpenHashSet;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import com.google.gson.Gson;
 import com.google.gson.JsonParseException;
 import net.fabricmc.loader.api.FabricLoader;
@@ -13,6 +16,7 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.Options;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -64,12 +68,12 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 /** Recognises vanilla pieces using only block data already received by the client. */
 public final class StructureFinder {
-    // Keep the work bounded per frame while allowing a loaded area to finish
-    // in a reasonable time on a stationary client.
-    private static final long TICK_BUDGET_NANOS = 3_000_000;
+    private static StructureFinderBudget budget = new StructureFinderBudget();
+    private static int displayHz = 60;
     private static final int BLOCK_BATCH = 256;
     private static final int CANDIDATE_BATCH = 32;
     private static final int MAX_NEW_CHUNK_STEPS = 512;
@@ -87,7 +91,7 @@ public final class StructureFinder {
     private static String persistedPauseIdentity;
     private static int persistedPauseCompleted;
     private static int persistedPauseTotal;
-    private static final Set<Long> LOADED_CHUNKS = new LinkedHashSet<>();
+    private static final LongLinkedOpenHashSet LOADED_CHUNKS = new LongLinkedOpenHashSet();
     private static final Set<Long> NEW_CHUNKS = new LinkedHashSet<>();
     private static final Set<Long> CHANGED_CHUNKS = new LinkedHashSet<>();
     private static final Set<Long> READY_CHANGED_CHUNKS = new LinkedHashSet<>();
@@ -100,8 +104,8 @@ public final class StructureFinder {
     private static final long DISCOVERY_EPOCH_OFFSET_MILLIS = System.currentTimeMillis() - System.nanoTime() / 1_000_000;
     private static final StructureFinderResults RESULTS = new StructureFinderResults(StructureFinder::rememberDiscoveryState);
     private static Set<String> selected = Set.of();
+    private static Set<String> worldTypes = Set.of();
     private static Set<Block> relevantMaterials = Set.of();
-    private static Set<Block> pendingRelevantMaterials;
     // The renderer receives immutable snapshots and never accesses the live world.
     private static volatile List<Detection> detections = List.of();
     private static ClientLevel world;
@@ -117,16 +121,18 @@ public final class StructureFinder {
     private static String lastLoggedScanFailure;
     private static boolean registered;
     private static Map<Block, List<Anchor>> anchors = Map.of();
-    private static volatile StructureFinderScanFilter discoveryFilter;
+    private static Map<Block, List<Anchor>> discoveryIndex;
+    private static StructureFinderScanFilter discoveryFilter;
     private static ReachCache verticalReachCache;
     private static final Map<BlockState, List<Anchor>> STATE_ANCHORS = new IdentityHashMap<>();
-    private static Map<Block, List<Anchor>> pendingIndex;
+    private static Map<String, TypeIndex> typeIndexes = Map.of();
+    private static Map<String, TypeIndex> pendingIndex;
     private static int indexCompileIndex;
     private static boolean indexDirty = true;
     private static int similarity = 85;
     private static List<Long> pass = new ArrayList<>();
-    private static final Set<Long> scheduledChunks = new LinkedHashSet<>();
-    private static final Set<Long> completedChunks = new LinkedHashSet<>();
+    private static final LongLinkedOpenHashSet scheduledChunks = new LongLinkedOpenHashSet();
+    private static final LongOpenHashSet completedChunks = new LongOpenHashSet();
     private static final Set<Long> previouslyScannedChunks = new LinkedHashSet<>();
     private static final Map<Long, Set<Long>> missingNeighbours = new HashMap<>();
     private static final Set<Long> priorityQueued = new LinkedHashSet<>();
@@ -142,9 +148,6 @@ public final class StructureFinder {
     private static SnapshotPreparation snapshotPreparation;
     private static Set<String> indexedTypes = Set.of();
     private static ChunkPos lastScanCenter;
-    private static List<Long> reconcileChunks = List.of();
-    private static int reconcileIndex;
-    private static ClientLevel reconcileWorld;
     private static int chunkDispatches;
     private static int passIndex;
     private static boolean passStarted;
@@ -154,6 +157,7 @@ public final class StructureFinder {
     private static int priorityRadius = 1;
     private static long scanTick;
     private static long scanRevision;
+    private static WorldStorage storage;
     private static StructureFinderScanCache scanCache;
     private static String cacheIdentity;
     private static StructureExploration exploration;
@@ -177,6 +181,7 @@ public final class StructureFinder {
         loadPauseState();
         StructureFinderXaeroBridge.register();
         selected = validTypes(SparkFixConfig.selectedStructureTypes());
+        worldTypes = selected;
         similarity = SparkFixConfig.structureFinderSimilarity();
         ClientChunkEvents.CHUNK_LOAD.register((level, chunk) -> {
             changeWorld(level);
@@ -214,7 +219,9 @@ public final class StructureFinder {
         synchronized (PAUSE_LOCK) {
             if (paused == value) return;
             if (value) {
-                pausedProgress = currentScanProgress();
+                TICK_CHUNKS.clear();
+                var current = currentScanProgress();
+                pausedProgress = progress(ScanStage.PAUSED, current.completed(), current.total(), current.fraction());
                 persistedPauseIdentity = pauseProgressIdentity();
                 persistedPauseCompleted = pausedProgress.completed();
                 persistedPauseTotal = pausedProgress.total();
@@ -291,10 +298,12 @@ public final class StructureFinder {
     }
 
     private static void restorePauseProgress() {
-        if (!paused) return;
+        if (!paused || pausedProgress != null && persistedPauseIdentity != null) return;
         String currentIdentity = pauseProgressIdentity();
         if (currentIdentity == null) return;
-        if (persistedPauseIdentity == null) {
+        // Older files named every selected type, including other dimensions.
+        if (persistedPauseIdentity == null || !worldTypes.equals(selected)
+                && persistedPauseIdentity.equals(cacheIdentity + "\nselected:" + selected.stream().sorted().toList())) {
             persistedPauseIdentity = currentIdentity;
             savePauseState(true);
         }
@@ -307,13 +316,13 @@ public final class StructureFinder {
 
     private static String pauseProgressIdentity() {
         if (cacheIdentity == null) return null;
-        return cacheIdentity + "\nselected:" + selected.stream().sorted().toList();
+        return cacheIdentity + "\nselected:" + worldTypes.stream().sorted().toList();
     }
 
     public static boolean canRescanNearby() {
         Minecraft client = Minecraft.getInstance();
         return registered && world != null && client.level == world && client.player != null
-                && !selected.isEmpty() && templatesReady && !indexDirty && !anchors.isEmpty()
+                && !worldTypes.isEmpty() && templatesReady && !indexDirty && !anchors.isEmpty()
                 && passStarted && (scanCache == null || scanCache.ready());
     }
 
@@ -342,21 +351,75 @@ public final class StructureFinder {
     }
 
     public static void setSelectedTypes(Set<String> types) {
+        applyScanOptions(types, SparkFixConfig.structureFinderSimilarity(), SparkFixConfig.structureFinderScanThreads());
+    }
+
+    static void applyScanOptions(Set<String> types, int percentage, int maxWorkers) {
         Set<String> value = validTypes(types);
-        SparkFixConfig.setSelectedStructureTypes(value);
-        if (selected.equals(value)) return;
+        int maximum;
+        synchronized (SparkFixConfig.class) {
+            SparkFixConfig.setSelectedStructureTypes(value);
+            SparkFixConfig.setStructureFinderSimilarity(percentage);
+            SparkFixConfig.setStructureFinderScanThreads(maxWorkers);
+            maximum = SparkFixConfig.structureFinderScanThreads();
+            percentage = SparkFixConfig.structureFinderSimilarity();
+        }
+        budget.cap(maximum);
+        if (workers != null && workerCount != maximum) configureWorkers(maximum);
+        updateSelection(value, percentage);
+    }
+
+    static int effectiveWorkerLimit() { return budget.workerLimit(); }
+    static int clientBudgetMicros() { return budget.clientMicros(); }
+    static int worldTypeCount() { return worldTypes.size(); }
+
+    private static void updateSelection(Set<String> value, int percentage) {
+        boolean thresholdChanged = similarity != percentage;
+        if (!thresholdChanged && selected.equals(value)) return;
         selected = value;
-        RESULTS.retainTypes(value);
+        Set<String> next = typesInWorld(value);
+        if (!thresholdChanged && next.equals(worldTypes)) return;
+        boolean added = !worldTypes.containsAll(next);
+        worldTypes = next;
+        RESULTS.retainTypes(next);
+        if (thresholdChanged) {
+            similarity = percentage;
+            RESULTS.clearMatches();
+            typeIndexes = Map.of();
+            closeScanCache();
+        }
         detections = RESULTS.detections();
         indexDirty = true;
         pendingIndex = null;
-        resetPass();
+        if (thresholdChanged || next.isEmpty()) resetPass();
+        else revisePass(added);
         if (paused) {
+            pausedProgress = progress(ScanStage.PAUSED, completedChunks.size(), scheduledChunks.size(),
+                    scheduledChunks.isEmpty() ? 0 : completedChunks.size() / (double) scheduledChunks.size());
             persistedPauseIdentity = pauseProgressIdentity();
-            persistedPauseCompleted = 0;
-            persistedPauseTotal = 0;
+            persistedPauseCompleted = pausedProgress.completed();
+            persistedPauseTotal = pausedProgress.total();
             savePauseState(true);
         }
+    }
+
+    private static Set<String> typesInWorld(Set<String> types) {
+        if (world == null) return types;
+        String dimension = switch (world.dimension().identifier().toString()) {
+            case "minecraft:overworld" -> "overworld";
+            case "minecraft:the_nether" -> "nether";
+            case "minecraft:the_end" -> "end";
+            default -> null;
+        };
+        // A custom dimension may use the same path as a vanilla one.
+        if (dimension == null) return types;
+        var active = new LinkedHashSet<String>();
+        for (var entry : StructureFinderCatalog.entries()) {
+            if (types.contains(entry.id()) && (entry.dimension().equals("any") || entry.dimension().equals(dimension))) {
+                active.add(entry.id());
+            }
+        }
+        return Set.copyOf(active);
     }
 
     private static Set<String> validTypes(Set<String> types) {
@@ -391,7 +454,7 @@ public final class StructureFinder {
 
     public static int scannedChunks() { return completedChunks.size(); }
     public static int scanTotalChunks() { return scheduledChunks.size(); }
-    public static boolean templatesLoading() { return registered && !selected.isEmpty() && !templatesReady && loadError == null; }
+    public static boolean templatesLoading() { return registered && !worldTypes.isEmpty() && !templatesReady && loadError == null; }
     public static String templateError() { return loadError; }
     public static int failedChunks() { return FAILURES.count(); }
     public static int retryingChunks() { return FAILURES.pending(); }
@@ -399,7 +462,7 @@ public final class StructureFinder {
     public static String latestFailure() { return loadError != null ? loadError : FAILURES.recentReason(); }
 
     public static ScanProgress scanProgress() {
-        if (!registered || world == null || selected.isEmpty()) return progress(ScanStage.IDLE, 0, 0, 0);
+        if (!registered || world == null || worldTypes.isEmpty()) return progress(ScanStage.IDLE, 0, 0, 0);
         return currentScanProgress();
     }
 
@@ -409,8 +472,7 @@ public final class StructureFinder {
         if (loadError != null) return progress(retryingTemplates() ? ScanStage.RETRYING : ScanStage.FAILED,
                 completed, total, 0);
         if (paused) {
-            if (pausedProgress != null) return progress(ScanStage.PAUSED,
-                    pausedProgress.completed(), pausedProgress.total(), pausedProgress.fraction());
+            if (pausedProgress != null) return pausedProgress;
             return progress(ScanStage.PAUSED, completed, total, total == 0 ? 0 : completed / (double) total);
         }
         if (!templatesReady) return progress(ScanStage.LOADING, completed, total, 0);
@@ -456,9 +518,12 @@ public final class StructureFinder {
     private static void changeWorld(ClientLevel level) {
         if (world == level) return;
         closeScanCache();
+        storage = null;
         if (exploration != null) exploration.close();
         exploration = null; explorationIdentity = null;
         world = level;
+        worldTypes = typesInWorld(selected);
+        budget = new StructureFinderBudget();
         StructureFinderXaeroBridge.clear();
         LOADED_CHUNKS.clear();
         TICK_CHUNKS.clear();
@@ -466,11 +531,32 @@ public final class StructureFinder {
         detections = List.of();
         indexDirty = true;
         pendingIndex = null;
+        typeIndexes = Map.of();
         if (!templatesReady && loadError != null) {
             templateFailures = 0;
             templateRetryAt = 1;
         }
         resetPass();
+    }
+
+    private static void revisePass(boolean added) {
+        scanRevision++;
+        cancelJobs();
+        // Palettes belong to this world and track dirty sections independently
+        // of the selection. Removed types leave all other completed work valid.
+        if (added) {
+            completedChunks.clear();
+            previouslyScannedChunks.clear();
+            missingNeighbours.clear();
+            CHANGED_CHUNKS.clear();
+            READY_CHANGED_CHUNKS.clear();
+            DEFERRED_CHUNKS.clear();
+            changedChunkPreparation = null;
+        }
+        FAILURES.clear();
+        lastLoggedScanFailure = null;
+        pass = new ArrayList<>(scheduledChunks);
+        passIndex = 0;
     }
 
     private static void resetPass() {
@@ -479,9 +565,6 @@ public final class StructureFinder {
         snapshotCache.clear();
         sectionScanCache.clear();
         lastScanCenter = null;
-        reconcileChunks = List.of();
-        reconcileIndex = 0;
-        reconcileWorld = null;
         scanRevision++;
         pass = new ArrayList<>();
         scheduledChunks.clear();
@@ -517,43 +600,54 @@ public final class StructureFinder {
             RuntimeMetrics.gauge("structure.active_jobs", activeJobs.size());
             RuntimeMetrics.gauge("structure.snapshots", snapshotCache.size());
             RuntimeMetrics.gauge("structure.worker_threads", workerCount);
+            RuntimeMetrics.gauge("structure.worker_limit", effectiveWorkerLimit());
+            RuntimeMetrics.gauge("structure.client_budget_us", clientBudgetMicros());
         }
     }
 
     private static void tickMeasured(Minecraft client) {
         if (client.level != world) changeWorld(client.level);
-        if (world != null && client.player != null && exploration == null) prepareExploration(client);
-        if (world == null || client.player == null || selected.isEmpty()) return;
+        if (world == null || client.player == null) return;
+        if (storage == null) prepareWorldStorage(client);
+        if (worldTypes.isEmpty()) return;
         if (client.isPaused() && !isXaeroScreen(client.gui.screen())
                 && !(paused && client.gui.screen() instanceof StructureFinderScreen)) return;
+        updateSelection(selected, SparkFixConfig.structureFinderSimilarity());
         RESULTS.expire(System.nanoTime() / 1_000_000);
         detections = RESULTS.detections();
         sendNotifications(client);
-        if (!paused) scanTick++;
-        TICK_CHUNKS.clear();
-        long deadline = System.nanoTime() + TICK_BUDGET_NANOS;
-        pruneLoadedChunks(client, Math.min(deadline, System.nanoTime() + TICK_BUDGET_NANOS / 8));
-        if (!prepareTemplates(deadline)) return;
-        int newSimilarity = SparkFixConfig.structureFinderSimilarity();
-        if (newSimilarity != similarity) {
-            similarity = newSimilarity;
-            RESULTS.clearMatches();
-            detections = List.of();
-            indexDirty = true;
-            pendingIndex = null;
-            resetPass();
-        }
-        if (indexDirty && !rebuildIndex(deadline)) return;
-        if (anchors.isEmpty()) return;
-        prepareScanCache(client);
         if (paused) {
-            restorePauseProgress();
+            // A restored pause or changed selection still needs its world-specific
+            // progress and index. Leave live chunk polling to the next active tick.
+            if (indexDirty || (storage != null && scanCache == null)) {
+                prepareScan(System.nanoTime() + clientBudgetMicros() * 1_000L);
+            }
             return;
         }
-        if (scanCache != null && !scanCache.ready()) return;
-        configureWorkers(SparkFixConfig.structureFinderScanThreads());
+        int maximum = SparkFixConfig.structureFinderScanThreads();
+        scanTick++;
+        // The window can move between displays. Avoid querying GLFW every tick.
+        if (scanTick % 40 == 1) {
+            var monitor = client.getWindow().findBestMonitor();
+            int rate = monitor == null ? 0 : monitor.currentMode().getRefreshRate();
+            displayHz = rate > 0 ? rate : 60;
+        }
+        int limit = client.getFramerateLimitTracker().getFramerateLimit();
+        int target = StructureFinderBudget.targetFps(limit >= Options.UNLIMITED_FRAMERATE_CUTOFF ? 0 : limit,
+                displayHz, client.options.enableVsync().get());
+        budget.sample(System.nanoTime(), client.getFrameTimeNs(), target,
+                maximum, scheduledChunks.size() - completedChunks.size());
+        TICK_CHUNKS.clear();
+        long tickBudget = clientBudgetMicros() * 1_000L;
+        long deadline = System.nanoTime() + tickBudget;
+        pruneLoadedChunks(client, Math.min(deadline, System.nanoTime() + tickBudget / 8));
+        if (!prepareScan(deadline)) return;
+        if (workerCount != maximum) configureWorkers(maximum);
         if (!passStarted) beginPass(client);
-        long preparationDeadline = Math.min(deadline, System.nanoTime() + TICK_BUDGET_NANOS / 4);
+        // Harvest completed jobs before spending the preparation budget. This also
+        // lets a pending snapshot resume when the admission limit falls to one.
+        if (!activeJobs.isEmpty()) collectJobs(deadline);
+        long preparationDeadline = Math.min(deadline, System.nanoTime() + tickBudget / 4);
         preparePass(preparationDeadline);
         prepareNewChunks(preparationDeadline);
         ChunkPos scanCenter = client.player.chunkPosition();
@@ -567,26 +661,40 @@ public final class StructureFinder {
             }
             lastScanCenter = scanCenter;
         }
-        prepareChangedChunks(Math.min(deadline, System.nanoTime() + TICK_BUDGET_NANOS / 4));
-        collectJobs(deadline);
-        retryFailedChunks(System.nanoTime(), deadline);
+        prepareChangedChunks(Math.min(deadline, System.nanoTime() + tickBudget / 4));
+        if (FAILURES.pending() != 0) retryFailedChunks(System.nanoTime(), deadline);
         if (passIndex >= 1024) {
             pass = new ArrayList<>(pass.subList(passIndex, pass.size()));
             passIndex = 0;
         }
+        dispatchJobs(scanCenter, client.player.getBlockY(), deadline);
+    }
+
+    private static boolean prepareScan(long deadline) {
+        if (!prepareTemplates(deadline)) return false;
+        if (indexDirty && !rebuildIndex(deadline)) return false;
+        if (anchors.isEmpty()) return false;
+        if (scanCache == null && storage != null) prepareScanCache();
+        return scanCache == null || scanCache.ready();
+    }
+
+    private static void dispatchJobs(ChunkPos scanCenter, int playerY, long deadline) {
+        if (activeJobs.isEmpty() && completedChunks.size() == scheduledChunks.size()
+                && freshQueued.isEmpty() && priorityQueued.isEmpty()) return;
         while (System.nanoTime() < deadline) {
             if (snapshotPreparation == null) {
-                if (activeJobs.size() >= workerCount + 1) break;
+                if (activeJobs.size() >= effectiveWorkerLimit()) break;
                 Long packed = nextScanChunk(scanCenter);
                 if (packed == null) break;
                 if (loadedChunk(world, ChunkPos.getX(packed), ChunkPos.getZ(packed)) == null) {
                     forgetChunk(packed);
                     continue;
                 }
-                ScanJob job = new ScanJob(packed, scanRevision, anchors, client.player.getBlockY());
+                ScanJob job = new ScanJob(packed, scanRevision, anchors, playerY);
                 activeJobs.put(packed, job);
-                snapshotPreparation = new SnapshotPreparation(job, client.player.getBlockY());
+                snapshotPreparation = new SnapshotPreparation(job, playerY);
             }
+            if (activeJobs.size() > effectiveWorkerLimit()) break;
             if (snapshotPreparation.step()) snapshotPreparation = null;
         }
     }
@@ -611,7 +719,9 @@ public final class StructureFinder {
         // CHUNK_LOAD also fires for repeated full packets at an existing coordinate.
         if (LOADED_CHUNKS.add(packed)) {
             NEW_CHUNKS.add(packed);
-            if (passStarted) scheduleChunk(packed, true);
+            // During a pause keep just the coordinate. NewChunkPreparation
+            // validates it against the live view when scanning resumes.
+            if (passStarted && !paused) scheduleChunk(packed, true);
         } else {
             invalidateChunkAndDependants(packed);
         }
@@ -619,7 +729,7 @@ public final class StructureFinder {
 
     /** Called on the client thread after a live block's type changes. */
     public static void onBlockChanged(ClientLevel level, BlockPos position, Block oldBlock, Block newBlock) {
-        if (!registered || world == null || level != world || selected.isEmpty() || oldBlock == newBlock) return;
+        if (!registered || world == null || level != world || worldTypes.isEmpty() || oldBlock == newBlock) return;
         long packed = ChunkPos.pack(position.getX() >> 4, position.getZ() >> 4);
         CachedSnapshot cached = snapshotCache.get(packed);
         if (cached != null) {
@@ -700,7 +810,7 @@ public final class StructureFinder {
         for (int count = 0; count < 8 && System.nanoTime() < deadline; count++) {
             Long chunk = FAILURES.pollDue(now);
             if (chunk == null) break;
-            if (!scheduledChunks.contains(chunk)) FAILURES.remove(chunk);
+            if (!scheduledChunks.contains(chunk.longValue())) FAILURES.remove(chunk);
             else queueRescan(chunk);
         }
     }
@@ -730,45 +840,37 @@ public final class StructureFinder {
                 state.dismissed());
     }
 
-    private static void prepareScanCache(Minecraft client) {
+    // The connection and dimension belong to the ClientLevel. Cache their paths
+    // until changeWorld, including when the user switches matcher thresholds.
+    private record WorldStorage(String identity, String dimension, Path directory, String dimensionKey) {}
+
+    private static void prepareWorldStorage(Minecraft client) {
         String identity;
         var server = client.getSingleplayerServer();
         if (server != null) {
             identity = "local:" + server.getWorldPath(LevelResource.ROOT).toAbsolutePath().normalize();
         } else {
-            var data = client.getConnection() == null ? null : client.getConnection().getServerData();
-            if (data == null) data = client.getCurrentServer();
-            if (data == null) return;
+            var data = client.getCurrentServer();
+            if (data == null || data.ip.isBlank()) return;
             identity = "server:" + data.ip.trim().toLowerCase(Locale.ROOT);
         }
         String dimension = world.dimension().identifier().toString();
-        String rules = MATCHER_RULES + ":" + templateSignature + ":" + similarity;
-        String key = identity + '\n' + dimension + '\n' + rules;
-        if (key.equals(cacheIdentity)) return;
-        closeScanCache();
-        Path directory = FabricLoader.getInstance().getConfigDir().resolve("spark_fix")
-                .resolve("structure-scan-cache").resolve(digest(identity).substring(0, 32));
-        scanCache = new StructureFinderScanCache(directory.resolve(
-                digest(dimension + '\n' + rules).substring(0, 32) + ".jsonl.gz"), rules,
-                directory.resolve(digest(dimension).substring(0, 32) + ".history.jsonl.gz"));
-        cacheIdentity = key;
+        String serverKey = digest(identity);
+        String dimensionKey = digest(dimension).substring(0, 32);
+        Path directory = FabricLoader.getInstance().getConfigDir().resolve("spark_fix/structure-scan-cache")
+                .resolve(serverKey.substring(0, 32));
+        exploration = new StructureExploration(directory.resolve(dimensionKey + ".exploration.json"));
+        explorationIdentity = serverKey + "/" + dimension;
+        storage = new WorldStorage(identity, dimension, directory, dimensionKey);
     }
 
-    private static void prepareExploration(Minecraft client) {
-        String identity;
-        var server = client.getSingleplayerServer();
-        if (server != null) identity = "local:" + server.getWorldPath(LevelResource.ROOT).toAbsolutePath().normalize();
-        else {
-            var data = client.getConnection() == null ? null : client.getConnection().getServerData();
-            if (data == null) data = client.getCurrentServer();
-            if (data == null) return;
-            identity = "server:" + data.ip.trim().toLowerCase(Locale.ROOT);
-        }
-        String dimension = world.dimension().identifier().toString();
-        Path directory = FabricLoader.getInstance().getConfigDir().resolve("spark_fix/structure-scan-cache")
-                .resolve(digest(identity).substring(0, 32));
-        exploration = new StructureExploration(directory.resolve(digest(dimension).substring(0, 32) + ".exploration.json"));
-        explorationIdentity = digest(identity) + "/" + dimension;
+    private static void prepareScanCache() {
+        String rules = MATCHER_RULES + ":" + templateSignature + ":" + similarity;
+        String file = digest(storage.dimension + '\n' + rules).substring(0, 32) + ".jsonl.gz";
+        scanCache = new StructureFinderScanCache(storage.directory.resolve(file), rules,
+                storage.directory.resolve(storage.dimensionKey + ".history.jsonl.gz"));
+        cacheIdentity = storage.identity + '\n' + storage.dimension + '\n' + rules;
+        if (paused) restorePauseProgress();
     }
 
     /** Client-thread context. Retain identity with an open UI and discard results after it changes. */
@@ -809,15 +911,14 @@ public final class StructureFinder {
 
     private static boolean isLiveScannableChunk(long packed) {
         if (world == null) return false;
-        ChunkPos pos = ChunkPos.unpack(packed);
         // Check the source directly: a load callback may follow a cached null
         // from the previous tick, before tick() clears the lookup cache again.
-        LevelChunk chunk = world.getChunkSource().getChunk(pos.x(), pos.z(), ChunkStatus.FULL, false);
-        TICK_CHUNKS.put(packed, chunk);
+        LevelChunk chunk = world.getChunkSource().getChunk(ChunkPos.getX(packed), ChunkPos.getZ(packed), ChunkStatus.FULL, false);
+        if (!paused) TICK_CHUNKS.put(packed, chunk);
         if (chunk == null || chunk.getPos().pack() != packed) return false;
         Minecraft client = Minecraft.getInstance();
         if (client == null || client.level != world || client.player == null) return true;
-        return chunkDistance(pos, client.player.chunkPosition()) <= loadedScanRadius(client);
+        return chunkDistance(chunk.getPos(), client.player.chunkPosition()) <= loadedScanRadius(client);
     }
 
     /**
@@ -827,26 +928,15 @@ public final class StructureFinder {
      */
     static int pruneLoadedChunks(Minecraft client, long deadline) {
         if (client == null || client.level != world || world == null || client.player == null) return 0;
-        if (System.nanoTime() >= deadline) return 0;
-        if (reconcileWorld != world || reconcileIndex >= reconcileChunks.size()) {
-            LinkedHashSet<Long> keys = new LinkedHashSet<>(LOADED_CHUNKS);
-            keys.addAll(scheduledChunks);
-            keys.addAll(NEW_CHUNKS);
-            keys.addAll(freshQueued);
-            keys.addAll(priorityQueued);
-            reconcileChunks = List.copyOf(keys);
-            reconcileIndex = 0;
-            reconcileWorld = world;
-        }
+        // Packet arrivals, pass discovery and manual rescans all remember the
+        // coordinate here before queuing it. Rotate the live set in place.
+        int limit = Math.min(128, LOADED_CHUNKS.size());
         int checked = 0;
-        while (checked < 128 && reconcileIndex < reconcileChunks.size() && System.nanoTime() < deadline) {
-            long packed = reconcileChunks.get(reconcileIndex++);
-            if (!isLiveScannableChunk(packed)) forgetChunk(packed);
+        while (checked < limit && System.nanoTime() < deadline) {
+            long packed = LOADED_CHUNKS.firstLong();
+            if (isLiveScannableChunk(packed)) LOADED_CHUNKS.addAndMoveToLast(packed);
+            else forgetChunk(packed);
             checked++;
-        }
-        if (reconcileIndex >= reconcileChunks.size()) {
-            reconcileChunks = List.of();
-            reconcileIndex = 0;
         }
         return checked;
     }
@@ -859,9 +949,8 @@ public final class StructureFinder {
             for (int ring = 0; ring <= 4 && packed == null; ring++) {
                 for (int offset = 0; offset < Math.max(1, ring * 8); offset++) {
                     long nearby = ringChunk(center, ring, offset);
-                    if (scheduledChunks.contains(nearby) && !DEFERRED_CHUNKS.contains(nearby)
-                            && !FAILURES.blocked(nearby) && !activeJobs.containsKey(nearby)
-                            && (!completedChunks.contains(nearby) || priorityQueued.contains(nearby))) {
+                    if (scheduledChunks.contains(nearby) && (!completedChunks.contains(nearby) || priorityQueued.contains(nearby))
+                            && !DEFERRED_CHUNKS.contains(nearby) && !FAILURES.blocked(nearby) && !activeJobs.containsKey(nearby)) {
                         packed = nearby;
                         break;
                     }
@@ -1037,7 +1126,7 @@ public final class StructureFinder {
                     long age = Math.max(0, wallNow - discoveredAt);
                     RESULTS.add(detection, now, now - age, dismissed);
                 }
-                if (scanCache != null && job.cacheEntry != null && job.missingChunks.isEmpty()) {
+                if (scanCache != null && job.cacheEntry != null && job.cacheEntry != job.cached && job.missingChunks.isEmpty()) {
                     scanCache.put(job.cacheEntry);
                 }
                 iterator.remove();
@@ -1061,8 +1150,8 @@ public final class StructureFinder {
         if (snapshotPreparation != null && snapshotPreparation.job == job) snapshotPreparation = null;
         Long evicted = FAILURES.failed(job.packed, job.revision, cause, now);
         if (evicted != null) {
-            scheduledChunks.remove(evicted);
-            completedChunks.remove(evicted);
+            scheduledChunks.remove(evicted.longValue());
+            completedChunks.remove(evicted.longValue());
         }
         ChunkPos pos = ChunkPos.unpack(job.packed);
         String reason = FAILURES.recentReason();
@@ -1118,7 +1207,7 @@ public final class StructureFinder {
                 BitSet required = ring == 0 ? null : neighbourSections;
                 if (cached == null || cached.source != live || !cached.dirty.isEmpty() || !cached.snapshot.covers(required)) {
                     if (builder == null || builder.source != live) builder = new ChunkSnapshotBuilder(live, playerY,
-                            cached != null && cached.source == live ? cached : null, required, job.types);
+                            cached != null && cached.source == live ? cached : null, required);
                     if (!builder.step()) return false;
                     ChunkSnapshot next = builder.finish();
                     if (cached != null) cached.snapshot.retireReplaced(next);
@@ -1136,17 +1225,12 @@ public final class StructureFinder {
                     // produce a candidate whose template needs neighbours.
                     // Avoid copying surrounding palettes for it.
                     StructureFinderScanFilter filter = discoveryFilter(job.index);
-                    job.skipNeighbours = !cached.snapshot.hasPotentialTrigger(filter)
-                            && (job.cached == null || job.cached.content().size() == 1);
                     neighbourSections = requiredNeighbourSections(cached.snapshot, filter, job.index);
+                    job.skipNeighbours = neighbourSections.isEmpty() && (job.cached == null || job.cached.content().size() == 1);
                 }
             }
             if (++offset == Math.max(1, ring * 8)) { ring++; offset = 0; }
-            if (job.skipNeighbours) {
-                job.future = workers.submit(() -> job.scan(region));
-                return true;
-            }
-            if (ring <= radius) return false;
+            if (!job.skipNeighbours && ring <= radius) return false;
             // The submitted scan reads only the copied region.
             job.future = workers.submit(() -> job.scan(region));
             return true;
@@ -1284,24 +1368,42 @@ public final class StructureFinder {
         }
 
         synchronized String contentSignature() {
-            if (contentSignature != null) return contentSignature;
+            if (contentSignature == null) contentSignature = signature(covered);
+            return contentSignature;
+        }
+
+        // A wider selection can copy extra sections into the same snapshot.
+        // Validate the exact coverage originally hashed before reusing its matches.
+        boolean matchesPartialSignature(String previous) {
+            if (previous.length() < 65 || previous.charAt(64) != '.') return false;
+            BitSet required;
+            try {
+                required = BitSet.valueOf(HexFormat.of().parseHex(previous, 65, previous.length()));
+            } catch (IllegalArgumentException malformed) {
+                return false;
+            }
+            return covers(required) && previous.equals(signature(required));
+        }
+
+        private String signature(BitSet coverage) {
             MessageDigest hash = sha256();
             FriendlyByteBuf buffer = new FriendlyByteBuf(Unpooled.buffer());
             try {
                 buffer.writeInt(minimumY);
                 buffer.writeInt(states.length);
                 hash.update(buffer.nioBuffer());
-                for (var section : sections) {
-                    hash.update((byte) (section == null ? 0 : 1));
-                    if (section != null) hash.update(section.signature());
+                for (int i = 0; i < sections.length; i++) {
+                    hash.update((byte) (coverage.get(i) ? 1 : 0));
+                    if (coverage.get(i)) hash.update(sections[i].signature());
                 }
                 buffer.clear();
                 for (long marker : Arrays.stream(markers).mapToLong(BlockPos::asLong).sorted().toArray()) {
                     buffer.writeLong(marker);
                 }
                 hash.update(buffer.nioBuffer());
-                contentSignature = HexFormat.of().formatHex(hash.digest());
-                return contentSignature;
+                String digest = HexFormat.of().formatHex(hash.digest());
+                return coverage.cardinality() == sections.length
+                        ? digest : digest + "." + HexFormat.of().formatHex(coverage.toByteArray());
             } finally {
                 buffer.release();
             }
@@ -1326,14 +1428,16 @@ public final class StructureFinder {
     }
 
     private static synchronized StructureFinderScanFilter discoveryFilter(Map<Block, List<Anchor>> index) {
-        if (discoveryFilter != null && discoveryFilter.selectionIdentity == index) return discoveryFilter;
+        if (discoveryIndex == index) return discoveryFilter;
         Map<Block, Boolean> triggers = new IdentityHashMap<>();
         for (var entry : index.entrySet()) {
             if (entry.getValue().isEmpty()) continue;
             triggers.put(entry.getKey(), entry.getValue().stream()
                     .allMatch(anchor -> anchor.pattern.source.type().equals("buried_treasure")));
         }
-        return discoveryFilter = new StructureFinderScanFilter(index, triggers);
+        discoveryIndex = index;
+        // Cached trigger positions must not keep entire obsolete template indexes alive.
+        return discoveryFilter = new StructureFinderScanFilter(new Object(), triggers);
     }
 
     private static final class ChunkSnapshotBuilder {
@@ -1343,13 +1447,12 @@ public final class StructureFinder {
         final CachedSnapshot previous;
         final int playerY;
         final BitSet covered;
-        final int[] order;
         int section;
         int copied, reused;
         long copyNanos;
 
         @SuppressWarnings("unchecked")
-        ChunkSnapshotBuilder(LevelChunk source, int playerY, CachedSnapshot previous, BitSet required, Set<String> types) {
+        ChunkSnapshotBuilder(LevelChunk source, int playerY, CachedSnapshot previous, BitSet required) {
             this.source = source;
             this.playerY = playerY;
             states = (PalettedContainer<BlockState>[]) new PalettedContainer<?>[source.getSections().length];
@@ -1358,35 +1461,30 @@ public final class StructureFinder {
             covered = required == null ? new BitSet(states.length) : (BitSet) required.clone();
             if (required == null) covered.set(0, states.length);
             if (this.previous != null) covered.or(this.previous.snapshot.covered);
-            var terrain = this.previous == null ? new StructureFinderScanPlan.Terrain(
-                    source.getSectionYFromSectionIndex(0) << 4, states.length, world.getSeaLevel(), world.getSeaLevel(),
-                    world.getSeaLevel(), playerY, world.dimension().identifier().getPath()) : this.previous.snapshot.terrain;
-            order = StructureFinderScanPlan.sectionOrder(types, terrain);
+            // A worker can only consume the finished snapshot. The cursor orders
+            // the actual comparisons by structure type and player height.
+            section = covered.nextSetBit(0);
         }
 
         boolean step() {
-            while (section < states.length && !covered.get(order[section])) section++;
-            if (section < states.length) {
-                int target = order[section];
-                if (previous != null && previous.snapshot.covered.get(target) && !previous.dirty.get(target)) {
-                    states[target] = previous.snapshot.states[target];
-                    sections[target] = previous.snapshot.sections[target];
-                    reused++;
-                } else {
-                    long started = System.nanoTime();
-                    LevelChunkSection live = source.getSections()[target];
-                    if (!live.hasOnlyAir()) states[target] = live.getStates().copy();
-                    copyNanos += System.nanoTime() - started;
-                    copied++;
-                }
-                section++;
+            if (section < 0) return true;
+            if (previous != null && previous.snapshot.covered.get(section) && !previous.dirty.get(section)) {
+                states[section] = previous.snapshot.states[section];
+                sections[section] = previous.snapshot.sections[section];
+                reused++;
+            } else {
+                long started = System.nanoTime();
+                LevelChunkSection live = source.getSections()[section];
+                if (!live.hasOnlyAir()) states[section] = live.getStates().copy();
+                copyNanos += System.nanoTime() - started;
+                copied++;
             }
-            while (section < states.length && !covered.get(order[section])) section++;
-            return section >= states.length;
+            section = covered.nextSetBit(section + 1);
+            return section < 0;
         }
 
         ChunkSnapshot finish() {
-            if (section < states.length) throw new IllegalStateException("Structure snapshot copy is incomplete");
+            if (section >= 0) throw new IllegalStateException("Structure snapshot copy is incomplete");
             RuntimeMetrics.add("structure.sections_copied", copied);
             RuntimeMetrics.add("structure.sections_reused", reused);
             RuntimeMetrics.add("structure.sections_deferred", states.length - covered.cardinality());
@@ -1607,8 +1705,10 @@ public final class StructureFinder {
             if (pattern != null) {
                 compiledPatterns.add(pattern);
                 TEMPLATE_DIGEST.update(pattern.source.toString().getBytes(StandardCharsets.UTF_8));
+                var materialBytes = new IdentityHashMap<List<Block>, byte[]>(pattern.requirements.size());
                 for (Sample sample : pattern.samples) {
-                    TEMPLATE_DIGEST.update(sample.acceptedBlocks.toString().getBytes(StandardCharsets.UTF_8));
+                    TEMPLATE_DIGEST.update(materialBytes.computeIfAbsent(sample.acceptedBlocks,
+                            blocks -> blocks.toString().getBytes(StandardCharsets.UTF_8)));
                 }
             }
         }
@@ -1641,26 +1741,38 @@ public final class StructureFinder {
                 templateFailures, cause);
     }
 
+    private record SampleMaterial(Block block, List<Block> accepted, boolean villageAnchor) {}
+
+    private static SampleMaterial resolveMaterial(String type, String expected) {
+        Identifier id = Identifier.tryParse(expected);
+        if (id == null) return null;
+        Block block = BuiltInRegistries.BLOCK.getValue(id);
+        if (block == null || block == Blocks.AIR) return null;
+        List<String> ids = StructureFinderCatalog.acceptedBlockIds(type, expected);
+        List<Block> accepted = new ArrayList<>(ids.size());
+        for (String acceptedId : ids) {
+            Identifier parsed = acceptedId.equals(expected) ? id : Identifier.tryParse(acceptedId);
+            if (parsed == null) continue;
+            Block replacement = parsed == id ? block : BuiltInRegistries.BLOCK.getValue(parsed);
+            if (replacement != null && replacement != Blocks.AIR && !accepted.contains(replacement)) accepted.add(replacement);
+        }
+        if (!accepted.contains(block)) accepted.add(block);
+        return new SampleMaterial(block, List.copyOf(accepted),
+                type.equals("village") && StructureFinderCatalog.isVillageAnchor(expected));
+    }
+
     private static CompiledPattern compile(StructureFinderCatalog.Pattern pattern) {
-        List<Sample> samples = new ArrayList<>();
+        List<Sample> samples = new ArrayList<>(pattern.samples().size());
+        Map<String, SampleMaterial> choices = new HashMap<>();
         for (int index : orderedSampleIndices(pattern)) {
             StructureFinderCatalog.Sample sample = pattern.samples().get(index);
-            Identifier id = Identifier.tryParse(sample.blockId());
-            if (id == null) return null;
-            Block block = BuiltInRegistries.BLOCK.getValue(id);
-            if (block == null || block == Blocks.AIR) return null;
-            List<Block> accepted = new ArrayList<>();
-            for (String acceptedId : StructureFinderCatalog.acceptedBlockIds(pattern.type(), sample.blockId())) {
-                Identifier parsed = Identifier.tryParse(acceptedId);
-                if (parsed == null) continue;
-                Block replacement = BuiltInRegistries.BLOCK.getValue(parsed);
-                if (replacement != null && replacement != Blocks.AIR && !accepted.contains(replacement)) {
-                    accepted.add(replacement);
-                }
+            SampleMaterial choice = choices.get(sample.blockId());
+            if (choice == null) {
+                choice = resolveMaterial(pattern.type(), sample.blockId());
+                if (choice == null) return null;
+                choices.put(sample.blockId(), choice);
             }
-            if (!accepted.contains(block)) accepted.add(block);
-            samples.add(new Sample(sample.x(), sample.y(), sample.z(), block, List.copyOf(accepted),
-                    pattern.type().equals("village") && StructureFinderCatalog.isVillageAnchor(sample.blockId())));
+            samples.add(new Sample(sample.x(), sample.y(), sample.z(), choice.block, choice.accepted, choice.villageAnchor));
         }
         if (samples.size() < 8) return null;
         int transformCount = pattern.type().equals("buried_treasure") || pattern.type().equals("monster_room")
@@ -1691,18 +1803,22 @@ public final class StructureFinder {
     /** Pure planning helpers also used by the headless scan regression. */
     static int[] orderedSampleIndices(StructureFinderCatalog.Pattern pattern) {
         Integer[] indices = new Integer[pattern.samples().size()];
-        for (int index = 0; index < indices.length; index++) indices[index] = index;
-        Arrays.sort(indices, Comparator.comparingInt((Integer index) -> {
+        int[] priority = new int[indices.length];
+        for (int index = 0; index < indices.length; index++) {
+            indices[index] = index;
             var sample = pattern.samples().get(index);
             String id = sample.blockId();
-            if (pattern.type().equals("desert_pyramid") && sample.equals(pattern.anchor())) return 1000;
-            if (pattern.type().equals("buried_treasure")) {
-                return id.equals("minecraft:chest") ? 2 : id.equals("minecraft:sandstone") ? 1 : 0;
+            if (pattern.type().equals("desert_pyramid") && sample.equals(pattern.anchor())) {
+                priority[index] = 1000;
+            } else if (pattern.type().equals("buried_treasure")) {
+                priority[index] = id.equals("minecraft:chest") ? 2 : id.equals("minecraft:sandstone") ? 1 : 0;
+            } else {
+                boolean marker = pattern.type().equals("village") && StructureFinderCatalog.isVillageAnchor(id)
+                        || pattern.type().equals("trail_ruins") && StructureFinderCatalog.isTrailRuinsAnchor(id);
+                priority[index] = featurePriority(id) + (marker ? 1000 : 0);
             }
-            boolean marker = pattern.type().equals("village") && StructureFinderCatalog.isVillageAnchor(id)
-                    || pattern.type().equals("trail_ruins") && StructureFinderCatalog.isTrailRuinsAnchor(id);
-            return featurePriority(id) + (marker ? 1000 : 0);
-        }).reversed());
+        }
+        Arrays.sort(indices, (a, b) -> Integer.compare(priority[b], priority[a]));
         return Arrays.stream(indices).mapToInt(Integer::intValue).toArray();
     }
 
@@ -1752,37 +1868,19 @@ public final class StructureFinder {
         return 20;
     }
 
-    private static boolean rebuildIndex(long deadline) {
-        String dimension = world.dimension().identifier().getPath();
-        Map<String, String> dimensions = new HashMap<>();
-        for (var entry : StructureFinderCatalog.entries()) dimensions.put(entry.id(), entry.dimension());
-        if (pendingIndex == null) {
-            pendingIndex = new IdentityHashMap<>();
-            pendingRelevantMaterials = new LinkedHashSet<>();
-            indexCompileIndex = 0;
-            priorityRadius = 1;
-            resetPass();
-        }
-        // Fingerprints are bounded (treasure checks use 125 samples). Resume between them
-        // rather than indexing every selected template in a single tick.
-        while (indexCompileIndex < compiledPatterns.size() && System.nanoTime() < deadline) {
-            CompiledPattern pattern = compiledPatterns.get(indexCompileIndex++);
-            if (!selected.contains(pattern.source.type())) continue;
-            String expected = dimensions.get(pattern.source.type());
-            // Keep custom dimensions searchable rather than assuming their world generation.
-            if (!"any".equals(expected)
-                    && (dimension.equals("overworld") || dimension.equals("the_nether") || dimension.equals("the_end"))
-                    && !dimension.equals(switch (expected) {
-                        case "nether" -> "the_nether";
-                        case "end" -> "the_end";
-                        default -> "overworld";
-                    })) continue;
+    /** Built once per requested type and threshold, then shared by successive selections. */
+    private static final class TypeIndex {
+        final Map<Block, List<Anchor>> byBlock = new IdentityHashMap<>();
+        final Set<Block> materials = new LinkedHashSet<>();
+        int radius = 1;
+
+        void add(CompiledPattern pattern) {
             int originCount = discoveryAnchorCount(pattern.source, similarity);
-            for (Sample sample : pattern.samples) pendingRelevantMaterials.addAll(sample.acceptedBlocks);
+            for (Sample sample : pattern.samples) materials.addAll(sample.acceptedBlocks);
             int required = pattern.source.type().equals("buried_treasure") || isFortressCrossing(pattern.source)
                     ? pattern.samples.size()
                     : (pattern.samples.size() * similarity + 99) / 100;
-            priorityRadius = Math.max(priorityRadius, Math.min(4,
+            radius = Math.max(radius, Math.min(4,
                     (Math.max(pattern.source.sizeX(), pattern.source.sizeZ()) + 14) / 16));
             for (int origin = 0; origin < originCount; origin++) {
                 Sample sample = pattern.samples.get(origin);
@@ -1790,18 +1888,48 @@ public final class StructureFinder {
                 List<Block> discoveryBlocks = pattern.source.type().equals("fossil")
                         ? List.of(sample.block) : sample.acceptedBlocks;
                 for (Block block : discoveryBlocks) {
-                    pendingIndex.computeIfAbsent(block, ignored -> new ArrayList<>()).add(anchor);
+                    byBlock.computeIfAbsent(block, ignored -> new ArrayList<>()).add(anchor);
                 }
             }
         }
-        if (indexCompileIndex < compiledPatterns.size()) return false;
-        anchors = pendingIndex;
-        relevantMaterials = Set.copyOf(pendingRelevantMaterials);
-        pendingRelevantMaterials = null;
-        Set<String> activeTypes = new LinkedHashSet<>();
-        for (List<Anchor> group : anchors.values()) {
-            for (Anchor anchor : group) activeTypes.add(anchor.pattern.source.type());
+    }
+
+    private static boolean rebuildIndex(long deadline) {
+        if (pendingIndex == null) {
+            pendingIndex = new HashMap<>();
+            for (String type : worldTypes) {
+                if (!typeIndexes.containsKey(type)) pendingIndex.put(type, new TypeIndex());
+            }
+            indexCompileIndex = pendingIndex.isEmpty() ? compiledPatterns.size() : 0;
         }
+        // Never publish a partially built type if the selection changes mid-tick.
+        while (indexCompileIndex < compiledPatterns.size() && System.nanoTime() < deadline) {
+            CompiledPattern pattern = compiledPatterns.get(indexCompileIndex++);
+            TypeIndex pending = pendingIndex.get(pattern.source.type());
+            if (pending != null) pending.add(pattern);
+        }
+        if (indexCompileIndex < compiledPatterns.size()) return false;
+        // A job may finish while a new selection is being built. Publish complete
+        // indexes once, leaving both the prior map and its anchor lists untouched.
+        if (!pendingIndex.isEmpty()) {
+            pendingIndex.putAll(typeIndexes);
+            typeIndexes = Map.copyOf(pendingIndex);
+        }
+        Map<Block, List<Anchor>> combined = new IdentityHashMap<>();
+        Set<Block> materials = new LinkedHashSet<>();
+        Set<String> activeTypes = new LinkedHashSet<>();
+        priorityRadius = 1;
+        for (var entry : StructureFinderCatalog.entries()) {
+            if (!worldTypes.contains(entry.id())) continue;
+            TypeIndex index = typeIndexes.get(entry.id());
+            if (index.byBlock.isEmpty()) continue;
+            activeTypes.add(entry.id());
+            priorityRadius = Math.max(priorityRadius, index.radius);
+            materials.addAll(index.materials);
+            index.byBlock.forEach((block, group) -> combined.computeIfAbsent(block, ignored -> new ArrayList<>()).addAll(group));
+        }
+        anchors = combined;
+        relevantMaterials = Set.copyOf(materials);
         indexedTypes = Set.copyOf(activeTypes);
         STATE_ANCHORS.clear();
         pendingIndex = null;
@@ -1810,29 +1938,9 @@ public final class StructureFinder {
     }
 
     private static void beginPass(Minecraft client) {
-        scanRevision++;
-        ChunkPos center = client.player.chunkPosition();
-        pass = new ArrayList<>();
-        scheduledChunks.clear();
-        completedChunks.clear();
-        previouslyScannedChunks.clear();
-        missingNeighbours.clear();
-        priorityChunks.clear();
-        priorityQueued.clear();
-        freshChunks.clear();
-        freshQueued.clear();
-        forcedRescans.clear();
-        FAILURES.clear();
-        chunkDispatches = 0;
         NEW_CHUNKS.clear();
-        CHANGED_CHUNKS.clear();
-        READY_CHANGED_CHUNKS.clear();
-        DEFERRED_CHUNKS.clear();
-        changedChunkPreparation = null;
-        passIndex = 0;
         passStarted = true;
-        passPreparation = new PassPreparation(center,
-                loadedScanRadius(client));
+        passPreparation = new PassPreparation(client.player.chunkPosition(), loadedScanRadius(client));
     }
 
     private static void forgetChunk(long packed) {
@@ -2002,6 +2110,8 @@ public final class StructureFinder {
         final long packed, revision;
         final Map<Block, List<Anchor>> index;
         final Set<String> types;
+        final Map<String, TypeIndex> indexes = typeIndexes;
+        final int threshold = similarity;
         final int playerY;
         final boolean persistent;
         final boolean forceRescan;
@@ -2054,10 +2164,16 @@ public final class StructureFinder {
                 for (long missing : missingChunks) content.put(missing, "missing");
                 RuntimeMetrics.record("structure.content_signatures", hashStarted, false);
             }
+            boolean reuse = matchesCachedContent(cached, content, region);
+            if (reuse && !forceRescan && cached.scanned().keySet().containsAll(types)) {
+                cacheEntry = cached;
+                RuntimeMetrics.add("structure.cached_jobs", 1);
+                return selectedDetections(cached.scanned());
+            }
             var scanned = new LinkedHashMap<String, List<Detection>>();
             var scannedAt = new LinkedHashMap<String, Long>();
             var dismissed = new LinkedHashSet<String>();
-            if (matchesCachedContent(cached, content)) {
+            if (reuse) {
                 scanned.putAll(cached.scanned());
                 scannedAt.putAll(cached.scannedAt());
                 dismissed.addAll(cached.dismissed());
@@ -2070,28 +2186,49 @@ public final class StructureFinder {
                     scannedAt.remove(type);
                 }
             }
-            Set<String> remaining = new LinkedHashSet<>(types);
-            remaining.removeAll(scanned.keySet());
-            Map<Block, List<Anchor>> viable = remaining.size() == types.size()
-                    ? index : anchorsForTypes(index, remaining);
-            long filterStarted = System.nanoTime();
-            int before = viable.values().stream().mapToInt(List::size).sum();
-            viable = feasibleAnchors(viable, region);
-            RuntimeMetrics.record("structure.material_filter", filterStarted, false);
-            RuntimeMetrics.add("structure.anchors_before_filter", before);
-            RuntimeMetrics.add("structure.anchors_after_filter", viable.values().stream().mapToInt(List::size).sum());
+            Set<String> remaining = types;
+            if (!scanned.isEmpty()) {
+                remaining = new LinkedHashSet<>(types);
+                remaining.removeAll(scanned.keySet());
+            }
             List<Detection> found = new ArrayList<>();
-            if (!viable.isEmpty()) scanTemplates(chunk, viable, remaining, region, found);
+            if (!skipNeighbours) {
+                Map<Block, List<Anchor>> viable = remainingAnchors(remaining);
+                long filterStarted = System.nanoTime();
+                int before = anchorCount(viable);
+                viable = feasibleAnchors(viable, region, chunk.materials());
+                RuntimeMetrics.record("structure.material_filter", filterStarted, false);
+                RuntimeMetrics.add("structure.anchors_before_filter", before);
+                RuntimeMetrics.add("structure.anchors_after_filter", anchorCount(viable));
+                if (!viable.isEmpty()) scanTemplates(chunk, viable, remaining, region, found);
+            }
             if (cancelled || Thread.currentThread().isInterrupted()) return List.of();
             long now = System.currentTimeMillis();
+            for (Detection match : found) scanned.computeIfAbsent(match.type(), ignored -> new ArrayList<>()).add(match);
             for (String type : remaining) {
-                scanned.put(type, found.stream().filter(detection -> type.equals(detection.type())).toList());
+                scanned.putIfAbsent(type, List.of());
                 scannedAt.put(type, now);
             }
             if (!content.isEmpty()) cacheEntry = new StructureFinderScanCache.Entry(packed, content, scanned, scannedAt, dismissed);
+            return selectedDetections(scanned);
+        }
+
+        private Map<Block, List<Anchor>> remainingAnchors(Set<String> remaining) {
+            if (remaining.size() == types.size()) return index;
+            if (remaining.size() == 1) {
+                TypeIndex only = indexes.get(remaining.iterator().next());
+                if (only != null) return only.byBlock;
+            }
+            return anchorsForTypes(index, remaining);
+        }
+
+        private List<Detection> selectedDetections(Map<String, List<Detection>> scanned) {
             fraction = 1;
             List<Detection> result = new ArrayList<>();
-            for (String type : types) result.addAll(scanned.getOrDefault(type, List.of()));
+            for (String type : types) {
+                var hits = scanned.get(type);
+                if (!hits.isEmpty()) result.addAll(hits);
+            }
             return List.copyOf(result);
         }
 
@@ -2109,6 +2246,8 @@ public final class StructureFinder {
             VerticalReach reach = verticalReach(index);
             long[] neighbours = region.keySet().toLongArray();
             Arrays.sort(neighbours);
+            var dependencies = new LongArrayList();
+            Predicate<BlockState> canStart = state -> viable.containsKey(state.getBlock());
             int memoSection = -1;
             SectionMemo pendingMemo = null;
             long sectionsReused = 0;
@@ -2138,10 +2277,20 @@ public final class StructureFinder {
                             pendingMemo = null;
                             memoSection = section;
                             if (section >= 0) {
-                                pendingMemo = sectionMemo(chunk, section, reach.low, reach.high, neighbours, region, remaining);
+                                // Markers and ordinary candidates both require a real trigger
+                                // in this section. Their comparisons can still read any neighbour.
+                                var palette = chunk.states[section];
+                                if (palette == null || !palette.maybeHas(canStart)) {
+                                    cursor.skipSection();
+                                    continue;
+                                }
+                                pendingMemo = sectionMemo(chunk, section, reach.low, reach.high, neighbours,
+                                        region, remaining, dependencies);
                                 SectionMemo previous = previousSections != null && section < previousSections.length ? previousSections[section] : null;
                                 if (previous != null && previous.matches(pendingMemo)) {
-                                    for (Detection detection : previous.detections) if (found.size() < 512) found.add(detection);
+                                    for (Detection detection : previous.detections) {
+                                        if (found.size() < 512 && remaining.contains(detection.type())) found.add(detection);
+                                    }
                                     sectionMemos[section] = previous;
                                     cursor.skipSection();
                                     pendingMemo = null;
@@ -2173,9 +2322,10 @@ public final class StructureFinder {
         }
 
         private SectionMemo sectionMemo(ChunkSnapshot chunk, int section, int low, int high, long[] neighbours,
-                                        Long2ObjectOpenHashMap<ChunkSnapshot> region, Set<String> remaining) {
+                                        Long2ObjectOpenHashMap<ChunkSnapshot> region, Set<String> remaining,
+                                        LongArrayList dependencies) {
             int baseY = chunk.minimumY + section * 16;
-            var dependencies = new it.unimi.dsi.fastutil.longs.LongArrayList();
+            dependencies.clear();
             for (long neighbour : neighbours) {
                 ChunkSnapshot snapshot = region.get(neighbour);
                 dependencies.add(neighbour);
@@ -2187,9 +2337,12 @@ public final class StructureFinder {
                 dependencies.add(last);
                 for (int i = first; i <= last; i++) dependencies.add(snapshot.sections[i] == null ? 0 : snapshot.sections[i].identity);
             }
-            List<BlockPos> markers = Arrays.stream(chunk.markers)
-                    .filter(pos -> ((pos.getY() - chunk.minimumY) >> 4) == section).toList();
-            return new SectionMemo(index, remaining, playerY, chunk.terrain, markers, dependencies.toLongArray(), List.of());
+            List<BlockPos> markers = new ArrayList<>();
+            for (BlockPos marker : chunk.markers) {
+                if (((marker.getY() - chunk.minimumY) >> 4) == section) markers.add(marker);
+            }
+            return new SectionMemo(threshold, remaining, playerY, chunk.terrain, List.copyOf(markers),
+                    dependencies.toLongArray(), List.of());
         }
 
         private boolean awaitResume() {
@@ -2208,29 +2361,50 @@ public final class StructureFinder {
         }
     }
 
-    private record SectionMemo(Object selection, Set<String> types, int playerY, StructureFinderScanPlan.Terrain terrain,
+    private record SectionMemo(int threshold, Set<String> types, int playerY, StructureFinderScanPlan.Terrain terrain,
                                List<BlockPos> markers, long[] dependencies, List<Detection> detections) {
         boolean matches(SectionMemo other) {
-            return selection == other.selection && types.equals(other.types) && playerY == other.playerY
+            return threshold == other.threshold && types.containsAll(other.types) && playerY == other.playerY
                     && terrain.equals(other.terrain) && markers.equals(other.markers) && Arrays.equals(dependencies, other.dependencies);
         }
-        SectionMemo withDetections(List<Detection> found) { return new SectionMemo(selection, types, playerY, terrain, markers, dependencies, found); }
+        SectionMemo withDetections(List<Detection> found) { return new SectionMemo(threshold, types, playerY, terrain, markers, dependencies, found); }
     }
 
     static boolean matchesCachedContent(StructureFinderScanCache.Entry cached, Map<Long, String> content) {
-        return cached != null && !cached.content().containsValue("missing") && cached.content().entrySet().stream()
-                .allMatch(entry -> entry.getValue().equals(content.get(entry.getKey())));
+        return matchesCachedContent(cached, content, null);
+    }
+
+    private static boolean matchesCachedContent(StructureFinderScanCache.Entry cached, Map<Long, String> content,
+                                                Long2ObjectOpenHashMap<ChunkSnapshot> region) {
+        if (cached == null || !cached.content().containsKey(cached.chunk())) return false;
+        for (var entry : cached.content().entrySet()) {
+            String signature = entry.getValue();
+            if (signature.equals("missing")) return false;
+            if (signature.equals(content.get(entry.getKey()))) continue;
+            ChunkSnapshot snapshot = region == null ? null : region.get(entry.getKey().longValue());
+            if (snapshot == null || !snapshot.matchesPartialSignature(signature)) return false;
+        }
+        return true;
     }
 
     private static Map<Block, List<Anchor>> anchorsForTypes(Map<Block, List<Anchor>> index, Set<String> types) {
         Map<Block, List<Anchor>> filtered = new IdentityHashMap<>();
-        if (types.isEmpty()) return filtered;
         for (var entry : index.entrySet()) {
-            List<Anchor> group = entry.getValue().stream()
-                    .filter(anchor -> types.contains(anchor.pattern.source.type())).toList();
-            if (!group.isEmpty()) filtered.put(entry.getKey(), group);
+            List<Anchor> group = null;
+            for (Anchor anchor : entry.getValue()) {
+                if (!types.contains(anchor.pattern.source.type())) continue;
+                if (group == null) group = new ArrayList<>();
+                group.add(anchor);
+            }
+            if (group != null) filtered.put(entry.getKey(), group);
         }
         return filtered;
+    }
+
+    private static int anchorCount(Map<Block, List<Anchor>> index) {
+        int count = 0;
+        for (var group : index.values()) count += group.size();
+        return count;
     }
 
     /** A job owns its cursor and state cache; workers share only immutable snapshots. */
@@ -2391,30 +2565,25 @@ public final class StructureFinder {
     /** Region palettes can prove a template impossible before trying its origins. */
     private static Map<Block, List<Anchor>> feasibleAnchors(Map<Block, List<Anchor>> index,
             Long2ObjectOpenHashMap<ChunkSnapshot> region) {
+        return feasibleAnchors(index, region, index.keySet());
+    }
+
+    private static Map<Block, List<Anchor>> feasibleAnchors(Map<Block, List<Anchor>> index,
+            Long2ObjectOpenHashMap<ChunkSnapshot> region, Set<Block> center) {
         Set<Block> available = new LinkedHashSet<>();
         for (ChunkSnapshot snapshot : region.values()) available.addAll(snapshot.materials());
         Map<CompiledPattern, Boolean> feasible = new IdentityHashMap<>();
         RegionMaterials materials = new RegionMaterials(region);
         Map<Block, List<Anchor>> filtered = new IdentityHashMap<>();
         for (var entry : index.entrySet()) {
-            if (!available.contains(entry.getKey())) continue;
+            if (!center.contains(entry.getKey()) || !available.contains(entry.getKey())) continue;
             List<Anchor> retained = new ArrayList<>();
             for (Anchor anchor : entry.getValue()) {
-                boolean possible = feasible.computeIfAbsent(anchor.pattern, pattern -> {
-                    int availableSamples = 0;
-                    for (Sample sample : pattern.samples) {
-                        for (Block accepted : sample.acceptedBlocks) {
-                            if (available.contains(accepted)) { availableSamples++; break; }
-                        }
-                    }
-                    if (availableSamples < anchor.required) return false;
-                    int upper = pattern.samples.size();
-                    for (MaterialRequirement group : pattern.requirements) {
-                        upper -= group.count - materials.count(group.accepted, group.count);
-                        if (upper < anchor.required) return false;
-                    }
-                    return true;
-                });
+                Boolean possible = feasible.get(anchor.pattern);
+                if (possible == null) {
+                    possible = materials.permits(anchor, available);
+                    feasible.put(anchor.pattern, possible);
+                }
                 if (possible) retained.add(anchor);
             }
             if (!retained.isEmpty()) filtered.put(entry.getKey(), List.copyOf(retained));
@@ -2425,8 +2594,26 @@ public final class StructureFinder {
     /** Counts are a necessary condition only: overlapping accepted sets deliberately overestimate. */
     private static final class RegionMaterials {
         final Long2ObjectOpenHashMap<ChunkSnapshot> region;
-        final Map<List<Block>, MaterialCount> counts = new HashMap<>();
+        final Map<List<Block>, MaterialCount> counts = new IdentityHashMap<>();
         RegionMaterials(Long2ObjectOpenHashMap<ChunkSnapshot> region) { this.region = region; }
+
+        boolean permits(Anchor anchor, Set<Block> available) {
+            CompiledPattern pattern = anchor.pattern;
+            int missing = pattern.samples.size() - anchor.required;
+            samples: for (Sample sample : pattern.samples) {
+                for (int i = 0; i < sample.acceptedBlocks.size(); i++) {
+                    if (available.contains(sample.acceptedBlocks.get(i))) continue samples;
+                }
+                if (--missing < 0) return false;
+            }
+            int upper = pattern.samples.size();
+            for (MaterialRequirement group : pattern.requirements) {
+                upper -= group.count - count(group.accepted, group.count);
+                if (upper < anchor.required) return false;
+            }
+            return true;
+        }
+
         int count(List<Block> accepted, int limit) {
             MaterialCount previous = counts.get(accepted);
             if (previous != null && (previous.complete || previous.count >= limit)) return Math.min(limit, previous.count);
@@ -2435,7 +2622,7 @@ public final class StructureFinder {
                 if (section == null) continue;
                 if (section.states == null || !section.states.maybeHas(state -> accepted.contains(state.getBlock()))) continue;
                 Map<Block, Integer> values = section.counts();
-                for (Block block : accepted) total += values.getOrDefault(block, 0);
+                for (int i = 0; i < accepted.size(); i++) total += values.getOrDefault(accepted.get(i), 0);
                 if (total >= limit) {
                     counts.put(accepted, new MaterialCount(total, false));
                     return limit;

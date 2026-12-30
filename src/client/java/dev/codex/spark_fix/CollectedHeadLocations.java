@@ -33,8 +33,8 @@ final class CollectedHeadLocations {
     private CollectedHeadLocations() { }
 
     static boolean sameLocations(java.nio.file.Path before, java.nio.file.Path after) throws IOException {
-        var previous = CollectionSidecar.viewFile(before, Sighting.class);
-        var current = CollectionSidecar.viewFile(after, Sighting.class);
+        var previous = MetadataFiles.viewFile(before, Sighting.class);
+        var current = MetadataFiles.viewFile(after, Sighting.class);
         if (!previous.keySet().equals(current.keySet())) return false;
         for (var entry : previous.entrySet()) {
             Sighting a = entry.getValue(), b = current.get(entry.getKey());

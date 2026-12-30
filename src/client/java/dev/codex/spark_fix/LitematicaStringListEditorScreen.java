@@ -15,7 +15,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /** Edits a copy of a MaLiLib string list and writes it only when confirmed. */
-final class LitematicaStringListEditorScreen extends Screen {
+final class LitematicaStringListEditorScreen extends ThemedScreen {
     private static final int ROW_HEIGHT = 26;
     private static final int ROW_STEP = 31;
 
@@ -52,7 +52,8 @@ final class LitematicaStringListEditorScreen extends Screen {
                 default -> "generic";
             };
         }
-        inputHint = Component.translatable("config.spark_fix.litematica_string_list_hint_" + format);
+        inputHint = Component.translatable("config.spark_fix.litematica_string_list_hint_" + format)
+                .withColor(IntegrationSettingsStyle.SECONDARY);
         inputGuide = Component.translatable("config.spark_fix.litematica_string_list_guide_" + format);
         for (String value : LitematicaConfigDiscovery.stringListValue(option)) entries.add(new Entry(value));
     }
@@ -90,7 +91,7 @@ final class LitematicaStringListEditorScreen extends Screen {
                 }
             };
             input.setMaxLength(32767);
-            input.setBordered(false);
+            IntegrationSettingsStyle.textField(input);
             input.setValue(entry.value);
             input.setHint(inputHint);
             input.setResponder(value -> {

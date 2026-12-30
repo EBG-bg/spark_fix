@@ -16,7 +16,8 @@ final class LitematicaStringListButton extends Button {
     private final IntegrationSettingsStyle.HoverFade hoverFade = new IntegrationSettingsStyle.HoverFade();
 
     LitematicaStringListButton(Font font, Object option, int width, Runnable openEditor) {
-        super(0, 0, width, 20, summary(font, option, width), ignored -> openEditor.run(), DEFAULT_NARRATION);
+        super(0, 0, width, 20, summary(font, option, width).copy().withColor(IntegrationSettingsStyle.TITLE),
+                ignored -> openEditor.run(), DEFAULT_NARRATION);
         setTooltip(Tooltip.create(Component.translatable("config.spark_fix.litematica_string_list_open")));
     }
 

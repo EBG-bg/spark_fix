@@ -33,9 +33,6 @@ import org.lwjgl.glfw.GLFW;
 
 /** Optional owo layout with ordinary screen backgrounds and resource-pack button sprites. */
 final class OwoIntegrationSettingsScreen extends BaseOwoScreen<FlowLayout> {
-    private static final int MODULE_CARD = 0xA538526A;
-    private static final int MODULE_CARD_HOVER = 0xC64D708C;
-    private static final int DETAIL_CARD = 0x96364F66;
     private static final Identifier ADOFAIGO_ICON = Identifier.fromNamespaceAndPath("adofaigo", "icon.png");
     private static final Identifier REI_BRIDGE_ICON = Identifier.fromNamespaceAndPath("rei_recipe_bridge", "icon.png");
     private static final Identifier LITEMATICA_ICON = Identifier.fromNamespaceAndPath("litematica", "icon.png");
@@ -71,9 +68,11 @@ final class OwoIntegrationSettingsScreen extends BaseOwoScreen<FlowLayout> {
     public void extractBackground(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
         pointerX = mouseX;
         pointerY = mouseY;
-        // BaseOwoScreen suppresses Screen's background. The utility Screen keeps
-        // the vanilla panorama, resource-pack textures and configured blur.
-        OwoUIGraphics.utilityScreen().extractBackground(graphics, mouseX, mouseY, partialTick);
+        // BaseOwoScreen suppresses the vanilla background pass.
+        if (minecraft.level == null) extractPanorama(graphics, partialTick);
+        if (minecraft.gui.screen() == this) IntegrationSettingsStyle.blur(graphics);
+        IntegrationSettingsStyle.background(graphics, width, height);
+        minecraft.gui.hud.extractDeferredSubtitles();
     }
 
     @Override
@@ -100,7 +99,7 @@ final class OwoIntegrationSettingsScreen extends BaseOwoScreen<FlowLayout> {
         header.gap(8);
         header.verticalAlignment(VerticalAlignment.CENTER);
         header.child(action(Component.literal("‹"), this::saveAndClose, 26, 24));
-        LabelComponent titleLabel = label(this.title, 0xFFFFFFFF);
+        LabelComponent titleLabel = label(this.title, IntegrationSettingsStyle.TITLE);
         boolean wideHeader = panelWidth >= 350;
         int sensitivityWidth = wideHeader ? 145 : Math.min(180, panelWidth - 28);
         titleLabel.maxWidth(panelWidth - (wideHeader ? sensitivityWidth + 78 : 70));
@@ -201,15 +200,21 @@ final class OwoIntegrationSettingsScreen extends BaseOwoScreen<FlowLayout> {
             }
             content.child(details);
         }
-        content.child(module(CollectPlayers.NAME, "config.spark_fix.collect_players_summary", state.collectPlayers(),
-                false, collectPlayersExpanded, () -> {
-                    collectPlayersExpanded = !collectPlayersExpanded;
-                    queueRebuild();
-                }, () -> {
-                    state.collectPlayers(!state.collectPlayers());
-                    collectPlayersExpanded = state.collectPlayers();
-                    queueRebuild();
-                }));
+        if (SettingsContract.collectionReplaced()) {
+            FlowLayout notice = card();
+            notice.child(label(Component.translatable("config.spark_fix.collect_players_replaced"), IntegrationSettingsStyle.TITLE));
+            content.child(notice);
+        } else {
+            content.child(module(CollectPlayers.NAME, "config.spark_fix.collect_players_summary", state.collectPlayers(),
+                    false, collectPlayersExpanded, () -> {
+                        collectPlayersExpanded = !collectPlayersExpanded;
+                        queueRebuild();
+                    }, () -> {
+                        state.collectPlayers(!state.collectPlayers());
+                        collectPlayersExpanded = state.collectPlayers();
+                        queueRebuild();
+                    }));
+        }
         if (state.collectPlayers() && collectPlayersExpanded) {
             FlowLayout details = details();
             ActionComponent showOriginal = addDetailToggle(details, "config.spark_fix.collect_players_show_original_skin",
@@ -269,7 +274,7 @@ final class OwoIntegrationSettingsScreen extends BaseOwoScreen<FlowLayout> {
         row.verticalAlignment(VerticalAlignment.CENTER);
         FlowLayout text = UIContainers.verticalFlow(Sizing.expand(), Sizing.content());
         text.gap(5);
-        LabelComponent nameLabel = label(Component.literal(name.equals("adofaigo") ? "adofai" : name), 0xFFFFFFFF);
+        LabelComponent nameLabel = label(Component.literal(name.equals("adofaigo") ? "adofai" : name), IntegrationSettingsStyle.TITLE);
         // Reserve the icon, card padding, scrollbar and (on one row) both controls.
         boolean litematica = name.equals("Litematica");
         boolean structureFinder = name.equals("Structure Finder");
@@ -305,7 +310,7 @@ final class OwoIntegrationSettingsScreen extends BaseOwoScreen<FlowLayout> {
                     && !button.isInBoundingBox(pointerX, pointerY);
             IntegrationSettingsStyle.roundedRect(graphics, component.x(), component.y(),
                     component.width(), component.height(), 8, IntegrationSettingsStyle.blend(
-                            MODULE_CARD, MODULE_CARD_HOVER,
+                            IntegrationSettingsStyle.MODULE_CARD, IntegrationSettingsStyle.MODULE_CARD_HOVER,
                             cardFade.sample(hovered)));
             if (selected) graphics.fill(component.x() + 1, component.y() + 9,
                     component.x() + 3, component.y() + component.height() - 9, IntegrationSettingsStyle.SUCCESS);
@@ -327,7 +332,7 @@ final class OwoIntegrationSettingsScreen extends BaseOwoScreen<FlowLayout> {
         }
         row.child(controls);
         card.child(row);
-        if (pending) card.child(label(Component.translatable("config.spark_fix.restart_required"), 0xFFFFD782));
+        if (pending) card.child(label(Component.translatable("config.spark_fix.restart_required"), IntegrationSettingsStyle.WARNING));
         return card;
     }
 
@@ -336,7 +341,7 @@ final class OwoIntegrationSettingsScreen extends BaseOwoScreen<FlowLayout> {
         card.padding(Insets.of(6, 6, 10, 10));
         card.gap(8);
         card.surface((graphics, component) -> IntegrationSettingsStyle.roundedRect(graphics,
-                component.x(), component.y(), component.width(), component.height(), 8, MODULE_CARD));
+                component.x(), component.y(), component.width(), component.height(), 8, IntegrationSettingsStyle.MODULE_CARD));
         return card;
     }
 
@@ -344,7 +349,7 @@ final class OwoIntegrationSettingsScreen extends BaseOwoScreen<FlowLayout> {
         FlowLayout details = card();
         details.surface((graphics, component) -> IntegrationSettingsStyle.roundedRect(graphics,
                 component.x(), component.y(), component.width(), component.height(), 8,
-                DETAIL_CARD));
+                IntegrationSettingsStyle.DETAIL_CARD));
         return details;
     }
 
@@ -392,7 +397,7 @@ final class OwoIntegrationSettingsScreen extends BaseOwoScreen<FlowLayout> {
     private void addReiSettings(FlowLayout details) {
         ReiInlineSettings settings = state.reiSettings();
         if (settings == null) {
-            details.child(label(Component.translatable("config.spark_fix.rei_settings_failed"), 0xFFFFD782));
+            details.child(label(Component.translatable("config.spark_fix.rei_settings_failed"), IntegrationSettingsStyle.WARNING));
             return;
         }
         addReiToggle(details, "rei_recipe_bridge.vanilla_toggle", settings.provideVanilla(), () -> {
@@ -567,7 +572,7 @@ final class OwoIntegrationSettingsScreen extends BaseOwoScreen<FlowLayout> {
             if (selected == null) {
                 float hover = hoverFade.sample(hovered && enabled);
                 IntegrationSettingsStyle.button(graphics, x(), y(), width(), height(), primary, enabled, hover);
-                int textColor = !enabled ? IntegrationSettingsStyle.DISABLED : primary ? 0xFF0B2034 : IntegrationSettingsStyle.TITLE;
+                int textColor = !enabled ? IntegrationSettingsStyle.DISABLED : primary ? IntegrationSettingsStyle.PRIMARY_INK : IntegrationSettingsStyle.TITLE;
                 if (wrapText) {
                     var lines = caption.wrap(font, message, width() - 16);
                     int textY = y() + (height() - lines.size() * font.lineHeight) / 2;

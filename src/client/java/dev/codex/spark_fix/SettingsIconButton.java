@@ -57,10 +57,10 @@ class SettingsIconButton extends AbstractWidget {
             IntegrationSettingsStyle.button(graphics, getX(), getY(), getWidth(), getHeight(), false, active, hover);
         } else if (hover > 0.01f) {
             IntegrationSettingsStyle.roundedRect(graphics, getX(), getY(), getWidth(), getHeight(), 6,
-                    IntegrationSettingsStyle.blend(0x00FFFFFF, 0x28FFFFFF, hover));
+                    IntegrationSettingsStyle.withAlpha(IntegrationSettingsStyle.ACCENT_SOFT, hover));
         }
         int color = !active ? IntegrationSettingsStyle.withAlpha(IntegrationSettingsStyle.DISABLED, 0.55f)
-                : IntegrationSettingsStyle.blend(enabledColor(), IntegrationSettingsStyle.ACCENT, hover * 0.35f);
+                : IntegrationSettingsStyle.blend(enabledColor(), IntegrationSettingsStyle.ACCENT_INK, hover * 0.35f);
         int x = getX() + getWidth() / 2;
         int y = getY() + getHeight() / 2;
         switch (icon) {

@@ -9,7 +9,6 @@ import com.google.gson.JsonParseException;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -449,7 +448,7 @@ final class CollectedPlayerStore {
     boolean sameServer(Server a, Server b) { return index.sameServer(a, b); }
     Server preferredServer() throws IOException { index.load(); return index.preferred(); }
     void refreshArchive() throws IOException {
-        CollectionSidecar.invalidate(root);
+        MetadataFiles.invalidate(root);
         CollectedSkinHistory.invalidateAll();
         histories.clear();
         loaded.clear();
@@ -458,7 +457,7 @@ final class CollectedPlayerStore {
         index.refresh();
     }
     void selectServer(Server server) throws IOException {
-        CollectionSidecar.invalidate(root);
+        MetadataFiles.invalidate(root);
         CollectedSkinHistory.invalidateAll();
         histories.clear();
         index.refresh();
@@ -480,7 +479,7 @@ final class CollectedPlayerStore {
         invalidateAfterImport();
     }
     void invalidateAfterImport() {
-        CollectionSidecar.invalidate(root);
+        MetadataFiles.invalidate(root);
         CollectedSkinHistory.invalidateAll();
         histories.clear(); loaded.clear(); verifiedBundles.clear(); migratedMetadataDirs.clear(); index.invalidate();
     }
@@ -1476,16 +1475,8 @@ final class CollectedPlayerStore {
     }
 
     static void write(Path file, byte[] bytes) throws IOException {
-        Files.createDirectories(file.getParent());
-        Path temp = Files.createTempFile(file.getParent(), ".collect-", ".tmp");
-        try {
-            Files.write(temp, bytes);
-            try { Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING); }
-            catch (AtomicMoveNotSupportedException e) { Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING); }
-        } finally {
-            CollectedSkinHistory.invalidate(file);
-            Files.deleteIfExists(temp);
-        }
+        try { MetadataFiles.replace(file, bytes); }
+        finally { CollectedSkinHistory.invalidate(file); }
     }
 
     private static String hash(String text) {

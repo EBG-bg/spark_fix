@@ -20,7 +20,7 @@ import java.util.Map;
 import java.util.function.Consumer;
 
 /** A primary-name field and free-standing alias tags sharing an unsaved draft. */
-final class LitematicaAliasEditorScreen extends Screen {
+final class LitematicaAliasEditorScreen extends ThemedScreen {
     private static final int ROW_HEIGHT = 24;
     private static final Object MAIN_ENTRY = new Object();
 
@@ -158,7 +158,7 @@ final class LitematicaAliasEditorScreen extends Screen {
             mainEntry = input(cursorX, cursorY + 6, Math.max(1, right - cursorX - 2),
                     pendingMainText, Component.translatable("config.spark_fix.litematica_name_new"),
                     previousInputs.get(MAIN_ENTRY));
-            mainEntry.setHint(Component.translatable("config.spark_fix.litematica_name_new").withColor(0xB8C7DC));
+            mainEntry.setHint(Component.translatable("config.spark_fix.litematica_name_new").withColor(IntegrationSettingsStyle.SECONDARY));
             mainEntry.setResponder(value -> pendingMainText = value);
             inputTags.put(mainEntry, MAIN_ENTRY);
         }
@@ -190,7 +190,7 @@ final class LitematicaAliasEditorScreen extends Screen {
                 Component.translatable(main ? "config.spark_fix.litematica_alias_main"
                         : "config.spark_fix.litematica_alias_aliases"), previous);
         input.setTextColor(main ? IntegrationSettingsStyle.TITLE : IntegrationSettingsStyle.SECONDARY);
-        input.setHint(Component.translatable("config.spark_fix.litematica_tag_empty").withColor(0xB8C7DC));
+        input.setHint(Component.translatable("config.spark_fix.litematica_tag_empty").withColor(IntegrationSettingsStyle.SECONDARY));
         input.setResponder(value -> {
             tag.text = value;
             layoutDirty = true;
@@ -221,8 +221,7 @@ final class LitematicaAliasEditorScreen extends Screen {
                 }
             };
             input.setMaxLength(128);
-            input.setBordered(false);
-            input.setTextShadow(false);
+            IntegrationSettingsStyle.textField(input);
             input.setValue(value);
         } else {
             // Retain the native selection, clipboard handling and IME state while tags reflow.
@@ -244,7 +243,7 @@ final class LitematicaAliasEditorScreen extends Screen {
             }
 
             @Override protected int enabledColor() {
-                return icon == Icon.ADD ? IntegrationSettingsStyle.ACCENT : IntegrationSettingsStyle.SECONDARY;
+                return icon == Icon.ADD ? IntegrationSettingsStyle.ACCENT_INK : IntegrationSettingsStyle.SECONDARY;
             }
         };
         formWidgets.add(button);
@@ -419,7 +418,7 @@ final class LitematicaAliasEditorScreen extends Screen {
 
     private void label(GuiGraphicsExtractor graphics, int x, int y, int availableWidth, Component text) {
         graphics.text(font, IntegrationSettingsStyle.fit(font, text.getString(), availableWidth),
-                x, y + 2, IntegrationSettingsStyle.ACCENT, false);
+                x, y + 2, IntegrationSettingsStyle.ACCENT_INK, false);
     }
 
     @Override

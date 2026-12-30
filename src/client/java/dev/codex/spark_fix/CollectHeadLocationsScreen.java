@@ -86,7 +86,7 @@ final class CollectHeadLocationsScreen extends CollectionCardScreen {
         int generation = ++loadRequest;
         loading = true;
         status = Component.translatable("config.spark_fix.operation.running");
-        statusColor = IntegrationSettingsStyle.ACCENT;
+        statusColor = IntegrationSettingsStyle.ACCENT_INK;
         updateButtons();
         var views = collector.displayViews();
         collector.headLocations(serverKey)
@@ -114,7 +114,7 @@ final class CollectHeadLocationsScreen extends CollectionCardScreen {
         if (loading || mutating) return;
         mutating = true;
         status = Component.translatable("config.spark_fix.operation.running");
-        statusColor = IntegrationSettingsStyle.ACCENT;
+        statusColor = IntegrationSettingsStyle.ACCENT_INK;
         updateButtons();
         collector.selectHeadLocation(serverKey, id).whenCompleteAsync((selected, error) -> {
             mutating = false;
@@ -221,8 +221,8 @@ final class CollectHeadLocationsScreen extends CollectionCardScreen {
             background(g, mx, my, 10, selected);
             if (selected) g.fill(left + 2, top + 6, left + 4, top + height - 6, IntegrationSettingsStyle.ACCENT);
             g.text(font, header, textX, top + 7, IntegrationSettingsStyle.TITLE, false);
-            g.text(font, position, textX, top + 20, IntegrationSettingsStyle.ACCENT, false);
-            g.text(font, info, textX, top + 33, IntegrationSettingsStyle.SECONDARY, false);
+            g.text(font, position, textX, top + 20, selected ? IntegrationSettingsStyle.TITLE : IntegrationSettingsStyle.ACCENT_INK, false);
+            g.text(font, info, textX, top + 33, selected ? IntegrationSettingsStyle.MUTED : IntegrationSettingsStyle.SECONDARY, false);
             if (!warning.isEmpty()) g.text(font, warning, textX, top + 46, IntegrationSettingsStyle.WARNING, false);
             if (!slot.isEmpty()) g.text(font, slot, left + 9, top + height - 19, IntegrationSettingsStyle.MUTED, false);
             if (overflow != null && inViewport(mx, my) && mx >= left && mx < textX + textWidth

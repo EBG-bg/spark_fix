@@ -51,10 +51,7 @@ import java.util.concurrent.ExecutionException;
 import static dev.codex.spark_fix.CollectPlayersScreen.text;
 
 /** A player's saved portraits, identity and optional local collection details. */
-final class CollectPlayerDetailsScreen extends Screen {
-    private static final int DETAIL_CARD = 0xA538526A;
-    private static final int DETAIL_CARD_HOVER = 0xC64D708C;
-    private static final int DETAIL_CARD_SELECTED = 0xD25581A0;
+final class CollectPlayerDetailsScreen extends ThemedScreen {
     private static final DateTimeFormatter STAMP_TIME = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm");
     private final Screen parent;
     private final String serverKey;
@@ -137,7 +134,7 @@ final class CollectPlayerDetailsScreen extends Screen {
     private boolean rotatingPortrait;
 
     CollectPlayerDetailsScreen(Screen parent, String serverKey, CollectedPlayerStore.View view) {
-        super(text("detail_title"));
+        super(text("detail_title"), parent);
         this.parent = parent;
         this.serverKey = serverKey;
         this.playerKey = view.player().key();
@@ -389,7 +386,7 @@ final class CollectPlayerDetailsScreen extends Screen {
             cachedLinkEvidenceLine = showLoading
                     ? Component.translatable("config.spark_fix.collect.link_reason.loading")
                     : null;
-            cachedLinkEvidenceColor = IntegrationSettingsStyle.ACCENT;
+            cachedLinkEvidenceColor = IntegrationSettingsStyle.ACCENT_INK;
         } else if (linkEvidenceFailed) {
             cachedLinkEvidenceLine = Component.translatable("config.spark_fix.collect.link_reason.failed",
                     BackendOperationText.errorText(linkEvidenceErrorCode));
@@ -618,7 +615,7 @@ final class CollectPlayerDetailsScreen extends Screen {
         } else if (skinStatus.phase() == CollectPlayers.SkinPhase.QUEUED
                 || skinStatus.phase() == CollectPlayers.SkinPhase.DOWNLOADING) {
             cachedSkinDetailLine = BackendOperationText.skinPhaseText(skinStatus.phase());
-            cachedSkinDetailColor = IntegrationSettingsStyle.ACCENT;
+            cachedSkinDetailColor = IntegrationSettingsStyle.ACCENT_INK;
         } else {
             cachedSkinDetailLine = null;
             cachedSkinDetailColor = IntegrationSettingsStyle.SECONDARY;
@@ -1006,7 +1003,7 @@ final class CollectPlayerDetailsScreen extends Screen {
         IntegrationSettingsStyle.sheet(graphics, left - 8, 4, panelWidth + 16, height - 8);
         int headingRight = retrySkinButton.visible ? retrySkinButton.getX() : hasSkinPanel() ? historyButton.getX() : left + panelWidth;
         IntegrationSettingsStyle.heading(graphics, font, title, left, 12, headingRight - left - 6, IntegrationSettingsStyle.Glyph.TAG);
-        IntegrationSettingsStyle.roundedRect(graphics, left, 49, portraitColumn, portraitSize + 4, 7, DETAIL_CARD);
+        IntegrationSettingsStyle.roundedRect(graphics, left, 49, portraitColumn, portraitSize + 4, 7, IntegrationSettingsStyle.MODULE_CARD);
         graphics.fill(left, footer - 5, left + panelWidth, footer - 4, IntegrationSettingsStyle.DIVIDER);
     }
 
@@ -1144,9 +1141,9 @@ final class CollectPlayerDetailsScreen extends Screen {
             boolean prevHover = canPrev && mouseX >= prevX && mouseX < prevX + 12 && mouseY >= labelY - 1 && mouseY < labelY + 10;
             boolean nextHover = canNext && mouseX >= nextX && mouseX < nextX + 12 && mouseY >= labelY - 1 && mouseY < labelY + 10;
             graphics.centeredText(font, "‹", prevX + 6, labelY,
-                    !canPrev ? IntegrationSettingsStyle.MUTED : prevHover ? IntegrationSettingsStyle.ACCENT : IntegrationSettingsStyle.TITLE);
+                    !canPrev ? IntegrationSettingsStyle.MUTED : prevHover ? IntegrationSettingsStyle.ACCENT_INK : IntegrationSettingsStyle.TITLE);
             graphics.centeredText(font, "›", nextX + 6, labelY,
-                    !canNext ? IntegrationSettingsStyle.MUTED : nextHover ? IntegrationSettingsStyle.ACCENT : IntegrationSettingsStyle.TITLE);
+                    !canNext ? IntegrationSettingsStyle.MUTED : nextHover ? IntegrationSettingsStyle.ACCENT_INK : IntegrationSettingsStyle.TITLE);
         }
         if (skinEntries.isEmpty()) {
             if (!skinsLoading && !skinsFailed) {
@@ -1198,14 +1195,14 @@ final class CollectPlayerDetailsScreen extends Screen {
         boolean hovered = clickable && mouseX >= left && mouseX < left + panelWidth
                 && mouseY >= top && mouseY < top + height;
         IntegrationSettingsStyle.roundedRect(graphics, left, top, panelWidth, height, 7,
-                hovered ? DETAIL_CARD_HOVER : DETAIL_CARD);
+                hovered ? IntegrationSettingsStyle.MODULE_CARD_HOVER : IntegrationSettingsStyle.MODULE_CARD);
         Component action = hasPhoto ? openPhotoLabel : canPick ? choosePhotoLabel : null;
         int actionWidth = action == null ? 0 : font.width(action);
-        IntegrationSettingsStyle.Glyph.FOLDER.draw(graphics, left + 5, top + 1, IntegrationSettingsStyle.ACCENT);
+        IntegrationSettingsStyle.Glyph.FOLDER.draw(graphics, left + 5, top + 1, IntegrationSettingsStyle.ACCENT_INK);
         photoHeading.draw(graphics, font, photoTitle, left + 26, top + 5, panelWidth - actionWidth - 38,
                 IntegrationSettingsStyle.TITLE, false);
         if (action != null && actionWidth <= panelWidth - 24) {
-            graphics.text(font, action, left + panelWidth - actionWidth - 8, top + 5, IntegrationSettingsStyle.ACCENT, false);
+            graphics.text(font, action, left + panelWidth - actionWidth - 8, top + 5, IntegrationSettingsStyle.ACCENT_INK, false);
         }
         graphics.fill(left + 6, top + 17, left + panelWidth - 6, top + 18, IntegrationSettingsStyle.DIVIDER);
         int cx = left + 6;
@@ -1434,7 +1431,6 @@ final class CollectPlayerDetailsScreen extends Screen {
         } else minecraft.setScreenAndShow(parent);
     }
 
-    @Override public boolean isPauseScreen() { return false; }
     @Override protected void repositionElements() { rebuildWidgets(); }
     @Override public void removed() {
         photoDropRequest++;
@@ -1464,7 +1460,7 @@ final class CollectPlayerDetailsScreen extends Screen {
     private record DetailsDraft(String note, String photo) { }
 
     /** File names are the only saved reference; the picker never opens the selected file. */
-    private final class PhotoPicker extends Screen {
+    private final class PhotoPicker extends ThemedScreen {
         private static final int LIST_TOP = 44;
         private static final int THUMB_WIDTH = 320, THUMB_HEIGHT = 200;
         private int pickerLeft, pickerWidth, listWidth, previewLeft, previewWidth;
@@ -1479,7 +1475,7 @@ final class CollectPlayerDetailsScreen extends Screen {
         private boolean previewLoading, previewFailed;
         private long request;
 
-        PhotoPicker() { super(text("detail_photo_title")); }
+        PhotoPicker() { super(text("detail_photo_title"), CollectPlayerDetailsScreen.this); }
 
         private boolean sidePreview() { return pickerWidth - listWidth > 40 && height >= 320; }
 
@@ -1541,7 +1537,7 @@ final class CollectPlayerDetailsScreen extends Screen {
             if (sidePreview()) {
                 int top = LIST_TOP + 5, bottom = height - 40;
                 IntegrationSettingsStyle.roundedRect(graphics, previewLeft, top, previewWidth, bottom - top, 8,
-                        DETAIL_CARD);
+                        IntegrationSettingsStyle.MODULE_CARD);
                 int imageLeft = previewLeft + 8, imageTop = top + 8;
                 int imageMaxWidth = Math.max(1, previewWidth - 16), imageMaxHeight = Math.max(1, bottom - top - 42);
                 if (previewTexture != null && previewImageWidth > 0 && previewImageHeight > 0) {
@@ -1628,7 +1624,6 @@ final class CollectPlayerDetailsScreen extends Screen {
             clearDropStatus();
             minecraft.setScreenAndShow(CollectPlayerDetailsScreen.this);
         }
-        @Override public boolean isPauseScreen() { return false; }
         @Override protected void repositionElements() { rebuildWidgets(); }
         private void releasePreview() {
             previewRequest++;
@@ -1690,8 +1685,8 @@ final class CollectPlayerDetailsScreen extends Screen {
                 boolean current = filename.equals(photo);
                 boolean preview = filename.equals(previewFile);
                 IntegrationSettingsStyle.roundedRect(graphics, x, y, getContentWidth(), getContentHeight(), 6,
-                        current || preview ? DETAIL_CARD_SELECTED
-                                : hovered ? DETAIL_CARD_HOVER : DETAIL_CARD);
+                        current || preview ? IntegrationSettingsStyle.FINDER_ROW_SELECTED
+                                : hovered ? IntegrationSettingsStyle.MODULE_CARD_HOVER : IntegrationSettingsStyle.MODULE_CARD);
                 if (current || preview) graphics.fill(x + 2, y + 4, x + 4, getContentBottom() - 4, IntegrationSettingsStyle.ACCENT);
                 int labelX = x + 8, labelWidth = getContentWidth() - 16;
                 if (!sidePreview()) {

@@ -1,30 +1,39 @@
-# spark_fix 2.2.0
+# spark_fix 2.2.1
 
-**2026-12-19 · Minecraft 26.2 · Fabric 客户端 · Java 25**
+**Minecraft 26.2 · Fabric 客户端 · Java 25+ · 2026-12-30**
 
-文件名为 **`spark_fix-2.2.0.jar`**，直接替换旧版 JAR。仅安装在客户端，需 Fabric Loader 0.19.3+ 与 Fabric API。升级前请备份 `config/spark_fix/`、`config/spark_fix.properties` 和合影引用的截图。
+现在可以用 **Ctrl+K** 直达设置，在探索清单里跟踪结构，或用一分钟的帧时间记录排查卡顿。相比 2.2.0，本版还减少了进服、结构扫描、打开地图和渲染区块时的重复计算。
 
-## 更新内容
+[下载运行包](https://github.com/EBG-bg/spark_fix/releases/download/v2.2.1/spark_fix-2.2.1.jar) · [下载源码包](https://github.com/EBG-bg/spark_fix/releases/download/v2.2.1/spark_fix-2.2.1-sources.jar) · [完整更新记录](https://github.com/EBG-bg/spark_fix/blob/v2.2.1/CHANGELOG.md)
 
-- **Collect Players 档案**：加强 ZIP 导入/导出的路径、重复文件、目录深度及容量校验。预览会随路径更改、取消和离页失效，解压/复制时响应取消，并在提交前复核档案是否变化。修复深层目录合并和空档案恢复时重复嵌套目录的问题。
-- **档案读取**：当 `players.json` 路径被目录占用时，避免把档案当空列表或覆盖原内容；仍可查看最近一次成功读取的数据。
-- **Structure Finder 清单**：保存失败后保留手动修改，继续编辑只更新被操作字段，并在重试时检测冲突。
-- **愿望单订阅**：删除后重建订阅会清除旧未读通知状态，避免旧通知错误确认新订阅。
-- **退出兼容**：将 TabTPS 清理移到单人世界断开之后，避免关闭窗口时内置服务器崩溃。为 Chat Patches 8.0.0 的异步首次保存保留对应世界注册表。
-- **头颅位置高亮**：保留精确方块轮廓，增加深色描边和随距离补偿大小的外框；显示范围至少 256 格，并随有效视距扩展至最多 512 格。
-- **界面主题**：统一设置、诊断、探索和收集列表的蓝灰半透明背景与卡片层级，微调面板纹理透出，主强调色统一为 `#70A1F6`。背景明度小幅提高，标题、正文、警告和选中态保持高对比。
-- **性能优化**：优化档案筛选与列表滚动。在 6000 条合成记录的单次同机探针中，筛选 CPU 均值由 56.49 ms 降至 3.61 ms，滚动由 705 μs/帧降至 108 μs/帧，稳定显示由 651 μs/帧降至 72 μs/帧。
+**升级前**请备份 `config/spark_fix/`、`config/spark_fix.properties` 和合影引用的截图。将旧版替换为 `spark_fix-2.2.1.jar`，保留原配置。需要 Fabric Loader 0.19.3+ 和对应版本的 Fabric API。
 
-## 验证情况
+## 🔎 找设置和结构
 
-- JDK 25 与项目 Gradle Wrapper 构建成功。
-- 档案导入、重试、订阅及状态处理的 100 项自动化断言通过。
-- TabTPS / Chat Patches 退出和保存修复在隔离客户端中完成正常退出、直接关闭、重启恢复及切换世界场景验证。
-- 1280×720 中文预览完成 15 项断言并生成 13 张截图；640×480 合成档案、头颅位置选择和愿望单页签定向探针通过。
-- 性能数据来自合成数据单次对比，未测 GPU 帧时间和磁盘压力；尚未在主实例、在线账户、真实服务器或 ETF / EMF 组合中复核。
+- 在游戏中按 `Ctrl+K` 搜索功能。聊天和输入文字时不会触发。若其他功能已占用 `K`，可点设置页的放大镜。
+- 打开「外观」预览晴空、暮色和星夜，分别调整背景明度、面板透明度与模糊。默认使用暮色。
+- 结构查找支持按维度、中英文名称和 ID 筛选。「开局补给」「地下探险」「海上寻宝」会先预览结果，确认后才加入选择。
+- 探索清单支持 `Ctrl+F` 搜索名称、坐标和备注。点击「跟踪」即可在游戏中查看方向、水平距离和 Y 坐标。切换维度或退出世界后停止跟踪。
 
-详细内容见 [CHANGELOG.md](CHANGELOG.md)。
+## ⚡ 性能与诊断
 
----
+- 游戏繁忙时自动减少扫描工作。暂停后停止逐刻巡查区块，恢复时分批核对变化。进度文字会复用排版结果。
+- 进入世界时合并绘制进度图中的同色区域，减少复杂界面的遮挡检查。单人世界保存时合并小型压缩数据的写入，跳过内容完全相同的空区块加载记录。
+- 针对 Sodium 0.9.2 的区块取色与可见性、Continuity 3.0.1 的叠加纹理、Iris 1.11.4 与 Sodium 0.9.2 组合的光影计算减少重复工作。优化 Xaero 世界地图 1.47.3 的查询与混色，以及小地图 26.6.3 的雷达刷新。
+- 按需加载 Flashback 的回放字体，减少 Mod Menu 更新角标的重复查询，以及部分 ModernFix 和 Litematica 版本在启动或进服时的强制内存回收。
+- 在「补丁监视」查看补丁状态。进入「贴图与性能」中的「性能与缓存」可录制最长 60 秒的帧间隔，对照慢帧、扫描和档案读写。点击「导出」才会保存本次性能报告。
 
-**English summary** — Version 2.2.0 lightly brightens the blue-gray translucent UI surfaces, standardizes the primary accent to `#70A1F6`, and improves archive filtering and list scrolling. It also carries forward the collection archive, failed-checklist, shutdown, and distant skull-location fixes. The UI passed preview-client checks at 1280×720, while the main instance, online accounts, real servers, ETF / EMF combinations, GPU frame time, and disk pressure remain unverified. Back up `config/spark_fix/`, `config/spark_fix.properties`, and referenced screenshots before upgrading.
+## 🛠️ 修复与使用体验
+
+- 修复 Multi Key Bindings 1.4.1 与 PatPat 1.3.2 同装时的启动崩溃，切换按键方案时保留自定义组合键。
+- 修复 Axiom 6.2.1 和 Flashback 0.43.6 构建字体图集时可能发生的崩溃。Chat Patches 的首次保存保护扩展至 8.0.1，继续支持 8.0.0。
+- 补充 Multi Key Bindings、Inventory Essentials 和 Zoomify 的简体中文按键名称。
+- 打开大档案、滚动皮肤分组和重试皮肤任务时减少等待。从暂停菜单进入集邮界面时，单人世界保持暂停。
+
+## English
+
+Use **Ctrl+K** to find a setting, **Ctrl+F** to search your exploration checklist, or track a structure in the HUD. Three themes let you adjust brightness, opacity and blur. The performance recorder captures up to 60 seconds of frame times alongside scanning and archive activity.
+
+This release improves chunk rendering, map updates, singleplayer saves and menu responsiveness. It also fixes the Multi Key Bindings 1.4.1 and PatPat 1.3.2 startup conflict, font atlas crashes in Axiom and Flashback, and initial chat history saves in Chat Patches 8.0.1.
+
+Back up your settings, player archives and referenced screenshots before replacing the old JAR. Install the runtime JAR on the client with Fabric API, Fabric Loader 0.19.3+ and Java 25+.

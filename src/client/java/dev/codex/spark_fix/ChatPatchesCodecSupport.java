@@ -7,6 +7,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.lang.reflect.Field;
+import java.util.Set;
 
 /**
  * Bridges Chat Patches without adding a hard compile-time or runtime dependency on it.
@@ -17,6 +18,9 @@ import java.lang.reflect.Field;
  * chat message containing an item component with a damage-type tag).</p>
  */
 public final class ChatPatchesCodecSupport {
+    // ChatPatchesSaveMixin targets the exact asynchronous save lambda in these builds.
+    public static final Set<String> SAVE_VERSIONS = Set.of("8.0.0", "8.0.1");
+
     private static final Logger LOGGER = LoggerFactory.getLogger("spark_fix/ChatPatches");
     private static final boolean CHAT_PATCHES_LOADED =
         FabricLoader.getInstance().isModLoaded("chatpatches");

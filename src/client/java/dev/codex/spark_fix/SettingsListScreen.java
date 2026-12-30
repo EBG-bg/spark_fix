@@ -10,7 +10,7 @@ import net.minecraft.network.chat.Component;
 import org.lwjgl.glfw.GLFW;
 
 /** Common viewport for settings pages that draw their rows separately from the fixed controls. */
-abstract class SettingsListScreen extends Screen {
+abstract class SettingsListScreen extends ThemedScreen {
     protected int panelLeft, panelWidth, viewportTop, viewportBottom;
     protected int wheelStep = 30;
     private int maxScroll;
@@ -22,6 +22,10 @@ abstract class SettingsListScreen extends Screen {
         super(title);
     }
 
+    SettingsListScreen(Component title, Screen parent) {
+        super(title, parent);
+    }
+
     @Override protected void repositionElements() {
         grip = -1;
         rebuildWidgets();
@@ -31,6 +35,15 @@ abstract class SettingsListScreen extends Screen {
     protected abstract void extractRows(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float tick);
 
     protected double scrollSpeed() { return SparkFixConfig.scrollSensitivity(); }
+
+    /** A page with a fixed detail pane can end its scrollable column before that pane. */
+    protected int scrollbarX() { return panelLeft + panelWidth - 10; }
+
+    protected final void restoreScroll(int offset) {
+        grip = -1;
+        target = Math.clamp(offset, 0, maxScroll);
+        moveTo(target);
+    }
 
     protected final void resetScroll() {
         scroll = target = 0;
@@ -52,7 +65,7 @@ abstract class SettingsListScreen extends Screen {
     }
 
     protected final boolean inViewport(double x, double y) {
-        return x >= panelLeft + 10 && x < panelLeft + panelWidth - 10 && y >= viewportTop && y < viewportBottom;
+        return x >= panelLeft + 10 && x < scrollbarX() && y >= viewportTop && y < viewportBottom;
     }
 
     @Override public boolean mouseScrolled(double x, double y, double horizontal, double vertical) {
@@ -62,7 +75,7 @@ abstract class SettingsListScreen extends Screen {
     }
 
     @Override public boolean mouseClicked(MouseButtonEvent event, boolean doubled) {
-        int track = panelLeft + panelWidth - 10;
+        int track = scrollbarX();
         if (maxScroll > 0 && event.button() == GLFW.GLFW_MOUSE_BUTTON_LEFT
                 && event.x() >= track - 4 && event.x() < track + 5
                 && event.y() >= viewportTop && event.y() < viewportBottom) {
@@ -118,10 +131,10 @@ abstract class SettingsListScreen extends Screen {
 
     @Override public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float tick) {
         super.extractRenderState(graphics, mouseX, mouseY, tick);
-        graphics.enableScissor(panelLeft + 10, viewportTop, panelLeft + panelWidth - 14, viewportBottom);
+        graphics.enableScissor(panelLeft + 10, viewportTop, scrollbarX() - 4, viewportBottom);
         extractRows(graphics, mouseX, mouseY, tick);
         graphics.disableScissor();
-        IntegrationSettingsStyle.scrollbar(graphics, panelLeft + panelWidth - 10, viewportTop, viewportBottom,
+        IntegrationSettingsStyle.scrollbar(graphics, scrollbarX(), viewportTop, viewportBottom,
                 maxScroll, (int) Math.round(scroll));
     }
 }

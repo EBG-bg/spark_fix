@@ -17,9 +17,6 @@ import static dev.codex.spark_fix.CollectPlayersScreen.text;
 /** The inbox and storage browser share a viewport. Only visible cards own controls or textures. */
 abstract class CollectionCardScreen extends SettingsListScreen {
     /** Local collection surfaces keep the atlas sheet visible behind each card. */
-    private static final int CARD_IDLE = 0xA5365068;
-    private static final int CARD_HOVER = 0xC64B6E88;
-    private static final int CARD_SELECTED = 0xD25581A0;
     protected final String serverKey;
     protected final CollectPlayers collector = CollectPlayers.get();
     protected final CollectionCardLayout layout = new CollectionCardLayout();
@@ -38,7 +35,7 @@ abstract class CollectionCardScreen extends SettingsListScreen {
     private CollectedPlayerTextures textures;
 
     CollectionCardScreen(Screen parent, String serverKey, String titleKey, IntegrationSettingsStyle.Glyph glyph) {
-        super(text(titleKey));
+        super(text(titleKey), parent);
         this.parent = parent;
         this.serverKey = serverKey;
         this.glyph = glyph;
@@ -91,7 +88,7 @@ abstract class CollectionCardScreen extends SettingsListScreen {
         super.extractBackground(g, mx, my, delta);
         IntegrationSettingsStyle.sheet(g, panelLeft, 8, panelWidth, height - 16);
         int left = panelLeft + 14, right = panelLeft + panelWidth - 14;
-        glyph.draw(g, left, 14, IntegrationSettingsStyle.ACCENT);
+        glyph.draw(g, left, 14, IntegrationSettingsStyle.ACCENT_INK);
         heading.draw(g, font, title, left + 21, 18, right - left - 21, IntegrationSettingsStyle.TITLE, false);
         statusLine.draw(g, font, status, left, viewportTop - 16, right - left, statusColor, false);
         g.fill(left, viewportTop - 4, right, viewportTop - 3, IntegrationSettingsStyle.DIVIDER);
@@ -113,7 +110,6 @@ abstract class CollectionCardScreen extends SettingsListScreen {
     }
 
     @Override public void onClose() { minecraft.setScreenAndShow(parent); }
-    @Override public boolean isPauseScreen() { return false; }
 
     @Override public void removed() {
         needsRefresh = true;
@@ -166,7 +162,7 @@ abstract class CollectionCardScreen extends SettingsListScreen {
 
         void background(GuiGraphicsExtractor g, int mx, int my, int avatarY, boolean selected) {
             boolean hovered = inViewport(mx, my) && mx >= left && mx < left + width && my >= top && my < top + height;
-            int color = selected ? CARD_SELECTED : hovered ? CARD_HOVER : CARD_IDLE;
+            int color = selected ? IntegrationSettingsStyle.FINDER_ROW_SELECTED : hovered ? IntegrationSettingsStyle.FINDER_ROW_HOVER : IntegrationSettingsStyle.FINDER_ROW;
             IntegrationSettingsStyle.roundedRect(g, left, top, width, height, 6, color);
             if (!textures.drawLayeredHead(g, portrait, left + 8, top + avatarY, 26)
                     && !textures.drawPortrait(g, alternateFace, left + 8, top + avatarY, 26)) {

@@ -26,7 +26,7 @@ import java.util.Set;
 import static dev.codex.spark_fix.CollectPlayersScreen.text;
 
 /** Inspects local collection archive files and performs guarded, backup-first integrity repairs. */
-final class CollectionIntegrityScreen extends Screen {
+final class CollectionIntegrityScreen extends ThemedScreen {
     private final IntegrationSettingsStyle.EmptyState emptyState = new IntegrationSettingsStyle.EmptyState();
     private static final int MAX_REPAIR_BATCH = 64;
 
@@ -55,7 +55,7 @@ final class CollectionIntegrityScreen extends Screen {
     private final RightDragSelection dragSelection = new RightDragSelection();
 
     CollectionIntegrityScreen(Screen parent, String serverKey) {
-        super(text("integrity_title"));
+        super(text("integrity_title"), parent);
         this.parent = parent;
         this.serverKey = serverKey;
     }
@@ -146,7 +146,7 @@ final class CollectionIntegrityScreen extends Screen {
         selectedIds.clear();
         reportConsumed = false;
         status = text("integrity_scanning");
-        statusColor = IntegrationSettingsStyle.ACCENT;
+        statusColor = IntegrationSettingsStyle.ACCENT_INK;
         updateButtons();
         collector.inspectCollection(serverKey).whenComplete((rep, error) -> minecraft.execute(() -> {
             if (generation != requestId || minecraft.gui.screen() != this) return;
@@ -242,7 +242,7 @@ final class CollectionIntegrityScreen extends Screen {
         Set<String> batch = Set.copyOf(selectedIds);
         boolean net = allowNetwork;
         status = text("integrity_repairing", batch.size());
-        statusColor = IntegrationSettingsStyle.ACCENT;
+        statusColor = IntegrationSettingsStyle.ACCENT_INK;
         updateButtons();
         collector.repairCollection(serverKey, token, batch, net).whenComplete((result, error) -> minecraft.execute(() -> {
             if (generation != requestId || minecraft.gui.screen() != this) return;
@@ -515,7 +515,7 @@ final class CollectionIntegrityScreen extends Screen {
             }
             if (reportConsumed) {
                 g.text(font, IntegrationSettingsStyle.fit(font, text("integrity_rescan_required").getString(), contentWidth - 18),
-                        left + 10, ly, IntegrationSettingsStyle.ACCENT, false);
+                        left + 10, ly, IntegrationSettingsStyle.ACCENT_INK, false);
             }
         }
         if (cards.isEmpty() && !scanning && unresolvedLines.isEmpty()) {
@@ -551,11 +551,6 @@ final class CollectionIntegrityScreen extends Screen {
     }
 
     @Override public void removed() { dragSelection.reset(); }
-
-    @Override
-    public boolean isPauseScreen() {
-        return false;
-    }
 
     private record UnresolvedLine(String path, Component reason) { }
 

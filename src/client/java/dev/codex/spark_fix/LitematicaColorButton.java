@@ -24,7 +24,8 @@ final class LitematicaColorButton extends Button {
         int color = (int) LitematicaConfigDiscovery.number(option, "getIntegerValue");
         swatch(graphics, getX() + 4, getY() + 4, 12, 12, color);
         String value = new LitematicaColorState(color).hex();
-        graphics.text(font, font.plainSubstrByWidth(value, Math.max(1, getWidth() - 23)), getX() + 20, getY() + 6, 0xFFFFFFFF, false);
+        graphics.text(font, font.plainSubstrByWidth(value, Math.max(1, getWidth() - 23)), getX() + 20, getY() + 6,
+                IntegrationSettingsStyle.TITLE, false);
     }
 
     static void swatch(GuiGraphicsExtractor graphics, int x, int y, int width, int height, int color) {

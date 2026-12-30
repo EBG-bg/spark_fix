@@ -35,7 +35,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 
 /** Dependency-free, responsive card based fallback for dynamic MaLiLib settings. */
-class VanillaLitematicaSettingsScreen extends Screen {
+class VanillaLitematicaSettingsScreen extends ThemedScreen {
     private static final int CARD_GAP = 6;
     private static final int MAX_COLUMNS = 5;
     private static final int MIN_CARD_WIDTH = 152;
@@ -855,14 +855,14 @@ class VanillaLitematicaSettingsScreen extends Screen {
             if (input == null) {
                 input = new EditBox(font, 0, 0, editorWidth, 20,
                         Component.literal(card.option.name()));
-                input.setBordered(false);
+                IntegrationSettingsStyle.textField(input);
                 input.setMaxLength(2048);
                 input.setValue(LitematicaConfigDiscovery.value(option));
                 input.setResponder(value -> LitematicaConfigDiscovery.setValue(option, value));
                 valueInputs.put(card.option.key(), input);
             } else {
                 input.setWidth(editorWidth);
-                input.setBordered(false);
+                IntegrationSettingsStyle.textField(input);
                 input.setMessage(Component.literal(card.option.name()));
                 input.setCursorPosition(input.getCursorPosition());
             }
@@ -1112,7 +1112,7 @@ class VanillaLitematicaSettingsScreen extends Screen {
     private void drawPanel(GuiGraphicsExtractor graphics, int mouseX, int mouseY) {
         IntegrationSettingsStyle.sheet(graphics, panelLeft, 5, panelWidth, height - 10);
         graphics.centeredText(font, Component.literal(font.plainSubstrByWidth(title.getString(), titleWidthLimit)),
-                width / 2, 17, 0xFFFFFFFF);
+                width / 2, 17, IntegrationSettingsStyle.TITLE);
         graphics.enableScissor(panelLeft + 12, cardsViewportTop(), panelLeft + panelWidth - 12, contentBottom);
         graphics.fill(panelLeft + 18, othersHeaderY - 7,
                     panelLeft + panelWidth - 18, othersHeaderY - 6, 0x8870A1F6);
@@ -1217,7 +1217,7 @@ class VanillaLitematicaSettingsScreen extends Screen {
         if (addonMenuBounds != null) {
             graphics.nextStratum();
             IntegrationSettingsStyle.roundedRect(graphics, addonMenuBounds.left(), addonMenuBounds.top(),
-                    addonMenuBounds.width(), addonMenuBounds.height(), 6, 0xC642647E);
+                    addonMenuBounds.width(), addonMenuBounds.height(), 6, IntegrationSettingsStyle.SHEET);
             for (Button entry : addonCategoryButtons) entry.extractRenderState(graphics, menuMouseX, menuMouseY, partialTick);
         }
         if (categoryMenu != null) {
@@ -1271,11 +1271,11 @@ class VanillaLitematicaSettingsScreen extends Screen {
         }
         int grip = Math.min(48, card.logicalWidth / 3);
         IntegrationSettingsStyle.roundedRect(graphics, (card.logicalWidth - grip) / 2, 4, grip, 4, 2,
-                dragged || hovered ? IntegrationSettingsStyle.ACCENT : 0xA0A3BDD8);
+                dragged || hovered ? IntegrationSettingsStyle.ACCENT_INK : IntegrationSettingsStyle.SECONDARY);
         if (card.favorite) graphics.text(font, "*", card.logicalWidth - 14,
-                card.aliasY + 4, 0xFFFFD782, false);
+                card.aliasY + 4, IntegrationSettingsStyle.WARNING, false);
         for (int line = 0; line < card.titleLines.size(); line++) {
-            graphics.text(font, card.titleLines.get(line), 12, 14 + line * font.lineHeight, 0xFFFFFFFF);
+            graphics.text(font, card.titleLines.get(line), 12, 14 + line * font.lineHeight, IntegrationSettingsStyle.TITLE);
         }
         graphics.pose().popMatrix();
     }
@@ -1327,7 +1327,7 @@ class VanillaLitematicaSettingsScreen extends Screen {
         if (dropTarget == null) return;
         int x = dropTarget.x;
         int y = dropTarget.y;
-        graphics.fill(x + 4, y, x + dropTarget.width - 4, y + 2, 0xFFFFFFFF);
+        graphics.fill(x + 4, y, x + dropTarget.width - 4, y + 2, IntegrationSettingsStyle.TITLE);
         graphics.fill(x + 4, y - 2, x + 6, y + 4, 0xDDEAF6FF);
         graphics.fill(x + dropTarget.width - 6, y - 2, x + dropTarget.width - 4, y + 4, 0xDDEAF6FF);
     }

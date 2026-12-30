@@ -39,11 +39,8 @@ import java.util.UUID;
 import static dev.codex.spark_fix.IntegrationSettingsStyle.Glyph;
 
 /** Vanilla controls and a scrollable gallery of the selected server's local collection. */
-final class CollectPlayersScreen extends Screen {
+final class CollectPlayersScreen extends ThemedScreen {
     private static final String PREFIX = "gui.spark_fix.collect_players.";
-    private static final int COLLECTION_ROW = 0xA5365068;
-    private static final int COLLECTION_ROW_HOVER = 0xC64B6E88;
-    private static final int COLLECTION_ROW_SELECTED = 0xD25581A0;
     private static final int CHECK_SIZE = 17;
     private final Screen parent;
     private final CollectPlayers collector = CollectPlayers.get();
@@ -114,7 +111,7 @@ final class CollectPlayersScreen extends Screen {
     }
 
     CollectPlayersScreen(Screen parent) {
-        super(text("title"));
+        super(text("title"), parent);
         this.parent = parent;
         this.stampFilter = parseFilter(SparkFixConfig.collectPlayersFilter());
     }
@@ -510,7 +507,7 @@ final class CollectPlayersScreen extends Screen {
             int y = room ? center + (emptyHint.isEmpty() ? 8 : 2) : center - 4;
             if (room) {
                 var icon = collector.target() == null ? Glyph.SERVER : recycleBin ? Glyph.TRASH : Glyph.SEARCH;
-                icon.draw(graphics, width / 2 - 8, y - 25, IntegrationSettingsStyle.ACCENT);
+                icon.draw(graphics, width / 2 - 8, y - 25, IntegrationSettingsStyle.ACCENT_INK);
             }
             graphics.text(font, emptyMessage, (width - font.width(emptyMessage)) / 2, y, IntegrationSettingsStyle.TITLE, false);
             if (room && !emptyHint.isEmpty()) graphics.text(font, emptyHint, (width - font.width(emptyHint)) / 2,
@@ -523,7 +520,7 @@ final class CollectPlayersScreen extends Screen {
         IntegrationSettingsStyle.sheet(graphics, left - 10, 4, panelWidth + 20, height - 8);
         int right = left + panelWidth;
         if (progressWidth > 0) {
-            graphics.text(font, progress, right - progressWidth, 12, IntegrationSettingsStyle.ACCENT, false);
+            graphics.text(font, progress, right - progressWidth, 12, IntegrationSettingsStyle.ACCENT_INK, false);
             if (!recycleBin && stampFilter != StampFilter.NOW && activeCount > 0 && panelWidth >= 345) {
                 int x = right - progressWidth - 68;
                 graphics.fill(x, 15, x + 60, 17, IntegrationSettingsStyle.CONTROL_TRACK);
@@ -537,7 +534,6 @@ final class CollectPlayersScreen extends Screen {
     }
 
     @Override public void onClose() { minecraft.setScreenAndShow(parent); }
-    @Override public boolean isPauseScreen() { return false; }
     @Override public void removed() {
         wishlistRequest++;
         if (textures != null) textures.clear();
@@ -604,7 +600,7 @@ final class CollectPlayersScreen extends Screen {
             int x = getX(), y = getY();
             float hover = hoverFade.sample(isHoveredOrFocused());
             IntegrationSettingsStyle.roundedRect(graphics, x, y, getWidth(), getHeight(), 8,
-                    IntegrationSettingsStyle.blend(COLLECTION_ROW, COLLECTION_ROW_SELECTED, hover));
+                    IntegrationSettingsStyle.blend(IntegrationSettingsStyle.FINDER_ROW, IntegrationSettingsStyle.FINDER_ROW_SELECTED, hover));
             if (hover > 0.02f) {
                 graphics.fill(x + 2, y + 8, x + 3, y + 26,
                         IntegrationSettingsStyle.withAlpha(IntegrationSettingsStyle.ACCENT, hover));
@@ -612,11 +608,11 @@ final class CollectPlayersScreen extends Screen {
             if (icon != null) textures.drawIcon(graphics, icon, x + 6, y + 5, 24);
             else {
                 IntegrationSettingsStyle.roundedRect(graphics, x + 6, y + 5, 24, 24, 6, IntegrationSettingsStyle.ACCENT_SOFT);
-                Glyph.SERVER.draw(graphics, x + 10, y + 9, IntegrationSettingsStyle.ACCENT);
+                Glyph.SERVER.draw(graphics, x + 10, y + 9, IntegrationSettingsStyle.ACCENT_INK);
             }
             graphics.text(font, fittedName, x + 36, y + 6, IntegrationSettingsStyle.TITLE, false);
             graphics.text(font, fittedSubtitle, x + 36, y + 19, IntegrationSettingsStyle.SECONDARY, false);
-            graphics.text(font, switchLabel, getRight() - controlWidth - 8, y + 13, IntegrationSettingsStyle.ACCENT, false);
+            graphics.text(font, switchLabel, getRight() - controlWidth - 8, y + 13, IntegrationSettingsStyle.ACCENT_INK, false);
         }
     }
 
@@ -753,8 +749,8 @@ final class CollectPlayersScreen extends Screen {
             int x = getContentX(), y = getContentY();
             boolean underMouse = hovered && graphics.containsPointInScissor(mouseX, mouseY);
             boolean focused = CollectPlayersScreen.this.getFocused() == list && list.getFocused() == this;
-            int rowColor = focused ? COLLECTION_ROW_SELECTED
-                    : IntegrationSettingsStyle.blend(COLLECTION_ROW, COLLECTION_ROW_HOVER, hoverFade.sample(underMouse));
+            int rowColor = focused ? IntegrationSettingsStyle.FINDER_ROW_SELECTED
+                    : IntegrationSettingsStyle.blend(IntegrationSettingsStyle.FINDER_ROW, IntegrationSettingsStyle.FINDER_ROW_HOVER, hoverFade.sample(underMouse));
             IntegrationSettingsStyle.roundedRect(graphics, x, y, getContentWidth(), getContentHeight(), 6, rowColor);
             if (focused) graphics.fill(x + 1, y + 7, x + 3, getContentBottom() - 7, IntegrationSettingsStyle.ACCENT);
             boolean portraitHovered = underMouse && overPortrait(mouseX, mouseY);
@@ -799,14 +795,15 @@ final class CollectPlayersScreen extends Screen {
             boolean pending = collector.stampPending(ownerServer, player().key());
             if (!data.deleted()) {
                 boolean highlighted = checkHovered || focused;
-                int tint = pending ? IntegrationSettingsStyle.DISABLED : highlighted ? IntegrationSettingsStyle.ACCENT_HOVER
-                        : player().stamped() ? IntegrationSettingsStyle.SUCCESS : IntegrationSettingsStyle.SECONDARY;
+                int tint = pending ? IntegrationSettingsStyle.DISABLED
+                        : player().stamped() ? highlighted ? IntegrationSettingsStyle.ACCENT_HOVER : IntegrationSettingsStyle.ACCENT
+                        : highlighted ? IntegrationSettingsStyle.ACCENT_INK : IntegrationSettingsStyle.SECONDARY;
                 (player().stamped() ? Glyph.CHECK : Glyph.BOX).draw(graphics, checkX(), checkY(), tint);
             }
             boolean historyHovered = underMouse && overAction(mouseX, mouseY, historyX());
             actionIcon(graphics, Glyph.HISTORY, historyX(), historyHovered, IntegrationSettingsStyle.SECONDARY);
             if (hasAliasAction()) actionIcon(graphics, Glyph.TAG, aliasX(), aliasHovered,
-                    hasCustomNames ? IntegrationSettingsStyle.ACCENT : IntegrationSettingsStyle.SECONDARY);
+                    hasCustomNames ? IntegrationSettingsStyle.ACCENT_INK : IntegrationSettingsStyle.SECONDARY);
             actionIcon(graphics, data.deleted() ? Glyph.RESTORE : Glyph.TRASH, actionX(),
                     actionHovered || (data.deleted() && focused), pending ? IntegrationSettingsStyle.DISABLED
                             : data.deleted() ? IntegrationSettingsStyle.SUCCESS : IntegrationSettingsStyle.SECONDARY);
@@ -884,7 +881,7 @@ final class CollectPlayersScreen extends Screen {
             if (highlighted) {
                 IntegrationSettingsStyle.roundedRect(graphics, x - 1, checkY() - 1, 18, 18, 5,
                         glyph == Glyph.TRASH ? 0x45CB435B : IntegrationSettingsStyle.ACCENT_SOFT);
-                color = glyph == Glyph.TRASH ? IntegrationSettingsStyle.CONTROL_ERROR : IntegrationSettingsStyle.ACCENT_HOVER;
+                color = glyph == Glyph.TRASH ? IntegrationSettingsStyle.CONTROL_ERROR : IntegrationSettingsStyle.ACCENT_INK;
             }
             glyph.draw(graphics, x, checkY(), color);
         }

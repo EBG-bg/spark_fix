@@ -45,8 +45,10 @@ final class SettingsToggleButton extends Button {
         float hover = hoverFade.sample(isHoveredOrFocused() && active);
         if (compact) {
             var icon = checked ? IntegrationSettingsStyle.Glyph.CHECK : IntegrationSettingsStyle.Glyph.BOX;
-            int color = checked ? IntegrationSettingsStyle.SUCCESS : IntegrationSettingsStyle.SECONDARY;
-            icon.draw(graphics, getX(), getY() + 2, IntegrationSettingsStyle.blend(color, IntegrationSettingsStyle.TITLE, hover));
+            int color = checked ? IntegrationSettingsStyle.blend(IntegrationSettingsStyle.ACCENT,
+                    IntegrationSettingsStyle.ACCENT_HOVER, hover)
+                    : IntegrationSettingsStyle.blend(IntegrationSettingsStyle.SECONDARY, IntegrationSettingsStyle.TITLE, hover);
+            icon.draw(graphics, getX(), getY() + 2, color);
             caption.draw(graphics, font, getMessage(), getX() + 20, getY() + 6, getWidth() - 20,
                     IntegrationSettingsStyle.blend(IntegrationSettingsStyle.MUTED, IntegrationSettingsStyle.TITLE, hover), false);
         } else {

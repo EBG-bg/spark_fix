@@ -45,11 +45,13 @@ final class SettingsButton extends Button {
             IntegrationSettingsStyle.button(graphics, x, y, w, h, primary, active, hover);
         }
         var font = Minecraft.getInstance().font;
-        int ink = selected ? IntegrationSettingsStyle.ACCENT : !active ? IntegrationSettingsStyle.DISABLED
-                : primary ? 0xFF0B2034 : IntegrationSettingsStyle.TITLE;
+        int ink = selected ? IntegrationSettingsStyle.TITLE : !active ? IntegrationSettingsStyle.DISABLED
+                : primary ? IntegrationSettingsStyle.PRIMARY_INK : IntegrationSettingsStyle.TITLE;
         int textY = y + (h - font.lineHeight + 1) / 2;
-        if (icon != null && w >= 84) {
-            icon.draw(graphics, x + 7, y + (h - 16) / 2, IntegrationSettingsStyle.ACCENT);
+        if (icon != null && w <= 32) {
+            icon.draw(graphics, x + (w - 16) / 2, y + (h - 16) / 2, IntegrationSettingsStyle.ACCENT_INK);
+        } else if (icon != null && w >= 84) {
+            icon.draw(graphics, x + 7, y + (h - 16) / 2, IntegrationSettingsStyle.ACCENT_INK);
             IntegrationSettingsStyle.Glyph.NEXT.draw(graphics, x + w - 20, y + (h - 16) / 2,
                     IntegrationSettingsStyle.SECONDARY);
             caption.draw(graphics, font, getMessage(), x + 28, textY, w - 49, ink, false);

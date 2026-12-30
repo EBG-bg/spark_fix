@@ -14,7 +14,6 @@ import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.Tooltip;
-import net.minecraft.client.gui.screens.PauseScreen;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.client.multiplayer.PlayerInfo;
@@ -79,12 +78,15 @@ final class CollectPlayers {
     private final ExecutorService skins = Executors.newFixedThreadPool(SKIN_WORKERS, Thread.ofPlatform().daemon().name("spark-fix-player-skin-", 1).factory());
     private final Set<SkinRequest> skinRequests = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final Map<String, Candidate> seen = new HashMap<>();
+    private final Map<UUID, Candidate> liveById = new HashMap<>();
+    private final Set<Candidate> pendingPlayers = new LinkedHashSet<>();
+    private long rosterScan;
     private final Map<String, CompletableFuture<List<CollectedSkinHistory.Entry>>> historyRequests = new HashMap<>();
     private final Map<String, SkinStatus> skinStates = new HashMap<>();
     private final java.util.concurrent.atomic.AtomicInteger diskQueued = new java.util.concurrent.atomic.AtomicInteger();
     private Set<UUID> online = Set.of();
     private final Set<StampWrite> stampWrites = new HashSet<>();
-    private final Set<CollectPlayersHeadOwners.Owner> observedHeads = new HashSet<>();
+    private final Map<CollectPlayersHeadOwners.Owner, CollectedPlayerStore.Player> observedHeads = new HashMap<>();
     private final Map<SkullKey, SkullJob> skullJobs = new LinkedHashMap<>(16, 0.75f, true);
     private final Set<String> seenInContainer = new HashSet<>();
     private final Set<String> containerHeads = new LinkedHashSet<>();
@@ -111,8 +113,7 @@ final class CollectPlayers {
     private String failedStamp;
     private boolean recycleFailed;
     private int ticks;
-    private int inFlight;
-    private boolean skullInFlight;
+    private final SkinQueue skinQueue = new SkinQueue();
     private boolean dirty;
     private boolean viewsDirty;
     private boolean viewsPending;
@@ -147,6 +148,7 @@ final class CollectPlayers {
     private int portraitIndex;
 
     static ModulePortrait modulePortrait(long cycle) {
+        if (SettingsContract.collectionReplaced()) return null;
         if (instance == null && SparkFixConfig.collectPlayersEnabled()) {
             var collector = get();
             var client = Minecraft.getInstance();
@@ -175,8 +177,9 @@ final class CollectPlayers {
         CollectPlayersHeadOwners.register();
         CollectedPlayerTextures.registerReloadListener();
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
-            if (instance == null && SparkFixConfig.collectPlayersEnabled()) get();
-            if (instance != null) instance.tick(client);
+            // One final tick releases the previous session when collection is switched off.
+            if (instance != null && instance.enabled) instance.tick(client);
+            else if (SparkFixConfig.collectPlayersEnabled()) get().tick(client);
         });
         ClientPlayConnectionEvents.DISCONNECT.register((listener, client) -> client.execute(() -> {
             if (instance != null && listener == instance.live) instance.setLive(null);
@@ -185,7 +188,6 @@ final class CollectPlayers {
             if (instance != null) instance.stop(client);
         });
         ScreenEvents.AFTER_INIT.register((client, screen, width, height) -> {
-            if (screen instanceof PauseScreen pause) PauseMenuTools.add(client, pause);
             if (screen instanceof AbstractContainerScreen<?> container && client.player != null
                     && container.getMenu() != client.player.inventoryMenu && SparkFixConfig.collectPlayersEnabled()) {
                 var collector = get();
@@ -417,27 +419,35 @@ final class CollectPlayers {
         boolean avatar = row != null && (row.head() != null || row.skullHead() != null || row.tab() != null || row.skullFace() != null);
         return new SkinStatus(original ? SkinPhase.READY : avatar ? SkinPhase.AVATAR_ONLY : SkinPhase.NAME_ONLY, original, null, 0);
     }
+    private boolean rateLimited(String key) {
+        var status = skinStates.get(key);
+        return status != null && "SKIN_RATE_LIMITED".equals(status.errorCode()) && status.retryAtMillis() > System.currentTimeMillis();
+    }
+
     boolean retrySkin(Minecraft client, String serverKey, String playerKey) {
         if (stopping || !SparkFixConfig.collectPlayersEnabled() || target == null
                 || !target.key().equals(serverKey) || recycled.contains(playerKey)) return false;
-        var status = skinStates.get(playerKey);
-        if (status != null && "SKIN_RATE_LIMITED".equals(status.errorCode()) && status.retryAtMillis() > System.currentTimeMillis()) return false;
+        if (rateLimited(playerKey)) return false;
         Candidate candidate = seen.get(playerKey);
         if (candidate == null) {
             var row = findView(playerKey);
             if (row == null || row.deleted()) return false;
             candidate = new Candidate(row.player(), null);
-            candidate.queued = false;
             seen.put(playerKey, candidate);
         }
         boolean queued = false;
-        if (!candidate.working && candidate.player.source() != CollectedPlayerStore.Source.HEAD) {
-            candidate.notBefore = 0; candidate.queued = true; queued = true;
+        if (!skinQueue.running.contains(candidate) && candidate.player.source() != CollectedPlayerStore.Source.HEAD) {
+            skinQueue.request(candidate, true);
+            queued = true;
         }
         var row = findView(playerKey);
         String headKey = row != null && row.headOwner() != null ? row.headOwner().key() : playerKey;
-        for (SkullJob job : skullJobs.values()) if ((job.player.key().equals(playerKey) || job.player.key().equals(headKey)) && !job.working) {
-            job.notBefore = 0; job.queued = true; queued = true;
+        for (SkullJob job : skullJobs.values()) {
+            String key = job.player.key();
+            if (job == skinQueue.activeHead || !key.equals(playerKey) && !key.equals(headKey) || rateLimited(key)) continue;
+            job.notBefore = 0;
+            skinQueue.heads.addFirst(job);
+            queued = true;
         }
         if (queued) { skinStates.put(playerKey, new SkinStatus(SkinPhase.QUEUED, skinStatus(playerKey).originalAvailable(), null, 0)); revision++; }
         return queued;
@@ -528,11 +538,11 @@ final class CollectPlayers {
         instance.skinEpoch++;
         instance.cancelSkinRequests();
         instance.skinStates.clear();
-        instance.skullJobs.clear();
+        instance.skinQueue.clear();
         for (Candidate candidate : instance.seen.values()) {
             candidate.rendered = null;
             candidate.notBefore = 0;
-            candidate.queued = candidate.player.source() != CollectedPlayerStore.Source.HEAD;
+            if (candidate.player.source() != CollectedPlayerStore.Source.HEAD) instance.skinQueue.request(candidate, false);
         }
         instance.revision++;
     }
@@ -595,16 +605,7 @@ final class CollectPlayers {
     }
     boolean recycleFailed() { return recycleFailed; }
     boolean stampPending(String serverKey, String key) { return stampWrites.contains(new StampWrite(serverKey, key)); }
-    int pendingSkins() {
-        int count = 0;
-        for (var candidate : seen.values()) {
-            if ((candidate.queued || candidate.working) && !recycled.contains(candidate.player.key())) count++;
-        }
-        for (var job : skullJobs.values()) {
-            if ((job.queued || job.working) && !recycled.contains(job.player.key())) count++;
-        }
-        return count;
-    }
+    int pendingSkins() { return skinQueue.pending(); }
     PingState ping() { return ping; }
 
     void open(Minecraft client) {
@@ -718,13 +719,15 @@ final class CollectPlayers {
         }));
         appearance = null;
         skinStates.clear();
+        skinQueue.clear();
         seen.clear();
+        liveById.clear();
+        pendingPlayers.clear();
         observedHeads.clear();
         seenInContainer.clear();
         containerHeads.clear();
         promptedContainerHeads.clear();
         pendingContainers.clear();
-        skullJobs.clear();
         setLive(null);
         showViews(prepareViews(List.of()));
         statusOnline = -1;
@@ -766,9 +769,7 @@ final class CollectPlayers {
         statusOnline = -1;
         statusSample = 0;
         revision++;
-        for (Candidate candidate : seen.values()) {
-            if (candidate.player.source() != CollectedPlayerStore.Source.HEAD && !candidate.hasSkin && !candidate.working) candidate.queued = true;
-        }
+        queueMissingSkins();
         // A just-selected vanilla list entry may already have completed the
         // exact same status request. LAN/direct entries need their own probe.
         if (data.state() == ServerData.State.SUCCESSFUL
@@ -780,6 +781,16 @@ final class CollectPlayers {
                 cancelProbe();
                 receiveStatus(client, response);
             });
+        }
+    }
+
+    private void queueMissingSkins() {
+        long now = System.nanoTime();
+        for (Candidate candidate : seen.values()) {
+            if (candidate.player.source() != CollectedPlayerStore.Source.HEAD && !candidate.hasSkin
+                    && !skinQueue.running.contains(candidate) && (candidate.notBefore == 0 || now - candidate.notBefore >= 0)) {
+                skinQueue.request(candidate, false);
+            }
         }
     }
 
@@ -818,7 +829,7 @@ final class CollectPlayers {
             if (++metricsTicks >= UPDATE_TICKS) {
                 metricsTicks = 0;
                 RuntimeMetrics.gauge("collection.disk_queue", diskQueued.get());
-                RuntimeMetrics.gauge("collection.skin_in_flight", inFlight);
+                RuntimeMetrics.gauge("collection.skin_in_flight", skinQueue.inFlight());
                 RuntimeMetrics.gauge("collection.pending_skins", pendingSkins());
                 RuntimeMetrics.gauge("collection.players", views.size());
                 CollectedPlayerTextures.updateMetrics();
@@ -827,7 +838,7 @@ final class CollectPlayers {
     }
 
     private void tickMeasured(Minecraft client) {
-        if (importInProgress) return;
+        if (stopping || importInProgress) return;
         if (containerPrompt != null && client.gui.screen() != containerPrompt.screen) removeContainerPrompt();
         if (!SparkFixConfig.collectPlayersEnabled()) {
             if (enabled) {
@@ -838,8 +849,9 @@ final class CollectPlayers {
                 setLive(null);
                 cancelProbe();
                 ping = PingState.IDLE;
-                for (Candidate candidate : seen.values()) candidate.queued = false;
-                skullJobs.clear();
+                skinQueue.clear();
+                lastMenu = null;
+                CollectPlayersHeadOwners.reset();
                 revision++;
             }
             enabled = false;
@@ -855,6 +867,7 @@ final class CollectPlayers {
         if (target == null) return;
         var menu = client.player == null ? null : client.player.containerMenu;
         if (menu != lastMenu) {
+            CollectPlayersHeadOwners.clearMenu();
             seenInContainer.clear();
             containerHeads.clear();
             promptedContainerHeads.clear();
@@ -863,10 +876,14 @@ final class CollectPlayers {
         lastMenu = menu;
         lastMenuState = menu == null ? 0 : menu.getStateId();
         boolean periodic = ++ticks >= UPDATE_TICKS;
-        if (!periodic && !containerChanged) return;
+        if (live != null && live != client.getConnection()) setLive(null);
+        if (periodic || containerChanged) observeChanges(client, periodic);
+        if (!storageFailed) startSkinJobs(client);
+    }
+
+    private void observeChanges(Minecraft client, boolean periodic) {
         // Frequent container packets should not repeatedly rescan the whole TAB roster.
         if (periodic) { ticks = 0; observeLive(client); }
-        else if (live != client.getConnection()) setLive(null);
         containerHeads.clear();
         long scanStarted = System.nanoTime();
         var headScan = live == null ? null : CollectPlayersHeadOwners.scanDetailed(client);
@@ -881,20 +898,22 @@ final class CollectPlayers {
         if (periodic && live != null) evaluateWishlist(client);
         refreshViews(client);
         maybePromptContainerStamps(client);
-        if (!storageFailed) startSkinJobs(client);
     }
 
     private List<CollectedHeadLocations.Sighting> observeHeads(CollectPlayersHeadOwners.Scan headScan, Minecraft client) {
         var sightings = new ArrayList<CollectedHeadLocations.Sighting>(headScan.heads().size());
         var sources = new java.util.IdentityHashMap<ResolvableProfile, CollectedSkullSkin.Source>();
-        var owners = new HashMap<CollectPlayersHeadOwners.Owner, CollectedPlayerStore.Player>();
         for (var found : headScan.heads()) {
             boolean container = found.place().kind() == CollectedHeadLocations.Kind.CONTAINER
                     || found.place().kind() == CollectedHeadLocations.Kind.UNKNOWN_CONTAINER;
-            var player = owners.computeIfAbsent(found.owner(), owner -> CollectedPlayerStore.Player.of(
-                    owner.uuid(), owner.name(), CollectedPlayerStore.Source.HEAD, null));
+            var player = observedHeads.computeIfAbsent(found.owner(), owner -> {
+                var observed = observe(owner.uuid(), owner.name(), CollectedPlayerStore.Source.HEAD, null, null);
+                // Ownership is a separate source even when TAB has already identified the same UUID.
+                if (observed.player.source() == CollectedPlayerStore.Source.HEAD) return observed.player;
+                return CollectedPlayerStore.Player.of(owner.uuid(), owner.name(), CollectedPlayerStore.Source.HEAD, null);
+            });
             if (!sources.containsKey(found.profile())) sources.put(found.profile(), CollectedSkullSkin.observe(client, found.profile()));
-            SkullJob job = observeHead(found.owner(), player, sources.get(found.profile()), container && found.owned());
+            SkullJob job = observeHead(player, sources.get(found.profile()), container && found.owned());
             if (job != null && found.owned() && !job.owned) {
                 job.owned = true;
                 if (job.skinKey != null) {
@@ -914,25 +933,75 @@ final class CollectPlayers {
         return sightings;
     }
 
+    /** Client-thread queues. Capturing textures stays on the client, fetching stays on the two workers. */
+    private final class SkinQueue {
+        final LinkedHashSet<Candidate> rendered = new LinkedHashSet<>();
+        final LinkedHashSet<Candidate> profiles = new LinkedHashSet<>();
+        final LinkedHashSet<Candidate> names = new LinkedHashSet<>();
+        final LinkedHashSet<SkullJob> heads = new LinkedHashSet<>();
+        final ArrayList<Candidate> running = new ArrayList<>(SKIN_WORKERS);
+        SkullJob activeHead;
+
+        void request(Candidate candidate, boolean manual) {
+            if (recycled.contains(candidate.player.key()) || rateLimited(candidate.player.key())) return;
+            candidate.notBefore = 0;
+            if (running.contains(candidate)) {
+                // A new texture arrived while the old one was being saved. Re-read only the latest.
+                candidate.repeat = true;
+                return;
+            }
+            if (manual || candidate.rendered != null) {
+                profiles.remove(candidate);
+                names.remove(candidate);
+                if (manual) rendered.addFirst(candidate);
+                else rendered.add(candidate);
+            } else if (candidate.profile != null) {
+                names.remove(candidate);
+                if (!rendered.contains(candidate)) profiles.add(candidate);
+            } else if (!rendered.contains(candidate) && !profiles.contains(candidate)) {
+                names.add(candidate);
+            }
+        }
+
+        Candidate next() {
+            if (!rendered.isEmpty()) return rendered.removeFirst();
+            if (!profiles.isEmpty()) return profiles.removeFirst();
+            return names.isEmpty() ? null : names.removeFirst();
+        }
+
+        int inFlight() { return running.size() + (activeHead == null ? 0 : 1); }
+
+        int pending() {
+            int count = rendered.size() + profiles.size() + names.size() + heads.size();
+            if (activeHead != null && !recycled.contains(activeHead.player.key()) && skullJobs.get(activeHead.key) == activeHead) count++;
+            for (int i = 0; i < running.size(); i++) {
+                var candidate = running.get(i);
+                String key = candidate.player.key();
+                if (!recycled.contains(key) && seen.get(key) == candidate) count++;
+            }
+            return count;
+        }
+
+        void clear() {
+            rendered.clear();
+            profiles.clear();
+            names.clear();
+            heads.clear();
+            skullJobs.clear();
+            // Cancelled workers still occupy their slots until their completion callbacks arrive.
+            for (Candidate candidate : running) candidate.repeat = false;
+        }
+    }
+
     private void startSkinJobs(Minecraft client) {
-        while (inFlight < SKIN_WORKERS) {
-            // Share the bounded pool, leaving a worker free for live skins when a head is queued.
-            if (!skullInFlight) {
-                SkullJob skull = null;
-                for (var job : skullJobs.values()) {
-                    if (job.queued && !recycled.contains(job.player.key())) { skull = job; break; }
-                }
-                if (skull != null) {
-                    lookupSkull(client, skull);
-                    continue;
-                }
-            }
-            Candidate next = null;
-            for (var candidate : seen.values()) {
-                if (candidate.working || !candidate.queued || recycled.contains(candidate.player.key())) continue;
-                if (candidate.rendered != null) { next = candidate; break; }
-                if (next == null || next.profile == null && candidate.profile != null) next = candidate;
-            }
+        // Limit submissions per tick even if a future completes inline during capture.
+        int slots = SKIN_WORKERS - skinQueue.inFlight();
+        if (slots > 0 && skinQueue.activeHead == null && !skinQueue.heads.isEmpty()) {
+            lookupSkull(client, skinQueue.heads.removeFirst());
+            slots--;
+        }
+        for (int i = 0; i < slots; i++) {
+            Candidate next = skinQueue.next();
             if (next == null) break;
             lookup(client, next);
         }
@@ -947,10 +1016,12 @@ final class CollectPlayers {
         }
         setLive(connection);
         long started = System.nanoTime();
-        var now = new HashSet<UUID>();
+        long scan = ++rosterScan;
+        int listed = 0;
         for (PlayerInfo info : connection.getListedOnlinePlayers()) {
             GameProfile profile = info.getProfile();
-            var tabName = CollectedDisplayText.read(client.gui.hud.getTabList().getNameForDisplay(info));
+            var label = client.gui.hud.getTabList().getNameForDisplay(info);
+            var tabName = CollectedDisplayText.readTab(label, profile.name());
             Candidate candidate = observe(profile.id(), profile.name(), CollectedPlayerStore.Source.TAB, profile, tabName);
             if (candidate == null) continue;
             if (!profile.equals(candidate.modelProfile)) {
@@ -958,15 +1029,17 @@ final class CollectPlayers {
                 candidate.suppliedModel = CollectedPlayerSkin.suppliedModel(profile);
             }
             candidate.skinModel = candidate.suppliedModel == null ? info.getSkin().model() : candidate.suppliedModel;
-            now.add(profile.id());
+            if (candidate.lastScan != scan) {
+                candidate.lastScan = scan;
+                listed++;
+            }
             if (storageFailed || recycled.contains(candidate.player.key())) continue;
             var texture = CollectedPlayerSkin.actualTexture(info);
             var rendered = CollectedPlayerSkin.observe(client, profile.id(), texture);
             if (rendered != null && !rendered.equals(candidate.rendered)) {
                 updateSkinKey(candidate, null);
                 candidate.rendered = rendered;
-                candidate.queued = true;
-                candidate.notBefore = 0;
+                skinQueue.request(candidate, false);
             } else if (rendered == null && candidate.rendered != null) {
                 candidate.rendered = null;
                 updateSkinKey(candidate, null);
@@ -975,8 +1048,10 @@ final class CollectPlayers {
                 captureTab(client, candidate, info, texture);
             }
         }
-        if (!now.equals(online)) {
-            online = Set.copyOf(now);
+        // New IDs extend the map before departures are pruned, also detecting one-for-one swaps.
+        if (listed != liveById.size() || listed != online.size()) {
+            if (listed != liveById.size()) liveById.values().removeIf(c -> c.lastScan != scan);
+            online = Set.copyOf(liveById.keySet());
             wishlistCheckedAt = 0;
             revision++;
         }
@@ -986,7 +1061,14 @@ final class CollectPlayers {
     private void setLive(ClientPacketListener listener) {
         if (live == listener) return;
         // Queued resource paths belong to this connection's resource pack, which can change on leave.
-        if (live != null) { skullJobs.clear(); skinEpoch++; cancelSkinRequests(); skinStates.clear(); }
+        if (live != null) {
+            skinEpoch++;
+            cancelSkinRequests();
+            skinQueue.clear();
+            skinStates.clear();
+            lastMenu = null;
+            for (Candidate candidate : seen.values()) candidate.rendered = null;
+        }
         live = listener;
         CollectPlayersHeadOwners.reset();
         locationScopes = Set.of(); locationSample = List.of(); locationsSavedAt = 0; selectedHeadLocation = null;
@@ -995,6 +1077,7 @@ final class CollectPlayers {
             var server = target;
             tracked("collection.wishlist_observe", () -> { CollectionWishlist.observe(store, server, List.of()); return null; });
         }
+        liveById.clear();
         online = Set.of();
         // Recheck reconnects; a player can have changed their skin between sessions.
         if (listener != null) for (Candidate candidate : seen.values()) { candidate.profile = null; candidate.currentSkinKey = null; }
@@ -1014,7 +1097,7 @@ final class CollectPlayers {
         if (wishlistPending || now - wishlistCheckedAt < 30_000) return;
         var players = new ArrayList<CollectionWishlist.Live>(online.size());
         for (UUID id : online) {
-            Candidate candidate = seen.get(id.toString());
+            Candidate candidate = liveById.get(id);
             if (candidate == null) continue;
             var player = candidate.player;
             players.add(new CollectionWishlist.Live(player.key(), player.name(), candidate.currentSkinKey));
@@ -1055,11 +1138,7 @@ final class CollectPlayers {
         }));
     }
 
-    private SkullJob observeHead(CollectPlayersHeadOwners.Owner owner, CollectedPlayerStore.Player player,
-                                CollectedSkullSkin.Source source, boolean inContainer) {
-        if (observedHeads.add(owner)) {
-            observe(owner.uuid(), owner.name(), CollectedPlayerStore.Source.HEAD, null, null);
-        }
+    private SkullJob observeHead(CollectedPlayerStore.Player player, CollectedSkullSkin.Source source, boolean inContainer) {
         if (inContainer) {
             containerHeads.add(player.key());
             if (seenInContainer.add(player.key())) {
@@ -1071,21 +1150,22 @@ final class CollectPlayers {
         var key = new SkullKey(player.key(), source);
         var previous = skullJobs.get(key);
         if (previous != null) {
-            if (previous.notBefore != 0 && System.nanoTime() - previous.notBefore >= 0 && !previous.working) {
+            if (previous.notBefore != 0 && System.nanoTime() - previous.notBefore >= 0 && previous != skinQueue.activeHead) {
                 previous.notBefore = 0;
-                previous.queued = true;
+                skinQueue.heads.add(previous);
                 revision++;
             }
             return previous;
         }
         if (skullJobs.size() >= MAX_SKULL_REQUESTS) {
-            var old = skullJobs.entrySet().stream().filter(entry -> !entry.getValue().queued && !entry.getValue().working)
+            var old = skullJobs.entrySet().stream().filter(entry -> !skinQueue.heads.contains(entry.getValue()) && entry.getValue() != skinQueue.activeHead)
                     .map(Map.Entry::getKey).findFirst().orElse(null);
             if (old == null) return null;
             skullJobs.remove(old);
         }
-        var job = new SkullJob(player, source);
+        var job = new SkullJob(player, key);
         skullJobs.put(key, job);
+        skinQueue.heads.add(job);
         revision++;
         return job;
     }
@@ -1094,9 +1174,8 @@ final class CollectPlayers {
         var server = target;
         long selection = targetVersion, epoch = skinEpoch, started = System.nanoTime();
         var player = job.player;
-        var request = CollectedSkullSkin.capture(client, job.source);
+        var request = CollectedSkullSkin.capture(client, job.key.source());
         var proxy = client.getProxy();
-        job.queued = false;
         revision++;
         if (request == null) {
             job.notBefore = System.nanoTime() + LOOKUP_RETRY;
@@ -1104,9 +1183,7 @@ final class CollectPlayers {
                     "SKIN_SOURCE_UNAVAILABLE", System.currentTimeMillis() + TimeUnit.NANOSECONDS.toMillis(LOOKUP_RETRY)));
             return;
         }
-        job.working = true;
-        skullInFlight = true;
-        inFlight++;
+        skinQueue.activeHead = job;
         skinStates.put(player.key(), new SkinStatus(SkinPhase.DOWNLOADING, skinStatus(player.key()).originalAvailable(), null, 0));
         var skinRequest = newSkinRequest(30);
         CompletableFuture.supplyAsync(() -> {
@@ -1131,9 +1208,7 @@ final class CollectPlayers {
                 return result;
             });
         }).whenComplete((result, failure) -> { finishSkinRequest(skinRequest); client.execute(() -> {
-            inFlight--;
-            skullInFlight = false;
-            job.working = false;
+            skinQueue.activeHead = null;
             RuntimeMetrics.record("collection.skull_lookup", started, failure != null);
             if (selection != targetVersion || epoch != skinEpoch) return;
             if (failure != null && !stopping) {
@@ -1155,17 +1230,15 @@ final class CollectPlayers {
 
     private static final class SkullJob {
         final CollectedPlayerStore.Player player;
-        final CollectedSkullSkin.Source source;
+        final SkullKey key;
         final String token = UUID.randomUUID().toString();
         volatile boolean owned;
         volatile String skinKey;
-        boolean queued = true;
-        boolean working;
         long notBefore;
 
-        SkullJob(CollectedPlayerStore.Player player, CollectedSkullSkin.Source source) {
+        SkullJob(CollectedPlayerStore.Player player, SkullKey key) {
             this.player = player;
-            this.source = source;
+            this.key = key;
         }
     }
 
@@ -1173,13 +1246,18 @@ final class CollectPlayers {
         String name = cleanName(rawName, 128, "");
         if (id != null && id.getMostSignificantBits() == 0 && id.getLeastSignificantBits() == 0) id = null;
         if (source == CollectedPlayerStore.Source.HEAD ? id == null && name.isEmpty() : id == null || name.isEmpty()) return null;
-        String key = CollectedPlayerStore.Player.keyFor(id, name);
-        var previous = seen.get(key);
+        var previous = profile == null ? null : liveById.get(id);
+        if (previous == null) {
+            previous = seen.get(CollectedPlayerStore.Player.keyFor(id, name));
+            if (profile != null && previous != null) liveById.put(id, previous);
+        }
         if (previous == null) {
             var player = CollectedPlayerStore.Player.of(id, name, source, tabName);
             var candidate = new Candidate(player, profile);
-            candidate.queued = source != CollectedPlayerStore.Source.HEAD;
+            if (source != CollectedPlayerStore.Source.HEAD) skinQueue.request(candidate, false);
             seen.put(player.key(), candidate);
+            if (profile != null) liveById.put(id, candidate);
+            pendingPlayers.add(candidate);
             dirty = true;
             return candidate;
         }
@@ -1187,15 +1265,15 @@ final class CollectPlayers {
         if (updated != previous.player) {
             if (!updated.name().equals(previous.player.name())) wishlistCheckedAt = 0;
             previous.player = updated;
+            pendingPlayers.add(previous);
             dirty = true;
         }
         if (profile != null && !profile.equals(previous.profile)) {
             updateSkinKey(previous, null);
             previous.profile = profile;
-            previous.queued = true;
-            previous.notBefore = 0;
+            skinQueue.request(previous, false);
         } else if (source != CollectedPlayerStore.Source.HEAD && previous.notBefore != 0 && System.nanoTime() - previous.notBefore >= 0) {
-            previous.queued = true;
+            skinQueue.request(previous, false);
         }
         return previous;
     }
@@ -1212,10 +1290,8 @@ final class CollectPlayers {
         var model = candidate.skinModel;
         var session = client.services().sessionService();
         var proxy = client.getProxy();
-        candidate.working = true;
+        skinQueue.running.add(candidate);
         skinStates.put(player.key(), new SkinStatus(SkinPhase.DOWNLOADING, candidate.hasSkin, null, 0));
-        candidate.queued = false;
-        inFlight++;
         revision++;
         var skinRequest = newSkinRequest(30);
         CompletableFuture.supplyAsync(() -> {
@@ -1250,10 +1326,15 @@ final class CollectPlayers {
                         "head:" + CollectedSkinHistory.pixelHash(result.skin()), result.sourceUrl());
             });
         }).whenComplete((saved, failure) -> { finishSkinRequest(skinRequest); client.execute(() -> {
-            inFlight--;
-            candidate.working = false;
+            skinQueue.running.remove(candidate);
+            boolean repeat = candidate.repeat;
+            candidate.repeat = false;
             RuntimeMetrics.record("collection.skin_lookup", started, failure != null || saved != null && saved.retry());
-            if (selection != targetVersion || epoch != skinEpoch) return;
+            if (selection != targetVersion || epoch != skinEpoch) {
+                // A reload can queue the new texture while the cancelled worker still holds the slot.
+                if (repeat) skinQueue.request(candidate, false);
+                return;
+            }
             if (saved != null) {
                 if (saved.skinKey() != null && Objects.equals(profile, candidate.profile)
                         && Objects.equals(observedTexture, candidate.rendered)) updateSkinKey(candidate, saved.skinKey());
@@ -1264,6 +1345,7 @@ final class CollectPlayers {
                         : candidate.hasTab ? SkinPhase.AVATAR_ONLY : SkinPhase.NAME_ONLY, saved.saved(),
                         saved.errorCode(), saved.retryAtMillis()));
             }
+            if (repeat) skinQueue.request(candidate, false);
             if (failure != null) skinStates.put(player.key(), new SkinStatus(SkinPhase.FAILED, candidate.hasSkin, "SKIN_SAVE_FAILED", 0));
             if (failure != null && !stopping) storageFailure(server, "Could not save collected skin for " + player.name(), failure);
             if (isTarget(server)) { viewsDirty = true; revision++; }
@@ -1429,12 +1511,7 @@ final class CollectPlayers {
             stampVersion++;
             viewsDirty = true;
             if (!deleted) {
-                skullJobs.values().removeIf(job -> !job.working && job.player.key().equals(player.key()));
-                Candidate candidate = seen.get(player.key());
-                if (candidate != null && candidate.player.source() != CollectedPlayerStore.Source.HEAD && !candidate.hasSkin) {
-                    candidate.queued = true;
-                    candidate.notBefore = 0;
-                }
+                skullJobs.values().removeIf(job -> job != skinQueue.activeHead && job.player.key().equals(player.key()));
             }
             refreshViews(client);
         }));
@@ -1443,19 +1520,19 @@ final class CollectPlayers {
     void retryStorage(Minecraft client) {
         if (target == null) return;
         storageFailed = false;
+        pendingPlayers.addAll(seen.values());
         dirty = true;
         revision++;
-        for (Candidate candidate : seen.values()) {
-            if (candidate.player.source() != CollectedPlayerStore.Source.HEAD && !candidate.hasSkin && !candidate.working) candidate.queued = true;
-        }
+        queueMissingSkins();
         flush(client);
     }
 
     private void flush(Minecraft client) {
         if (target == null || !dirty || storageFailed) return;
         var server = target;
-        List<CollectedPlayerStore.Player> names = new ArrayList<>(seen.size());
-        for (Candidate candidate : seen.values()) names.add(candidate.player);
+        List<CollectedPlayerStore.Player> names = new ArrayList<>(pendingPlayers.size());
+        for (Candidate candidate : pendingPlayers) names.add(candidate.player);
+        pendingPlayers.clear();
         var containers = Set.copyOf(pendingContainers);
         pendingContainers.clear();
         dirty = false;
@@ -1511,15 +1588,13 @@ final class CollectPlayers {
     private Map<String, String> containerCandidates(Set<String> owners) {
         if (owners.isEmpty() || storageFailed) return Map.of();
         var candidates = new LinkedHashMap<String, String>();
-        for (var view : views) {
+        for (String owner : owners) {
+            var view = displayViewsByKey.get(owner);
+            if (view == null || view.deleted() || promptedContainerHeads.contains(owner)) continue;
             var player = view.player();
-            if (view.deleted() || player.stamped() || player.ignored() || promptedContainerHeads.contains(player.key())
-                    || stampWrites.contains(new StampWrite(target.key(), player.key()))) continue;
-            if (owners.contains(player.key())) candidates.put(player.key(), player.key());
-            var head = view.headOwner();
-            if (head != null && owners.contains(head.key()) && !promptedContainerHeads.contains(head.key())) {
-                candidates.put(head.key(), player.key());
-            }
+            if (player.stamped() || player.ignored() || promptedContainerHeads.contains(player.key())
+                    || !stampWrites.isEmpty() && stampWrites.contains(new StampWrite(target.key(), player.key()))) continue;
+            candidates.put(owner, player.key());
         }
         return candidates;
     }
@@ -1615,7 +1690,23 @@ final class CollectPlayers {
         viewsByKey = index.byKey();
         displayViewsByKey = index.displayByKey();
         uniqueAccountsByName = index.byName();
-        recycled = index.recycled();
+        if (!recycled.equals(index.recycled())) {
+            var previous = recycled;
+            recycled = index.recycled();
+            if (!recycled.isEmpty()) {
+                skinQueue.rendered.removeIf(c -> recycled.contains(c.player.key()));
+                skinQueue.profiles.removeIf(c -> recycled.contains(c.player.key()));
+                skinQueue.names.removeIf(c -> recycled.contains(c.player.key()));
+                skinQueue.heads.removeIf(job -> recycled.contains(job.player.key()));
+            }
+            for (String key : previous) {
+                Candidate candidate = seen.get(key);
+                if (!recycled.contains(key) && candidate != null && !candidate.hasSkin
+                        && candidate.player.source() != CollectedPlayerStore.Source.HEAD) {
+                    skinQueue.request(candidate, false);
+                }
+            }
+        }
         portraits = index.portraits();
         portraitIndex = portraits.isEmpty() ? 0 : Math.floorMod(portraitIndex, portraits.size());
         revision++;
@@ -1808,8 +1899,8 @@ final class CollectPlayers {
         GameProfile modelProfile;
         PlayerModelType suppliedModel;
         CollectedPlayerSkin.Observed rendered;
-        boolean queued;
-        boolean working;
+        long lastScan;
+        boolean repeat;
         boolean hasSkin;
         boolean hasTab;
         boolean tabPending;

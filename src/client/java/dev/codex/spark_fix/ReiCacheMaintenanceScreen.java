@@ -24,7 +24,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 
 /** Cache inspection is read-only until Clean is clicked; all disk work is queued with the writer. */
-final class ReiCacheMaintenanceScreen extends Screen {
+final class ReiCacheMaintenanceScreen extends ThemedScreen {
     private enum Task { INSPECT, CLEAN }
     private record TextLine(FormattedCharSequence text, int color) { }
 
@@ -136,19 +136,19 @@ final class ReiCacheMaintenanceScreen extends Screen {
     private void rebuildLines() {
         lines.clear();
         if (stats != null) {
-            append(Component.translatable("rei_recipe_bridge.cache_maintenance.total", formatBytes(stats.totalBytes())), 0xFFFFFFFF);
+            append(Component.translatable("rei_recipe_bridge.cache_maintenance.total", formatBytes(stats.totalBytes())), IntegrationSettingsStyle.TITLE);
             append(Component.translatable("rei_recipe_bridge.cache_maintenance.reclaimable",
-                    formatBytes(stats.reclaimableBytes()), stats.reclaimableFiles()), IntegrationSettingsStyle.ACCENT);
-            if (stats.skippedServers() > 0) append(Component.translatable("rei_recipe_bridge.cache_maintenance.skipped", stats.skippedServers()), 0xFFFFD782);
-            if (stats.reclaimableFiles() == 0 && pending == null) append(Component.translatable("rei_recipe_bridge.cache_maintenance.nothing"), 0xFF83DFAC);
+                    formatBytes(stats.reclaimableBytes()), stats.reclaimableFiles()), IntegrationSettingsStyle.ACCENT_INK);
+            if (stats.skippedServers() > 0) append(Component.translatable("rei_recipe_bridge.cache_maintenance.skipped", stats.skippedServers()), IntegrationSettingsStyle.WARNING);
+            if (stats.reclaimableFiles() == 0 && pending == null) append(Component.translatable("rei_recipe_bridge.cache_maintenance.nothing"), IntegrationSettingsStyle.SUCCESS);
         }
-        if (notice != null) append(notice, 0xFF83DFAC);
+        if (notice != null) append(notice, IntegrationSettingsStyle.SUCCESS);
         if (pending != null) append(Component.translatable(task == Task.CLEAN
-                ? "rei_recipe_bridge.cache_maintenance.cleaning" : "rei_recipe_bridge.cache_maintenance.inspecting"), 0xFFAFCEF9);
-        if (error != null) append(error, 0xFFFF9999);
+                ? "rei_recipe_bridge.cache_maintenance.cleaning" : "rei_recipe_bridge.cache_maintenance.inspecting"), IntegrationSettingsStyle.ACCENT_INK);
+        if (error != null) append(error, IntegrationSettingsStyle.CONTROL_ERROR);
         List<String> problems = new ArrayList<>(cleanupProblems);
         if (stats != null) for (String problem : stats.problems()) if (!problems.contains(problem)) problems.add(problem);
-        for (String problem : problems) append(Component.literal(problem), 0xFFFFD782);
+        for (String problem : problems) append(Component.literal(problem), IntegrationSettingsStyle.WARNING);
         append(Component.translatable("rei_recipe_bridge.cache_maintenance.description"), IntegrationSettingsStyle.SECONDARY);
         maxScroll = Math.max(0, lines.size() * font.lineHeight - (viewportBottom - viewportTop));
         targetScroll = Math.clamp(targetScroll, 0, maxScroll);
@@ -223,8 +223,8 @@ final class ReiCacheMaintenanceScreen extends Screen {
         if (maxScroll > 0) {
             int x = panelLeft + panelWidth - 10, thumb = thumbHeight();
             int thumbY = viewportTop + (int) Math.round(scroll / maxScroll * (viewportBottom - viewportTop - thumb));
-            graphics.fill(x, viewportTop, x + 2, viewportBottom, 0x30FFFFFF);
-            IntegrationSettingsStyle.roundedRect(graphics, x - 1, thumbY, 4, thumb, 4, 0xBFFFFFFF);
+            graphics.fill(x, viewportTop, x + 2, viewportBottom, IntegrationSettingsStyle.SCROLL_TRACK);
+            IntegrationSettingsStyle.roundedRect(graphics, x - 1, thumbY, 4, thumb, 4, IntegrationSettingsStyle.SCROLL_THUMB);
         }
     }
     @Override public void onClose() { minecraft.setScreenAndShow(parent); }

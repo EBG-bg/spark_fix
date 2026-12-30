@@ -22,7 +22,7 @@ import java.util.Map;
 import java.util.Set;
 
 /** Independent palette UI; only the option's public getter/setter and default are reused. */
-final class LitematicaColorEditorScreen extends Screen {
+final class LitematicaColorEditorScreen extends ThemedScreen {
     private final Screen parent;
     private final Object option;
     private final int original;
@@ -69,13 +69,13 @@ final class LitematicaColorEditorScreen extends Screen {
         hex = addRenderableWidget(new EditBox(font, left + 5, previewY + (compact ? 25 : 30), leftWidth - 10,
                 compact ? 14 : 16,
                 Component.literal("HEX (#AARRGGBB)")));
-        hex.setBordered(false);
+        IntegrationSettingsStyle.textField(hex);
         hex.setMaxLength(9);
         hex.setTooltip(Tooltip.create(Component.translatable("config.spark_fix.litematica_color_hex_hint")));
         hex.setResponder(value -> {
             if (updating) return;
             if (color.parseHex(value)) { invalid.remove(hex); sync(hex); }
-            else { invalid.add(hex); hex.setTextColor(0xFFFF8F9A); done.active = false; }
+            else { invalid.add(hex); hex.setTextColor(IntegrationSettingsStyle.CONTROL_ERROR); done.active = false; }
         });
         int channelTop = compact ? 36 : 52;
         int rowHeight = Math.min(26, Math.max(10, (buttonY - 8 - channelTop - 18) / 6));
@@ -93,7 +93,7 @@ final class LitematicaColorEditorScreen extends Screen {
             EditBox input = addRenderableWidget(new EditBox(font, inputX,
                     y + (rowHeight - inputHeight) / 2, inputWidth, inputHeight,
                     Component.literal(channel.name())));
-            input.setBordered(false);
+            IntegrationSettingsStyle.textField(input);
             input.setMaxLength(8);
             input.setResponder(value -> {
                 if (updating) return;
@@ -103,7 +103,7 @@ final class LitematicaColorEditorScreen extends Screen {
                     sync(input);
                 } catch (IllegalArgumentException exception) {
                     invalid.add(input);
-                    input.setTextColor(0xFFFF8F9A);
+                    input.setTextColor(IntegrationSettingsStyle.CONTROL_ERROR);
                     done.active = false;
                 }
             });
@@ -132,10 +132,10 @@ final class LitematicaColorEditorScreen extends Screen {
             for (var entry : inputs.entrySet()) {
                 EditBox input = entry.getValue();
                 if (input != source) input.setValue(Long.toString(Math.round(color.get(entry.getKey()))));
-                input.setTextColor(0xFFF3F7FF);
+                input.setTextColor(IntegrationSettingsStyle.TITLE);
             }
             if (hex != source) hex.setValue(color.hex());
-            hex.setTextColor(0xFFF3F7FF);
+            hex.setTextColor(IntegrationSettingsStyle.TITLE);
             invalid.clear();
             for (ChannelSlider slider : sliders.values()) slider.sync();
             done.active = true;
@@ -150,8 +150,8 @@ final class LitematicaColorEditorScreen extends Screen {
         IntegrationSettingsStyle.title(graphics, font, title, panelLeft + 12, 22, panelWidth - 24);
         int left = panelLeft + 12;
         int swatchWidth = (leftWidth - 8) / 2;
-        graphics.text(font, Component.translatable("config.spark_fix.litematica_color_before"), left, previewY - 12, 0xFFE4EEFF, false);
-        graphics.text(font, Component.translatable("config.spark_fix.litematica_color_after"), left + swatchWidth + 8, previewY - 12, 0xFFE4EEFF, false);
+        graphics.text(font, Component.translatable("config.spark_fix.litematica_color_before"), left, previewY - 12, IntegrationSettingsStyle.MUTED, false);
+        graphics.text(font, Component.translatable("config.spark_fix.litematica_color_after"), left + swatchWidth + 8, previewY - 12, IntegrationSettingsStyle.MUTED, false);
         LitematicaColorButton.swatch(graphics, left, previewY, swatchWidth, 18, original);
         LitematicaColorButton.swatch(graphics, left + swatchWidth + 8, previewY, swatchWidth, 18, color.argb());
         IntegrationSettingsStyle.underline(graphics, hex, hex.isMouseOver(x, y), invalid.contains(hex));
@@ -159,7 +159,7 @@ final class LitematicaColorEditorScreen extends Screen {
             EditBox input = entry.getValue();
             IntegrationSettingsStyle.underline(graphics, input, input.isMouseOver(x, y), invalid.contains(input));
             graphics.text(font, Component.literal(entry.getKey().name()), sliders.get(entry.getKey()).getX() - 14,
-                    input.getY(), 0xFFE4EEFF, false);
+                    input.getY(), IntegrationSettingsStyle.MUTED, false);
         }
     }
 

@@ -52,8 +52,7 @@ public final class BackendOperations {
 
     public static String errorCode(Throwable failure) {
         failure = unwrap(failure);
-        return failure == null ? null : failure instanceof CollectionOperationException coded ? coded.code()
-                : failure instanceof SkinFetchException skin ? skin.code()
+        return failure == null ? null : failure instanceof BackendOperationException coded ? coded.code()
                 : failure instanceof java.net.UnknownHostException ? "SKIN_DNS_FAILED"
                 : failure instanceof java.net.SocketTimeoutException ? "SKIN_TIMEOUT" : failure.getClass().getSimpleName();
     }

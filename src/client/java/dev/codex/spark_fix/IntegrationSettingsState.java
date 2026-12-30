@@ -82,15 +82,15 @@ final class IntegrationSettingsState {
 
     void structureFinder(boolean value) { structureFinder = value; }
 
-    boolean collectPlayers() { return collectPlayers; }
+    boolean collectPlayers() { return collectPlayers && !SettingsContract.collectionReplaced(); }
 
-    void collectPlayers(boolean value) { collectPlayers = value; }
+    void collectPlayers(boolean value) { if (!SettingsContract.collectionReplaced()) collectPlayers = value; }
 
     boolean collectPlayersShowOriginalSkin() { return collectPlayersShowOriginalSkin; }
 
     void collectPlayersShowOriginalSkin(boolean value) { collectPlayersShowOriginalSkin = value; }
 
-    boolean anyEnabled() { return adofaigo || reiRecipeBridge || litematica || structureFinder || collectPlayers; }
+    boolean anyEnabled() { return adofaigo || reiRecipeBridge || litematica || structureFinder || collectPlayers(); }
 
     boolean structureFinderPendingRestart() {
         return isPendingRestart("structure_finder", this.structureFinder);

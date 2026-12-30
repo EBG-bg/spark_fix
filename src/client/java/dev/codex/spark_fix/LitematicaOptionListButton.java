@@ -49,8 +49,8 @@ final class LitematicaOptionListButton extends Button {
     }
 
     private void refresh() {
-        setMessage(Component.literal(LitematicaConfigDiscovery.optionListDisplayName(option)));
-        var tooltip = getMessage().copy();
+        var tooltip = Component.literal(LitematicaConfigDiscovery.optionListDisplayName(option));
+        setMessage(tooltip.copy().withColor(IntegrationSettingsStyle.TITLE));
         Component hover = LitematicaConfigDiscovery.optionListHover(option);
         if (!hover.getString().isBlank()) tooltip.append("\n").append(hover);
         tooltip.append("\n").append(Component.translatable("config.spark_fix.litematica_option_cycle_hint"));

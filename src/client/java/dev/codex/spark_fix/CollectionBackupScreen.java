@@ -33,7 +33,7 @@ import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 /** Full archive export, preview-before-import, and retention-based backup cleanup for Collect Players. */
-final class CollectionBackupScreen extends Screen {
+final class CollectionBackupScreen extends ThemedScreen {
     private static final DateTimeFormatter BACKUP_TIME = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss", Locale.ROOT)
             .withZone(ZoneId.systemDefault());
     private static final int[] KEEP_OPTIONS = {3, 5, 10};
@@ -58,7 +58,7 @@ final class CollectionBackupScreen extends Screen {
     private int panelLeft, panelWidth;
 
     CollectionBackupScreen(Screen parent, Runnable onImportedRefresh) {
-        super(Component.translatable("config.spark_fix.collect.backup.title"));
+        super(Component.translatable("config.spark_fix.collect.backup.title"), parent);
         this.parent = parent;
         this.onImportedRefresh = onImportedRefresh;
     }
@@ -175,7 +175,7 @@ final class CollectionBackupScreen extends Screen {
             target = dir.resolve(base + "-" + (suffix++) + ".zip");
         }
         status = Component.translatable("config.spark_fix.operation.running");
-        statusColor = IntegrationSettingsStyle.ACCENT;
+        statusColor = IntegrationSettingsStyle.ACCENT_INK;
         updateActionStates();
         collector.exportCollection(target).whenComplete((exported, error) -> minecraft.execute(() -> {
             if (minecraft.gui.screen() != this) return;
@@ -210,7 +210,7 @@ final class CollectionBackupScreen extends Screen {
         var request = new CollectionArchiveTransfer.PreviewRequest(archive);
         previewRequest = request;
         status = Component.translatable("config.spark_fix.operation.running");
-        statusColor = IntegrationSettingsStyle.ACCENT;
+        statusColor = IntegrationSettingsStyle.ACCENT_INK;
         updateActionStates();
         collector.previewImport(request).whenComplete((preview, error) -> minecraft.execute(() -> {
             if (request != previewRequest) return;
@@ -243,7 +243,7 @@ final class CollectionBackupScreen extends Screen {
         previewRequest = null;
         currentPreview = null;
         status = Component.translatable("config.spark_fix.operation.running");
-        statusColor = IntegrationSettingsStyle.ACCENT;
+        statusColor = IntegrationSettingsStyle.ACCENT_INK;
         var operation = collector.importCollection(minecraft, token);
         updateActionStates();
         operation.whenComplete((imported, error) -> minecraft.execute(() -> {
@@ -342,7 +342,7 @@ final class CollectionBackupScreen extends Screen {
         int limit = keepLimit();
         Path dir = backupDir();
         status = Component.translatable("config.spark_fix.operation.running");
-        statusColor = IntegrationSettingsStyle.ACCENT;
+        statusColor = IntegrationSettingsStyle.ACCENT_INK;
         updateActionStates();
         CompletableFuture.supplyAsync(() -> scanPrunePlan(dir, limit), Util.ioPool())
                 .whenComplete((plan, error) -> minecraft.execute(() -> {
@@ -381,7 +381,7 @@ final class CollectionBackupScreen extends Screen {
         if (pruning || currentPreview != null) return;
         pruning = true;
         status = Component.translatable("config.spark_fix.operation.running");
-        statusColor = IntegrationSettingsStyle.ACCENT;
+        statusColor = IntegrationSettingsStyle.ACCENT_INK;
         updateActionStates();
         CompletableFuture.supplyAsync(() -> deletePruneTargets(dir, plan), Util.ioPool())
                 .whenComplete((deletedCount, error) -> minecraft.execute(() -> {

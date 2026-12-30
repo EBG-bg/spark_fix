@@ -20,6 +20,7 @@ abstract class SettingsSlider extends AbstractSliderButton {
         var font = Minecraft.getInstance().font;
         boolean focused = active && (isHoveredOrFocused() || canChangeValue);
         int accent = !active ? IntegrationSettingsStyle.DISABLED
+                : IntegrationSettingsStyle.light() ? IntegrationSettingsStyle.ACCENT_INK
                 : focused ? IntegrationSettingsStyle.ACCENT_HOVER : IntegrationSettingsStyle.ACCENT;
         int left = getX() + HANDLE_WIDTH / 2;
         int right = Math.max(left, getRight() - HANDLE_WIDTH / 2);
@@ -27,7 +28,8 @@ abstract class SettingsSlider extends AbstractSliderButton {
         int y = getBottom() - 5;
         int labelY = getY() + Math.max(0, (getHeight() - 8 - font.lineHeight) / 2);
         caption.draw(graphics, font, getMessage(), getX(), labelY, getWidth(),
-                focused ? accent : active ? IntegrationSettingsStyle.TITLE : IntegrationSettingsStyle.DISABLED, true);
+                focused ? IntegrationSettingsStyle.ACCENT_INK
+                        : active ? IntegrationSettingsStyle.TITLE : IntegrationSettingsStyle.DISABLED, true);
         if (middle < right) graphics.fill(middle, y - 1, right, y + 1, IntegrationSettingsStyle.CONTROL_TRACK);
         if (middle > left) graphics.fill(left, y - 1, middle, y + 1, accent);
         drawMarks(graphics, y);

@@ -26,7 +26,7 @@ import java.util.concurrent.CompletionException;
 import static dev.codex.spark_fix.CollectPlayersScreen.text;
 
 /** Tag-chip editor for a collected player's personal display names and search aliases. */
-final class CollectPlayerAliasEditorScreen extends Screen {
+final class CollectPlayerAliasEditorScreen extends ThemedScreen {
     private static final int ROW_HEIGHT = 24;
     private static final Object MAIN_ENTRY = new Object();
     private static final Object ALIAS_ENTRY = new Object();
@@ -79,7 +79,7 @@ final class CollectPlayerAliasEditorScreen extends Screen {
     private int aliasLabelY;
 
     CollectPlayerAliasEditorScreen(Screen parent, String serverKey, CollectedPlayerStore.View view) {
-        super(text("alias_editor_title"));
+        super(text("alias_editor_title"), parent);
         this.parent = parent;
         this.serverKey = serverKey;
         this.player = view.player();
@@ -119,7 +119,7 @@ final class CollectPlayerAliasEditorScreen extends Screen {
         loadFailed = false;
         selectionExpired = false;
         status = Component.translatable("config.spark_fix.operation.running");
-        statusColor = IntegrationSettingsStyle.ACCENT;
+        statusColor = IntegrationSettingsStyle.ACCENT_INK;
         updateActionButtons();
         collector.playerNames(serverKey, player).whenComplete((names, error) -> minecraft.execute(() -> {
             if (generation != loadRequest || minecraft.gui.screen() != this) return;
@@ -272,7 +272,7 @@ final class CollectPlayerAliasEditorScreen extends Screen {
         Component hint = text(main ? "alias_main_input" : "alias_search_input");
         EditBox entry = input(cursorX, cursorY + 6, Math.max(1, right - cursorX - 2), entryText, hint, previousInputs.get(entryKey));
         String placeholder = IntegrationSettingsStyle.fit(font, hint.getString(), entry.getWidth());
-        entry.setHint(Component.literal(placeholder).withColor(0xB8C7DC));
+        entry.setHint(Component.literal(placeholder).withColor(IntegrationSettingsStyle.SECONDARY));
         entry.setResponder(value -> {
             if (main) {
                 pendingMainText = value;
@@ -309,7 +309,7 @@ final class CollectPlayerAliasEditorScreen extends Screen {
         EditBox input = input(x + 4, y + 7, Math.max(1, tagWidth - buttonReserve - 4), tag.text,
                 text(main ? "alias_main_label" : "alias_search_label"), previous);
         input.setTextColor(main ? IntegrationSettingsStyle.TITLE : IntegrationSettingsStyle.SECONDARY);
-        input.setHint(Component.translatable("config.spark_fix.litematica_tag_empty").withColor(0xB8C7DC));
+        input.setHint(Component.translatable("config.spark_fix.litematica_tag_empty").withColor(IntegrationSettingsStyle.SECONDARY));
         input.setResponder(value -> {
             tag.text = value;
             if (main) preview = null;
@@ -342,8 +342,7 @@ final class CollectPlayerAliasEditorScreen extends Screen {
                 }
             };
             input.setMaxLength(CollectionAliases.MAX_LENGTH);
-            input.setBordered(false);
-            input.setTextShadow(false);
+            IntegrationSettingsStyle.textField(input);
             input.setValue(value);
         } else {
             input.setPosition(x, y);
@@ -366,7 +365,7 @@ final class CollectPlayerAliasEditorScreen extends Screen {
 
             @Override
             protected int enabledColor() {
-                return icon == Icon.ADD ? IntegrationSettingsStyle.ACCENT : IntegrationSettingsStyle.SECONDARY;
+                return icon == Icon.ADD ? IntegrationSettingsStyle.ACCENT_INK : IntegrationSettingsStyle.SECONDARY;
             }
         };
         formWidgets.add(button);
@@ -509,7 +508,7 @@ final class CollectPlayerAliasEditorScreen extends Screen {
 
         saving = true;
         status = text("stamp_saving");
-        statusColor = IntegrationSettingsStyle.ACCENT;
+        statusColor = IntegrationSettingsStyle.ACCENT_INK;
         updateActionButtons();
         collector.setPlayerNames(serverKey, player, mains, aliases).whenComplete((saved, error) -> minecraft.execute(() -> {
             if (minecraft.gui.screen() != this) return;
@@ -575,11 +574,6 @@ final class CollectPlayerAliasEditorScreen extends Screen {
     @Override
     public void onClose() {
         if (!saving) minecraft.setScreenAndShow(parent);
-    }
-
-    @Override
-    public boolean isPauseScreen() {
-        return false;
     }
 
     @Override
@@ -741,8 +735,8 @@ final class CollectPlayerAliasEditorScreen extends Screen {
         if (y + 12 > viewportBottom || y + 13 + 11 * hint.size() <= viewportTop) return;
         int left = panelLeft + 14;
         if (y >= viewportTop) {
-            glyph.draw(graphics, left, y - 2, IntegrationSettingsStyle.ACCENT);
-            graphics.text(font, label, left + 20, y + 2, IntegrationSettingsStyle.ACCENT, false);
+            glyph.draw(graphics, left, y - 2, IntegrationSettingsStyle.ACCENT_INK);
+            graphics.text(font, label, left + 20, y + 2, IntegrationSettingsStyle.ACCENT_INK, false);
         }
         y += 14;
         for (var line : hint) {

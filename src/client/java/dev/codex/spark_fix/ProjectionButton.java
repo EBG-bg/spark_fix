@@ -32,7 +32,9 @@ public final class ProjectionButton extends AbstractWidget {
     @Override
     protected void extractWidgetRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
         float hover = hoverFade.sample(active && isHoveredOrFocused());
-        int fill = IntegrationSettingsStyle.blend(0x20344D61, 0xA0436D8B, hover);
+        int fill = IntegrationSettingsStyle.light()
+                ? IntegrationSettingsStyle.blend(IntegrationSettingsStyle.PANEL, IntegrationSettingsStyle.CONTROL_HOVER, hover)
+                : IntegrationSettingsStyle.blend(0x20344D61, 0xA0436D8B, hover);
         IntegrationSettingsStyle.roundedRect(graphics, getX(), getY(), getWidth(), getHeight(), 8, fill);
         IntegrationSettingsStyle.moduleToggleOutline(graphics, getX(), getY(), getWidth(), getHeight(), hover);
         int iconSize = Math.min(48, Math.max(32, getWidth() - 20));

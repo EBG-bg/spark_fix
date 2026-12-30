@@ -43,8 +43,7 @@ final class LitematicaNumericWidget extends AbstractWidget {
         minimum = LitematicaConfigDiscovery.number(option, integer ? "getMinIntegerValue" : "getMinDoubleValue");
         maximum = LitematicaConfigDiscovery.number(option, integer ? "getMaxIntegerValue" : "getMaxDoubleValue");
         input = new EditBox(font, 0, (20 - font.lineHeight) / 2, width, font.lineHeight + 2, getMessage());
-        input.setBordered(false);
-        input.setTextShadow(false);
+        IntegrationSettingsStyle.textField(input);
         input.setMaxLength(64);
         input.setValue(LitematicaConfigDiscovery.value(option));
         input.setResponder(this::edit);
@@ -126,7 +125,7 @@ final class LitematicaNumericWidget extends AbstractWidget {
             feedback = Component.translatable("config.spark_fix.litematica_numeric_adjusted", actual);
         }
         if (feedback != null) {
-            input.setTextColor(0xFFFFD782);
+            input.setTextColor(IntegrationSettingsStyle.WARNING);
             Minecraft client = Minecraft.getInstance();
             if (client != null && client.gui != null && client.gui.toastManager() != null) {
                 SystemToast.addOrUpdate(client.gui.toastManager(), INVALID_INPUT_TOAST,
@@ -158,7 +157,7 @@ final class LitematicaNumericWidget extends AbstractWidget {
         finally { syncing = false; }
         draftDirty = false;
         invalidDraft = false;
-        input.setTextColor(0xFFE0E0E0);
+        input.setTextColor(IntegrationSettingsStyle.TITLE);
         slider.sync();
     }
 

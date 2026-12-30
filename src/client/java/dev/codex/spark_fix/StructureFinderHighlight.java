@@ -9,13 +9,14 @@ import com.mojang.blaze3d.pipeline.DepthStencilState;
 import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.blaze3d.platform.CompareOp;
 import com.mojang.blaze3d.vertex.PoseStack;
+import it.unimi.dsi.fastutil.ints.IntArrays;
+import it.unimi.dsi.fastutil.ints.IntComparator;
+import it.unimi.dsi.fastutil.ints.IntHeaps;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.fabricmc.fabric.api.client.rendering.v1.FabricRenderState;
@@ -60,6 +61,9 @@ final class StructureFinderHighlight {
     private static List<StructureFinderResults.HighlightGroup> cachedGroups = List.of();
     private static List<Piece> cachedPieces = List.of();
     private static Map<Piece, Highlight> geometryCache = Map.of();
+    private static final FrameHighlights EMPTY = new FrameHighlights(List.of(), List.of());
+    private static final NearestPieces nearest = new NearestPieces();
+    private static final LongOpenHashSet labelled = new LongOpenHashSet(MAX_VISIBLE_LABELS);
     private static FrameHighlights lastFrameHighlights;
     private static Vec3 lastCameraPos;
     private static final Quaternionf LAST_CAMERA_ORIENTATION = new Quaternionf();
@@ -100,8 +104,7 @@ final class StructureFinderHighlight {
         if (cachedPieces.isEmpty()) {
             geometryCache = Map.of();
             lastFrameHighlights = null;
-            ((FabricRenderState) context.levelState()).setData(HIGHLIGHTS,
-                    new FrameHighlights(List.of(), List.of()));
+            ((FabricRenderState) context.levelState()).setData(HIGHLIGHTS, EMPTY);
             return;
         }
 
@@ -129,27 +132,31 @@ final class StructureFinderHighlight {
         lastHasFrustum = hasFrustum;
         LAST_CAMERA_ORIENTATION.set(ori.x(), ori.y(), ori.z(), ori.w());
 
-        List<NearbyHighlight> nearby = new ArrayList<>();
-        for (Piece piece : cachedPieces) {
-            AABB bounds = piece.detection().bounds();
+        nearest.clear();
+        for (int i = 0; i < cachedPieces.size(); i++) {
+            AABB bounds = cachedPieces.get(i).detection().bounds();
             double distanceSquared = bounds.distanceToSqr(camera);
-            if (distanceSquared > MAX_DISTANCE_SQUARED) continue;
+            if (distanceSquared > MAX_DISTANCE_SQUARED || !nearest.canEnter(distanceSquared)) continue;
             if (frustum != null && !frustum.isVisible(bounds)) continue;
-            nearby.add(new NearbyHighlight(piece, distanceSquared));
+            nearest.add(i, distanceSquared);
         }
-        nearby.sort(Comparator.comparingDouble(NearbyHighlight::distanceSquared));
-        List<Highlight> visible = new ArrayList<>(Math.min(nearby.size(), MAX_VISIBLE_PIECES));
+        nearest.sort();
+        if (lastFrameHighlights != null && nearest.matchesPrevious()) {
+            ((FabricRenderState) context.levelState()).setData(HIGHLIGHTS, lastFrameHighlights);
+            return;
+        }
+        nearest.remember();
+        List<Highlight> visible = new ArrayList<>(nearest.size);
         List<Highlight> labels = new ArrayList<>(MAX_VISIBLE_LABELS);
-        Set<Long> labelled = new HashSet<>();
-        Map<Piece, Highlight> nextGeometry = new HashMap<>(Math.min(nearby.size(), MAX_VISIBLE_PIECES) * 2);
-        for (NearbyHighlight candidate : nearby) {
-            if (visible.size() == MAX_VISIBLE_PIECES) break;
-            Piece piece = candidate.piece();
+        labelled.clear();
+        Map<Piece, Highlight> nextGeometry = HashMap.newHashMap(nearest.size);
+        for (int i = 0; i < nearest.size; i++) {
+            Piece piece = cachedPieces.get(nearest.index(i));
             Highlight highlight = geometryCache.get(piece);
             if (highlight == null) highlight = createHighlight(piece);
             visible.add(highlight);
             nextGeometry.put(piece, highlight);
-            if (labels.size() < MAX_VISIBLE_LABELS && candidate.distanceSquared() <= LABEL_DISTANCE_SQUARED
+            if (labels.size() < MAX_VISIBLE_LABELS && nearest.distance(i) <= LABEL_DISTANCE_SQUARED
                     && labelled.add(piece.groupId())) labels.add(highlight);
         }
         // Bound cached voxel geometry too: far-away remembered pieces cost no
@@ -232,6 +239,60 @@ final class StructureFinderHighlight {
 
     private record Piece(long groupId, StructureFinder.Detection detection) {}
     private record Highlight(int x, int y, int z, AABB bounds, VoxelShape outline, int color, Component label, int labelWidth) {}
-    private record NearbyHighlight(Piece piece, double distanceSquared) {}
+    /** Extraction-thread scratch. Only indices survive a frame, never pieces or world references. */
+    static final class NearestPieces {
+        private final int[] indices = new int[MAX_VISIBLE_PIECES];
+        private final double[] distances = new double[MAX_VISIBLE_PIECES];
+        private final int[] order = new int[MAX_VISIBLE_PIECES];
+        private final int[] previous = new int[MAX_VISIBLE_PIECES];
+        private final IntComparator nearestFirst = (a, b) -> {
+            int distance = Double.compare(distances[a], distances[b]);
+            return distance != 0 ? distance : Integer.compare(indices[a], indices[b]);
+        };
+        private final IntComparator farthestFirst = (a, b) -> nearestFirst.compare(b, a);
+        private int previousSize, size;
+
+        void clear() { size = 0; }
+
+        // Pieces arrive in source order. A later equal-distance piece never displaces an earlier one.
+        boolean canEnter(double distance) {
+            return size < MAX_VISIBLE_PIECES || distance < distances[order[0]];
+        }
+
+        void add(int index, double distance) {
+            if (size < MAX_VISIBLE_PIECES) {
+                indices[size] = index;
+                distances[size] = distance;
+                order[size] = size;
+                if (++size == MAX_VISIBLE_PIECES) IntHeaps.makeHeap(order, size, farthestFirst);
+            } else {
+                int farthest = order[0];
+                indices[farthest] = index;
+                distances[farthest] = distance;
+                IntHeaps.downHeap(order, size, 0, farthestFirst);
+            }
+        }
+
+        void sort() { if (size > 1) IntArrays.quickSort(order, 0, size, nearestFirst); }
+        int index(int rank) { return indices[order[rank]]; }
+        double distance(int rank) { return distances[order[rank]]; }
+
+        // Crossing the label radius changes the frame even when the piece ordering stays the same.
+        private int frameKey(int rank) {
+            return distance(rank) <= LABEL_DISTANCE_SQUARED ? index(rank) : ~index(rank);
+        }
+
+        boolean matchesPrevious() {
+            if (previousSize != size) return false;
+            for (int i = 0; i < size; i++) if (previous[i] != frameKey(i)) return false;
+            return true;
+        }
+
+        void remember() {
+            previousSize = size;
+            for (int i = 0; i < size; i++) previous[i] = frameKey(i);
+        }
+    }
+
     private record FrameHighlights(List<Highlight> pieces, List<Highlight> labels) {}
 }

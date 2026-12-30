@@ -27,7 +27,7 @@ final class PatchMonitorScreen extends SettingsListScreen {
     private List<net.minecraft.util.FormattedCharSequence> subtitle;
     private final List<PatchRow> catalog = new ArrayList<>();
     private Component emptyMessage = Component.empty();
-    private int refreshTicks, copiedTicks;
+    private int hookRevision, copiedTicks;
     private EditBox search;
     private Button copy;
 
@@ -92,10 +92,10 @@ final class PatchMonitorScreen extends SettingsListScreen {
         }
     }
 
-    private void refresh() { refresh(PatchMonitor.snapshot()); }
-
-    private void refresh(List<PatchMonitor.Report> latest) {
-        reports = latest;
+    private void refresh() {
+        // Capture the version first so a class loaded during snapshot() is picked up next tick.
+        hookRevision = PatchHooks.revision();
+        reports = PatchMonitor.snapshot();
         catalog.clear();
         for (var report : reports) catalog.add(new PatchRow(report));
         rebuildRows();
@@ -116,28 +116,25 @@ final class PatchMonitorScreen extends SettingsListScreen {
     @Override public void tick() {
         super.tick();
         if (copiedTicks > 0 && --copiedTicks == 0) copy.setMessage(copyLabel);
-        if (++refreshTicks >= 20) {
-            refreshTicks = 0;
-            List<PatchMonitor.Report> latest = PatchMonitor.snapshot();
-            if (!latest.equals(reports)) refresh(latest);
-        }
+        if (hookRevision != PatchHooks.revision()) refresh();
     }
 
     private void rebuildRows() {
         String focusedId = getFocused() instanceof PatchRow row ? row.report.patch().id() : null;
         for (PatchRow row : rows) removeWidget(row);
         rows.clear();
-        String[] terms = query.strip().toLowerCase(Locale.ROOT).split("\\s+");
+        String[] terms = query.isBlank() ? new String[0] : query.strip().toLowerCase(Locale.ROOT).split("\\s+");
         int offset = 0;
         int attention = 0;
         for (PatchRow row : catalog) {
             var report = row.report;
-            if (report.state().needsAttention()) attention++;
-            else if (attentionOnly) continue;
+            boolean flagged = report.state().needsAttention();
+            if (attentionOnly && !flagged) continue;
             String text = row.searchText;
             boolean matches = true;
             for (String term : terms) if (!text.contains(term)) { matches = false; break; }
             if (!matches) continue;
+            if (flagged) attention++;
             row.offset = offset;
             rows.add(row);
             addWidget(row);
@@ -146,7 +143,7 @@ final class PatchMonitorScreen extends SettingsListScreen {
         }
         if (focusedId != null && getFocused() == null) setFocused(search);
         count = IntegrationSettingsStyle.fit(font, text("count", rows.size(), reports.size(), attention).getString(), panelWidth - 28);
-        emptyMessage = text(attentionOnly && attention == 0 ? "empty_attention" : "empty");
+        emptyMessage = text(attentionOnly && terms.length == 0 ? "empty_attention" : "empty");
         layoutRows(offset - 6);
     }
 
@@ -235,9 +232,15 @@ final class PatchMonitorScreen extends SettingsListScreen {
         }
 
         private void drawBadge(GuiGraphicsExtractor graphics, int x, int y) {
-            int color = report.state().color;
+            int color = switch (report.state()) {
+                case LOADED, READY -> IntegrationSettingsStyle.SUCCESS;
+                case WAITING -> IntegrationSettingsStyle.ACCENT_INK;
+                case PARTIAL, UNSUPPORTED -> IntegrationSettingsStyle.WARNING;
+                case UNMATCHED -> IntegrationSettingsStyle.CONTROL_ERROR;
+                case ABSENT, DISABLED, SKIPPED -> IntegrationSettingsStyle.SECONDARY;
+            };
             IntegrationSettingsStyle.roundedRect(graphics, x, y - 2, badgeWidth, font.lineHeight + 4,
-                    4, (color & 0xFFFFFF) | 0x24000000);
+                    4, IntegrationSettingsStyle.light() ? (color & 0xFFFFFF) | 0x19000000 : 0x52121F38);
             graphics.text(font, stateLabel, x + 4, y, color, false);
         }
     }

@@ -7,6 +7,7 @@ import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.locale.Language;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.util.FormattedCharSequence;
@@ -20,9 +21,12 @@ final class StructureFinderProgressHud {
     private static final int EDGE_MARGIN = 8;
     private static boolean registered;
     private static StructureFinder.ScanStage labelStage;
-    private static int labelCompleted, labelTotal, labelPercent, labelWidth;
+    private static int labelCompleted, labelTotal, labelPercent, labelFailed, labelWidth;
     private static Font labelFont;
+    private static Language labelLanguage;
+    private static boolean labelUnicode, labelJapaneseVariants;
     private static List<FormattedCharSequence> labelLines = List.of();
+    private static int[] lineWidths = new int[0];
 
     private StructureFinderProgressHud() {}
 
@@ -38,8 +42,13 @@ final class StructureFinderProgressHud {
         long now = System.nanoTime();
         StructureFinder.ScanProgress progress = StructureFinder.scanProgress();
         Frame frame = ANIMATION.update(progress, now);
-        if (client.level == null || client.player == null
-                || client.gui.hud.isHidden() || frame.opacity < 0.02f) return;
+        if (client.level == null || client.player == null || client.gui.hud.isHidden()) return;
+        var book = StructureFinder.exploration();
+        var target = book == null ? null : book.target();
+        if (target != null && client.gui.screen() == null && !client.getDebugOverlay().showDebugScreen()) {
+            StructureDirectionHud.draw(graphics, client, target);
+        }
+        if (frame.opacity < 0.02f) return;
         int hotbarRight = graphics.guiWidth() / 2 + 91;
         int cornerWidth = graphics.guiWidth() - hotbarRight - EDGE_MARGIN * 2;
         boolean fitsCorner = cornerWidth >= 72;
@@ -47,43 +56,16 @@ final class StructureFinderProgressHud {
         if (width <= 0) return;
         int right = graphics.guiWidth() - EDGE_MARGIN;
         int left = right - width;
-        int percent = progress.stage() == StructureFinder.ScanStage.COMPLETE ? 100
-                : Math.min(99, (int) (progress.fraction() * 100));
-        if (labelStage != progress.stage() || labelCompleted != progress.completed()
-                || labelTotal != progress.total() || labelPercent != percent || labelWidth != width
-                || labelFont != client.font) {
-            Component label = switch (progress.stage()) {
-                case LOADING -> Component.translatable("hud.spark_fix.structure_finder.loading");
-                case PREPARING -> Component.translatable("hud.spark_fix.structure_finder.preparing");
-                case PAUSED -> Component.translatable("hud.spark_fix.structure_finder.paused",
-                        progress.completed(), progress.total());
-                case RETRYING -> Component.translatable("hud.spark_fix.structure_finder.retrying",
-                        progress.completed(), progress.total());
-                case PARTIAL -> Component.translatable("hud.spark_fix.structure_finder.partial",
-                        progress.completed(), progress.total(), StructureFinder.failedChunks());
-                case COMPLETE -> Component.translatable("hud.spark_fix.structure_finder.complete",
-                        progress.total(), progress.total());
-                case FAILED -> Component.translatable("gui.spark_fix.structure_finder.load_failed");
-                default -> Component.translatable("hud.spark_fix.structure_finder.progress",
-                        progress.completed(), progress.total(), percent);
-            };
-            labelLines = client.font.split(label, width);
-            labelStage = progress.stage();
-            labelCompleted = progress.completed();
-            labelTotal = progress.total();
-            labelPercent = percent;
-            labelWidth = width;
-            labelFont = client.font;
-        }
+        updateLabel(client, progress, width);
         // Wrap the label within the bottom-right space beside the centered hotbar.
         int bottomMargin = fitsCorner ? EDGE_MARGIN : 58;
         int textHeight = labelLines.size() * client.font.lineHeight;
         int top = Math.max(textHeight + 4, graphics.guiHeight() - bottomMargin - BAR_HEIGHT);
         top = Math.min(top, Math.max(0, graphics.guiHeight() - EDGE_MARGIN - BAR_HEIGHT));
         int textY = Math.max(0, top - textHeight - 4);
-        for (var line : labelLines) {
-            graphics.text(client.font, line, right - client.font.width(line),
-                    textY, fade(0xFFFFFFFF, frame.opacity), true);
+        int textColor = fade(0xFFFFFFFF, frame.opacity);
+        for (int i = 0; i < labelLines.size(); i++) {
+            graphics.text(client.font, labelLines.get(i), right - lineWidths[i], textY, textColor, true);
             textY += client.font.lineHeight;
         }
         IntegrationSettingsStyle.roundedRect(graphics, left, top, width, BAR_HEIGHT, 2,
@@ -102,6 +84,48 @@ final class StructureFinderProgressHud {
             int filled = (int) Math.round(width * frame.fraction);
             IntegrationSettingsStyle.roundedRect(graphics, left, top, filled, BAR_HEIGHT, 2, fade(color, frame.opacity));
         }
+    }
+
+    private static void updateLabel(Minecraft client, StructureFinder.ScanProgress progress, int width) {
+        var stage = progress.stage();
+        int percent = stage == StructureFinder.ScanStage.SCANNING ? Math.min(99, (int) (progress.fraction() * 100)) : 0;
+        int failed = stage == StructureFinder.ScanStage.PARTIAL ? StructureFinder.failedChunks() : 0;
+        var language = Language.getInstance();
+        boolean unicode = client.options.forceUnicodeFont().get();
+        boolean japanese = client.options.japaneseGlyphVariants().get();
+        if (labelStage == stage && labelCompleted == progress.completed() && labelTotal == progress.total()
+                && labelPercent == percent && labelFailed == failed && labelWidth == width
+                && labelFont == client.font && labelLanguage == language
+                && labelUnicode == unicode && labelJapaneseVariants == japanese) return;
+
+        Component label = switch (stage) {
+            case LOADING -> Component.translatable("hud.spark_fix.structure_finder.loading");
+            case PREPARING -> Component.translatable("hud.spark_fix.structure_finder.preparing");
+            case PAUSED -> Component.translatable("hud.spark_fix.structure_finder.paused",
+                    progress.completed(), progress.total());
+            case RETRYING -> Component.translatable("hud.spark_fix.structure_finder.retrying",
+                    progress.completed(), progress.total());
+            case PARTIAL -> Component.translatable("hud.spark_fix.structure_finder.partial",
+                    progress.completed(), progress.total(), failed);
+            case COMPLETE -> Component.translatable("hud.spark_fix.structure_finder.complete",
+                    progress.total(), progress.total());
+            case FAILED -> Component.translatable("gui.spark_fix.structure_finder.load_failed");
+            default -> Component.translatable("hud.spark_fix.structure_finder.progress",
+                    progress.completed(), progress.total(), percent);
+        };
+        labelLines = client.font.split(label, width);
+        if (lineWidths.length < labelLines.size()) lineWidths = new int[labelLines.size()];
+        for (int i = 0; i < labelLines.size(); i++) lineWidths[i] = client.font.width(labelLines.get(i));
+        labelStage = stage;
+        labelCompleted = progress.completed();
+        labelTotal = progress.total();
+        labelPercent = percent;
+        labelFailed = failed;
+        labelWidth = width;
+        labelFont = client.font;
+        labelLanguage = language;
+        labelUnicode = unicode;
+        labelJapaneseVariants = japanese;
     }
 
     private static int fade(int color, float opacity) {

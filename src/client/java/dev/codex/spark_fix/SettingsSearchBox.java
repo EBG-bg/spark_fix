@@ -30,8 +30,7 @@ class SettingsSearchBox extends EditBox {
         this.font = font;
         this.label = label;
         this.hint = hint.equals(label) ? label : hint;
-        setBordered(false);
-        setTextShadow(false);
+        IntegrationSettingsStyle.textField(this);
         setHint(Component.empty());
     }
 
@@ -71,7 +70,7 @@ class SettingsSearchBox extends EditBox {
         float labelScale = 1f - (1f - FLOAT_SCALE) * progress;
         int labelColor = invalid
                 ? IntegrationSettingsStyle.CONTROL_ERROR
-                : IntegrationSettingsStyle.blend(IntegrationSettingsStyle.SECONDARY, IntegrationSettingsStyle.ACCENT, focus);
+                : IntegrationSettingsStyle.blend(IntegrationSettingsStyle.SECONDARY, IntegrationSettingsStyle.ACCENT_INK, focus);
 
         if (hint == label) {
             drawLabel(graphics, label, labelY, labelScale, labelColor);
@@ -93,16 +92,15 @@ class SettingsSearchBox extends EditBox {
     private void drawLabel(GuiGraphicsExtractor graphics, Component text, float y, float scale, int color) {
         if ((color >>> 24) < 4) return;
         int maxWidth = Math.round(getInnerWidth() / scale);
-        String visible = (text == label ? labelText : hintText).fitText(font, text, maxWidth);
-        if (visible.isEmpty()) return;
+        var caption = text == label ? labelText : hintText;
         if (scale == 1f) {
-            graphics.text(font, visible, getX(), Math.round(y), color, false);
+            caption.draw(graphics, font, text, getX(), Math.round(y), maxWidth, color, false);
             return;
         }
         graphics.pose().pushMatrix();
         graphics.pose().translate(getX(), y);
         graphics.pose().scale(scale, scale);
-        graphics.text(font, visible, 0, 0, color, false);
+        caption.draw(graphics, font, text, 0, 0, maxWidth, color, false);
         graphics.pose().popMatrix();
     }
 }

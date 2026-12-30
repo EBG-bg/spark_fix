@@ -20,10 +20,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /** Dependency-free layout; ordinary buttons retain the active resource pack's style. */
-class VanillaIntegrationSettingsScreen extends Screen {
-    private static final int MODULE_CARD = 0xA538526A;
-    private static final int MODULE_CARD_HOVER = 0xC64D708C;
-    private static final int DETAIL_CARD = 0x96364F66;
+class VanillaIntegrationSettingsScreen extends ThemedScreen {
     private static final Identifier ADOFAIGO_ICON = Identifier.fromNamespaceAndPath("adofaigo", "icon.png");
     private static final Identifier REI_BRIDGE_ICON = Identifier.fromNamespaceAndPath("rei_recipe_bridge", "icon.png");
     private static final Identifier LITEMATICA_ICON = Identifier.fromNamespaceAndPath("litematica", "icon.png");
@@ -121,16 +118,24 @@ class VanillaIntegrationSettingsScreen extends Screen {
                     rebuildRequested = true;
                 });
         if (state.structureFinder() && structureFinderExpanded) y = structureFinderDetails(y);
-        y = module(CollectPlayers.NAME, "config.spark_fix.collect_players_summary", state.collectPlayers(),
-                false, collectPlayersExpanded, y, () -> {
-                    collectPlayersExpanded = !collectPlayersExpanded;
-                    rebuildRequested = true;
-                }, () -> {
-                    state.collectPlayers(!state.collectPlayers());
-                    collectPlayersExpanded = state.collectPlayers();
-                    rebuildRequested = true;
-                });
-        if (state.collectPlayers() && collectPlayersExpanded) y = collectPlayersDetails(y);
+        if (SettingsContract.collectionReplaced()) {
+            int lines = text(Component.translatable("config.spark_fix.collect_players_replaced"),
+                    left + 30, y + 14, panelWidth - 60, IntegrationSettingsStyle.TITLE);
+            int h = lines + 28;
+            cards.add(new Card(y, h, IntegrationSettingsStyle.MODULE_CARD, null, null, null, null, null));
+            y += h + 6;
+        } else {
+            y = module(CollectPlayers.NAME, "config.spark_fix.collect_players_summary", state.collectPlayers(),
+                    false, collectPlayersExpanded, y, () -> {
+                        collectPlayersExpanded = !collectPlayersExpanded;
+                        rebuildRequested = true;
+                    }, () -> {
+                        state.collectPlayers(!state.collectPlayers());
+                        collectPlayersExpanded = state.collectPlayers();
+                        rebuildRequested = true;
+                    });
+            if (state.collectPlayers() && collectPlayersExpanded) y = collectPlayersDetails(y);
+        }
         if (!state.anyEnabled()) {
             y += text(Component.translatable("config.spark_fix.disabled_until_enabled"),
                     left + 24, y, panelWidth - 48, IntegrationSettingsStyle.MUTED) + 8;
@@ -182,17 +187,16 @@ class VanillaIntegrationSettingsScreen extends Screen {
         int h = bodyHeight + (compact ? 48 : 18);
         if (pending) {
             h += text(Component.translatable("config.spark_fix.restart_required"), left + 24,
-                    y + h - 2, panelWidth - 48, 0xFFFFD782) + 6;
+                    y + h - 2, panelWidth - 48, IntegrationSettingsStyle.WARNING) + 6;
         }
-        cards.add(new Card(y, h, MODULE_CARD, selected ? fold : null, enable,
+        cards.add(new Card(y, h, IntegrationSettingsStyle.MODULE_CARD, selected ? fold : null, enable,
                 name.equals("adofaigo") ? adofaigoCardFade : name.equals("Litematica") ? litematicaCardFade
                         : name.equals("Structure Finder") ? structureFinderCardFade
                         : name.equals(CollectPlayers.NAME) ? collectPlayersCardFade : reiCardFade,
                 name.equals("adofaigo") ? ADOFAIGO_ICON : name.equals("Litematica")
                         ? state.litematicaInstalled() ? LITEMATICA_ICON : null
-                        : name.equals("Structure Finder") ? null
-                        : name.equals(CollectPlayers.NAME) ? CollectPlayers.MODULE_ICON : REI_BRIDGE_ICON,
-                name.equals("Structure Finder")));
+                        : name.equals("Structure Finder") || name.equals(CollectPlayers.NAME) ? null : REI_BRIDGE_ICON,
+                name));
         return y + h + 6;
     }
 
@@ -208,7 +212,7 @@ class VanillaIntegrationSettingsScreen extends Screen {
                 });
         h += text(Component.translatable("config.spark_fix.collect_players_help"), left + 24, y + h,
                 panelWidth - 48, IntegrationSettingsStyle.MUTED) + 8;
-        cards.add(new Card(y, h, DETAIL_CARD, null, null, null, null, false));
+        cards.add(new Card(y, h, IntegrationSettingsStyle.DETAIL_CARD, null, null, null, null, null));
         return y + h + 9;
     }
 
@@ -221,7 +225,7 @@ class VanillaIntegrationSettingsScreen extends Screen {
         } else {
             h += addReiSettings(y + h);
         }
-        cards.add(new Card(y, h, DETAIL_CARD, null, null, null, null, false));
+        cards.add(new Card(y, h, IntegrationSettingsStyle.DETAIL_CARD, null, null, null, null, null));
         return y + h + 9;
     }
 
@@ -238,7 +242,7 @@ class VanillaIntegrationSettingsScreen extends Screen {
                     () -> saveThen(() -> minecraft.setScreenAndShow(IntegrationSettingsRouter.createLitematica(this))));
             h += open.getHeight() + 10;
         }
-        cards.add(new Card(y, h, DETAIL_CARD, null, null, null, null, false));
+        cards.add(new Card(y, h, IntegrationSettingsStyle.DETAIL_CARD, null, null, null, null, null));
         return y + h + 9;
     }
 
@@ -253,7 +257,7 @@ class VanillaIntegrationSettingsScreen extends Screen {
                     () -> saveThen(() -> minecraft.setScreenAndShow(new StructureFinderScreen(this))));
             h += open.getHeight() + 10;
         }
-        cards.add(new Card(y, h, DETAIL_CARD, null, null, null, null, false));
+        cards.add(new Card(y, h, IntegrationSettingsStyle.DETAIL_CARD, null, null, null, null, null));
         return y + h + 9;
     }
 
@@ -300,7 +304,7 @@ class VanillaIntegrationSettingsScreen extends Screen {
         ReiInlineSettings settings = state.reiSettings();
         if (settings == null) {
             return text(Component.translatable("config.spark_fix.rei_settings_failed"),
-                    left + 24, y, panelWidth - 48, 0xFFFFD782) + 10;
+                    left + 24, y, panelWidth - 48, IntegrationSettingsStyle.WARNING) + 10;
         }
         int start = y;
         y += reiToggle("rei_recipe_bridge.vanilla_toggle", settings.provideVanilla(), y, () -> {
@@ -445,15 +449,15 @@ class VanillaIntegrationSettingsScreen extends Screen {
                     && mouseY >= y && mouseY < y + card.height();
             IntegrationSettingsStyle.roundedRect(graphics, left + 14, y, panelWidth - 28,
                     card.height(), 8, card.fade() == null ? card.color() : IntegrationSettingsStyle.blend(
-                            card.color(), MODULE_CARD_HOVER, card.fade().sample(hovered)));
+                            card.color(), IntegrationSettingsStyle.MODULE_CARD_HOVER, card.fade().sample(hovered)));
             if (card.enable() == null) continue;
             if (card.fold() != null) graphics.fill(left + 15, y + 9, left + 17, y + card.height() - 9, IntegrationSettingsStyle.SUCCESS);
-            if (CollectPlayers.MODULE_ICON.equals(card.icon())) {
+            if (CollectPlayers.NAME.equals(card.module())) {
                 CollectPlayersIconButton.drawHead(graphics, left + 26, y + 7, 28);
             } else if (card.icon() != null) {
                 graphics.blit(RenderPipelines.GUI_TEXTURED, card.icon(), left + 24, y + 5,
                         0.0F, 0.0F, 32, 32, 32, 32, 32, 32);
-            } else if (card.structureFinder()) {
+            } else if ("Structure Finder".equals(card.module())) {
                 IntegrationSettingsStyle.structureIcon(graphics, left + 24, y + 5);
             } else {
                 IntegrationSettingsStyle.blueprint(graphics, left + 24, y + 5);
@@ -523,6 +527,6 @@ class VanillaIntegrationSettingsScreen extends Screen {
     }
 
     private record Card(int y, int height, int color, Runnable fold, Button enable,
-                        IntegrationSettingsStyle.HoverFade fade, Identifier icon, boolean structureFinder) {}
+                        IntegrationSettingsStyle.HoverFade fade, Identifier icon, String module) {}
     private record TextLine(FormattedCharSequence line, int x, int y, int color) {}
 }

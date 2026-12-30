@@ -8,6 +8,7 @@ import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.PlayerFaceExtractor;
 import net.minecraft.client.gui.components.Tooltip;
+import net.minecraft.client.gui.screens.PauseScreen;
 import net.minecraft.network.chat.Component;
 
 final class CollectPlayersIconButton extends Button {
@@ -16,6 +17,10 @@ final class CollectPlayersIconButton extends Button {
     private static CollectPlayers.ModulePortrait shown;
     private static CollectPlayers.ModulePortrait outgoing;
     private static long changedAt;
+
+    static Button forPauseMenu(Minecraft client, PauseScreen pause, int x, int y) {
+        return new CollectPlayersIconButton(x, y, () -> client.setScreenAndShow(new CollectPlayersScreen(pause)));
+    }
 
     CollectPlayersIconButton(int x, int y, Runnable open) {
         super(x, y, 20, 20, Component.translatable("gui.spark_fix.collect_players.title"),

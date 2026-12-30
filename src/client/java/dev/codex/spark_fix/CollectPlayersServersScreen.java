@@ -8,7 +8,6 @@ import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.ObjectSelectionList;
 import net.minecraft.client.gui.components.Tooltip;
-import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.client.multiplayer.ServerData;
@@ -26,7 +25,7 @@ import java.util.Locale;
 import static dev.codex.spark_fix.CollectPlayersScreen.text;
 
 /** Switch between local server collections, or use the vanilla selector to add one. */
-final class CollectPlayersServersScreen extends Screen {
+final class CollectPlayersServersScreen extends ThemedScreen {
     private final IntegrationSettingsStyle.EmptyState emptyState = new IntegrationSettingsStyle.EmptyState();
     private static final int LIST_TOP = 62;
     private static final int LINK_WIDTH = 39;
@@ -57,7 +56,7 @@ final class CollectPlayersServersScreen extends Screen {
     private Button undoLinkButton;
 
     CollectPlayersServersScreen(CollectPlayersScreen parent) {
-        super(text("servers_title"));
+        super(text("servers_title"), parent);
         this.parent = parent;
     }
 
@@ -218,7 +217,7 @@ final class CollectPlayersServersScreen extends Screen {
         IntegrationSettingsStyle.heading(graphics, font, title, left, 12, panelWidth - countWidth - 6,
                 IntegrationSettingsStyle.Glyph.SERVER);
         if (!count.isEmpty()) graphics.text(font, count, left + panelWidth - countWidth, 12,
-                IntegrationSettingsStyle.ACCENT, false);
+                IntegrationSettingsStyle.ACCENT_INK, false);
         boolean status = linkMessage != null || failed && !rows.isEmpty();
         Component message = linkMessage != null ? linkMessage : status ? loadFailed : hint;
         statusLine.draw(graphics, font, message, left, 25, panelWidth,
@@ -239,7 +238,6 @@ final class CollectPlayersServersScreen extends Screen {
     }
 
     @Override protected void repositionElements() { rebuildWidgets(); }
-    @Override public boolean isPauseScreen() { return false; }
     @Override public void onClose() { minecraft.setScreenAndShow(parent); }
     @Override public void removed() {
         generation++;
@@ -356,7 +354,7 @@ final class CollectPlayersServersScreen extends Screen {
                 int start = labelX + line.markerX;
                 IntegrationSettingsStyle.roundedRect(g, start, nameY - 2, line.markerWidth, 14, 6,
                         IntegrationSettingsStyle.ACCENT_SOFT);
-                g.text(font, marker, start + 5, nameY, IntegrationSettingsStyle.ACCENT_HOVER, false);
+                g.text(font, marker, start + 5, nameY, IntegrationSettingsStyle.ACCENT_INK, false);
             }
             if (line.description != null) g.text(font, line.description, labelX, y + 15, IntegrationSettingsStyle.MUTED, false);
             g.text(font, line.host, labelX, y + (line.description == null ? 23 : 27), IntegrationSettingsStyle.SECONDARY, false);
@@ -371,7 +369,7 @@ final class CollectPlayersServersScreen extends Screen {
             IntegrationSettingsStyle.roundedRect(g, linkX(), linkY(), LINK_WIDTH, linkHeight(), 6,
                     link ? IntegrationSettingsStyle.CONTROL_HOVER : IntegrationSettingsStyle.CONTROL_NORMAL);
             linkCaption.draw(g, font, linkLabel, linkX(), linkY() + (linkHeight() - font.lineHeight + 1) / 2, LINK_WIDTH,
-                    link ? IntegrationSettingsStyle.ACCENT_HOVER : IntegrationSettingsStyle.TITLE, true);
+                    link ? IntegrationSettingsStyle.ACCENT_INK : IntegrationSettingsStyle.TITLE, true);
             if (!hovered || !g.containsPointInScissor(mouseX, mouseY)) return;
             if (link) g.setTooltipForNextFrame(font, linkHelp.wrap(font, linkHint, Math.min(230, line.width)), mouseX, mouseY);
             else if (line.clipped || line.narrow) g.setTooltipForNextFrame(font, line.tooltip(), mouseX, mouseY);

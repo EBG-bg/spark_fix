@@ -7,6 +7,7 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicReference;
 
 /** Persistent user decisions, independent of matcher versions and highlight expiry. */
 public final class StructureExploration {
@@ -26,6 +27,10 @@ public final class StructureExploration {
     private final CompletableFuture<Void> ready;
     private final Map<String, String> byPiece = new HashMap<>();
     private LinkedHashMap<String, Entry> entries = new LinkedHashMap<>();
+    // Only the checklist queue advances this value, including edits kept as failed drafts.
+    private volatile long revision;
+    record Snapshot(long revision, List<Entry> entries) {}
+    long revision() { return revision; }
     private record PendingEdit(Entry before, Entry desired) {
         boolean matches(Entry current) {
             return current != null && current.mergedInto() == null && current.status() == before.status()
@@ -45,13 +50,37 @@ public final class StructureExploration {
     private ScheduledFuture<?> pending;
     private volatile boolean dirty;
     private volatile boolean closed;
+    // Session-only, owned by this world's checklist. Never serialized into the user's records.
+    record Target(String id, String type, int x, int y, int z) {}
+    private final AtomicReference<Target> target = new AtomicReference<>();
+
+    Target target() { return closed ? null : target.get(); }
+
+    void toggleTarget(Entry entry) {
+        if (closed || entry.deleted() || entry.mergedInto() != null) return;
+        Target next = target.updateAndGet(old -> old != null && old.id().equals(entry.id()) ? null
+                : new Target(entry.id(), entry.type(), entry.x(), entry.y(), entry.z()));
+        if (next != null) IO.execute(this::validateTarget); // A visible row may already have merged.
+    }
+
+    /** Only run on the checklist thread, alongside changes to the ID index and pending edits. */
+    private void validateTarget() {
+        Target current = target.get();
+        if (current == null) return;
+        Entry entry = entries.get(current.id());
+        PendingEdit edit = failedEdits.get(current.id());
+        if (entry == null || entry.deleted() || entry.mergedInto() != null
+                || edit != null && edit.matches(entry) && edit.desired().deleted()) {
+            target.compareAndSet(current, null);
+        }
+    }
 
     StructureExploration(Path file) {
         this.file = file;
         long request = BackendOperations.begin("structure.exploration_load");
         ready = CompletableFuture.runAsync(() -> {
             try {
-                entries = CollectionSidecar.readFile(file, Entry.class);
+                entries = MetadataFiles.readFile(file, Entry.class);
                 for (var entry : entries.values()) if (entry.mergedInto() == null)
                     for (String piece : entry.pieces()) byPiece.put(piece, entry.id());
                 BackendOperations.finish("structure.exploration_load", request, entries.isEmpty(), null);
@@ -69,12 +98,16 @@ public final class StructureExploration {
         CompletableFuture.runAsync(() -> {
             ready.join();
             var keys = new LinkedHashSet<String>(); var related = new LinkedHashSet<String>();
+            boolean allKnown = true;
             for (var p : captured) {
                 String key = StructureFinderScanCache.detectionKey(p); keys.add(key);
-                if (byPiece.containsKey(key)) related.add(byPiece.get(key));
+                String owner = byPiece.get(key);
+                if (owner == null) allKnown = false;
+                else related.add(owner);
             }
+            // Each key is indexed to its surviving record when loaded and after every merge.
+            if (allKnown && related.size() == 1) return;
             Entry old = related.stream().map(entries::get).min(Comparator.comparingLong(Entry::firstSeen)).orElse(null);
-            if (old != null && related.size() == 1 && old.pieces().containsAll(keys)) return;
             var representative = captured.getFirst();
             String id = old == null ? UUID.randomUUID().toString() : old.id();
             Status status = old == null ? Status.UNEXPLORED : old.status();
@@ -98,6 +131,8 @@ public final class StructureExploration {
                     old == null ? representative.pos().getY() : old.y(), old == null ? representative.pos().getZ() : old.z(),
                     at, System.currentTimeMillis(), status, favorite, note, deleted, null, List.copyOf(keys));
             entries.put(id, next); for (String key : keys) byPiece.put(key, id);
+            validateTarget();
+            revision++;
             dirty = true;
             if (pending == null && !closed && !IO.isShutdown()) pending = IO.schedule(this::saveObserved, 2, TimeUnit.SECONDS);
         }, IO).whenComplete((unused, failure) -> {
@@ -106,14 +141,19 @@ public final class StructureExploration {
     }
 
     public CompletableFuture<List<Entry>> entries(boolean includeDeleted) {
+        return snapshot(includeDeleted).thenApply(Snapshot::entries);
+    }
+
+    CompletableFuture<Snapshot> snapshot(boolean includeDeleted) {
         return CompletableFuture.supplyAsync(() -> {
             ready.join();
             if (closed) throw new CancellationException("Exploration context changed");
-            return entries.values().stream().map(current -> {
+            var visible = entries.values().stream().map(current -> {
                 PendingEdit draft = failedEdits.get(current.id());
                 return draft != null && draft.matches(current) ? draft.applyTo(current) : current;
             }).filter(e -> includeDeleted || !e.deleted())
                     .sorted(Comparator.comparingLong(Entry::firstSeen).reversed()).toList();
+            return new Snapshot(revision, visible);
         }, IO);
     }
 
@@ -134,7 +174,7 @@ public final class StructureExploration {
     /** Deletes one explored site; its tombstone prevents unchanged rescans from recreating it. */
     public CompletableFuture<Entry> deleteExplored(String id) {
         return edit(id, old -> {
-            if (old.status() != Status.EXPLORED) throw new CollectionOperationException("STRUCTURE_NOT_EXPLORED");
+            if (old.status() != Status.EXPLORED) throw new BackendOperationException("STRUCTURE_NOT_EXPLORED");
             return deleted(old, true);
         });
     }
@@ -152,23 +192,28 @@ public final class StructureExploration {
             // Already accepted writes belong to this checklist even if the world changes.
             Entry old = entries.get(id);
             try {
-                if (old == null || old.mergedInto() != null) throw new CollectionOperationException("STRUCTURE_STALE");
+                if (old == null || old.mergedInto() != null) throw new BackendOperationException("STRUCTURE_STALE");
                 PendingEdit draft = failedEdits.get(id);
-                if (draft != null && !draft.matches(old)) throw new CollectionOperationException("STRUCTURE_RETRY_CONFLICT");
+                if (draft != null && !draft.matches(old)) throw new BackendOperationException("STRUCTURE_RETRY_CONFLICT");
                 Entry next = edit.apply(draft == null ? old : draft.applyTo(old));
                 var staged = new LinkedHashMap<>(entries); staged.put(id, next);
-                try { CollectionSidecar.write(file, staged); }
+                try { MetadataFiles.write(file, staged); }
                 catch (IOException | RuntimeException failure) {
-                    failedEdits.put(id, new PendingEdit(old, next)); manualRetryPending = true; throw failure;
+                    failedEdits.put(id, new PendingEdit(old, next));
+                    manualRetryPending = true;
+                    revision++;
+                    throw failure;
                 }
                 entries = staged; dirty = false;
                 failedEdits.remove(id);
                 manualRetryPending = !failedEdits.isEmpty();
+                revision++;
                 return next;
             } catch (IOException failure) { throw new CompletionException(failure); }
+            finally { validateTarget(); }
         }, IO);
         future.whenComplete((value, failure) -> BackendOperations.finish("structure.exploration_save", request, false,
-                failure != null ? failure : manualRetryPending ? new CollectionOperationException("STRUCTURE_EDIT_PENDING") : null));
+                failure != null ? failure : manualRetryPending ? new BackendOperationException("STRUCTURE_EDIT_PENDING") : null));
         return future.copy();
     }
     private void saveObserved() {
@@ -180,7 +225,7 @@ public final class StructureExploration {
         if (!dirty) return;
         // An automatic observation save must not erase a failed manual edit's retry state.
         long request = failedEdits.isEmpty() ? BackendOperations.begin("structure.exploration_save") : 0;
-        try { CollectionSidecar.write(file, entries); dirty = false;
+        try { MetadataFiles.write(file, entries); dirty = false;
             if (request != 0) BackendOperations.finish("structure.exploration_save", request, entries.isEmpty(), null);
         } catch (IOException | RuntimeException failure) {
             if (request != 0) BackendOperations.finish("structure.exploration_save", request, false, failure);
@@ -196,15 +241,17 @@ public final class StructureExploration {
         var future = CompletableFuture.runAsync(() -> {
             ready.join();
             try {
-                if (failedEdits.isEmpty() && !dirty) throw new CollectionOperationException("STRUCTURE_NOTHING_TO_RETRY");
+                if (failedEdits.isEmpty() && !dirty) throw new BackendOperationException("STRUCTURE_NOTHING_TO_RETRY");
                 var staged = new LinkedHashMap<>(entries);
                 for (var edit : failedEdits.values()) {
                     Entry current = staged.get(edit.before().id());
-                    if (!edit.matches(current)) throw new CollectionOperationException("STRUCTURE_RETRY_CONFLICT");
+                    if (!edit.matches(current)) throw new BackendOperationException("STRUCTURE_RETRY_CONFLICT");
                     staged.put(current.id(), edit.applyTo(current));
                 }
-                CollectionSidecar.write(file, staged);
+                MetadataFiles.write(file, staged);
                 entries = staged; dirty = false; failedEdits.clear(); manualRetryPending = false;
+                validateTarget();
+                revision++;
             } catch (IOException failure) { throw new CompletionException(failure); }
         }, IO);
         future.whenComplete((unused, failure) -> BackendOperations.finish("structure.exploration_save", request, false, failure));
@@ -212,6 +259,7 @@ public final class StructureExploration {
     }
     void close() {
         closed = true;
+        target.set(null);
         IO.execute(() -> {
             if (pending != null) { pending.cancel(false); pending = null; }
             if (!ready.isCompletedExceptionally()) saveObserved();

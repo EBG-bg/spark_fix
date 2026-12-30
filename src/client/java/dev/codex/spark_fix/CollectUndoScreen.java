@@ -17,7 +17,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /** Lists recent batch-stamp and manual head-link operations for the active server and lets the player undo them. */
-final class CollectUndoScreen extends Screen {
+final class CollectUndoScreen extends ThemedScreen {
     private final IntegrationSettingsStyle.EmptyState emptyState = new IntegrationSettingsStyle.EmptyState();
     private static final DateTimeFormatter TIME_FORMAT = DateTimeFormatter.ofPattern("MM-dd HH:mm:ss")
             .withZone(ZoneId.systemDefault());
@@ -35,7 +35,7 @@ final class CollectUndoScreen extends Screen {
     private int scrollOffset;
 
     CollectUndoScreen(Screen parent, String serverKey) {
-        super(Component.translatable("config.spark_fix.collect.undo.title"));
+        super(Component.translatable("config.spark_fix.collect.undo.title"), parent);
         this.parent = parent;
         this.serverKey = serverKey;
     }
@@ -63,7 +63,7 @@ final class CollectUndoScreen extends Screen {
         if (loading || serverKey == null) return;
         loading = true;
         status = Component.translatable("config.spark_fix.operation.running");
-        statusColor = IntegrationSettingsStyle.ACCENT;
+        statusColor = IntegrationSettingsStyle.ACCENT_INK;
         collector.undoActions(serverKey).whenComplete((list, error) -> minecraft.execute(() -> {
             if (minecraft.gui.screen() != this) return;
             loading = false;
@@ -109,7 +109,7 @@ final class CollectUndoScreen extends Screen {
         if (applying || !action.available()) return;
         applying = true;
         status = Component.translatable("config.spark_fix.operation.running");
-        statusColor = IntegrationSettingsStyle.ACCENT;
+        statusColor = IntegrationSettingsStyle.ACCENT_INK;
         rebuildActionButtons();
         collector.undoAction(minecraft, serverKey, action.token()).whenComplete((ignored, error) -> minecraft.execute(() -> {
             if (minecraft.gui.screen() != this) return;

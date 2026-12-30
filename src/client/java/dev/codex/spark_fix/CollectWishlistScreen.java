@@ -120,7 +120,7 @@ final class CollectWishlistScreen extends CollectionCardScreen {
         int generation = ++loadRequest;
         loading = true;
         status = Component.translatable("config.spark_fix.operation.running");
-        statusColor = IntegrationSettingsStyle.ACCENT;
+        statusColor = IntegrationSettingsStyle.ACCENT_INK;
         updateButtons();
         collector.wishlist(serverKey).whenCompleteAsync((snap, error) -> {
             if (generation != loadRequest || minecraft.gui.screen() != this) return;
@@ -194,7 +194,7 @@ final class CollectWishlistScreen extends CollectionCardScreen {
         if (loading || mutating) return;
         mutating = true;
         status = Component.translatable("config.spark_fix.operation.running");
-        statusColor = IntegrationSettingsStyle.ACCENT;
+        statusColor = IntegrationSettingsStyle.ACCENT_INK;
         updateButtons();
         operation.get().whenCompleteAsync((ignored, error) -> {
             mutating = false;

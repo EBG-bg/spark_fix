@@ -55,7 +55,7 @@ final class CollectedPlayerIdentity {
         if (!player.stamped()) time = text("filter_todo");
         else if (player.stamp() == null || player.stamp().atMillis() <= 0) time = text("detail_stamp_date_unknown");
         else time = text("detail_stamp_date", DATE.format(Instant.ofEpochMilli(player.stamp().atMillis())));
-        date = new Line(time, player.stamped() ? SUCCESS : ACCENT);
+        date = new Line(time, player.stamped() ? SUCCESS : ACCENT_INK);
     }
 
     String initial() { return initial; }

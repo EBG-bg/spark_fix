@@ -52,8 +52,19 @@ record CollectedDisplayText(List<Span> runs) {
         }
     }
 
+    static CollectedDisplayText readTab(Component text, String account) {
+        // Plain account labels carry no nickname or styling. Styled and legacy-formatted names still need parsing.
+        if (text != null && account.equals(text.tryCollapseToString()) && account.length() <= 128
+                && Capture.isPlain(account) && account.equals(account.strip())) return null;
+        return read(text);
+    }
+
     static CollectedDisplayText read(Component text) {
         if (text == null) return null;
+        String literal = text.tryCollapseToString();
+        if (literal != null && literal.length() <= LIMIT && Capture.isPlain(literal)) {
+            return literal.isBlank() ? null : new CollectedDisplayText(List.of(new Span(literal, null, 0)));
+        }
         var builder = new Capture();
         text.visit((style, value) -> {
             builder.append(value, style);

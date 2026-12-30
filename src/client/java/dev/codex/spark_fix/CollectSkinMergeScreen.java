@@ -10,6 +10,7 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
+import net.minecraft.util.FormattedCharSequence;
 import org.lwjgl.glfw.GLFW;
 
 import java.time.Instant;
@@ -26,16 +27,14 @@ import java.util.function.Consumer;
 import static dev.codex.spark_fix.CollectPlayersScreen.text;
 
 /** Multi-select skin history grouping, representative selection, member inspection, and reversible unmerging. */
-final class CollectSkinMergeScreen extends Screen {
-    private static final int MERGE_ROW = 0xA5365068;
-    private static final int MERGE_ROW_HOVER = 0xC64B6E88;
-    private static final int MERGE_ROW_SELECTED = 0xD25581A0;
+final class CollectSkinMergeScreen extends ThemedScreen {
     private static final DateTimeFormatter DATE_FMT = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm")
             .withZone(ZoneId.systemDefault());
 
     private final Screen parent;
     private final String serverKey;
     private CollectedPlayerStore.Player player;
+    private IntegrationSettingsStyle.Initial fallback;
     private final Consumer<List<CollectedSkinHistory.Entry>> onUpdated;
     private final CollectPlayers collector = CollectPlayers.get();
     private CollectedPlayerTextures textures;
@@ -46,7 +45,12 @@ final class CollectSkinMergeScreen extends Screen {
     private List<CollectedSkinHistory.Entry> inspectedMembers = List.of();
     private final List<EntryCard> cards = new ArrayList<>();
     private List<CollectedSkinHistory.Entry> cardSource = List.of();
-    private int cardWindowStart = -1, cardWindowEnd = -1;
+    private int cardOffset = -1;
+    private final Component keepLabel = text("skin_merge_is_keep");
+    private final Component chooseLabel = text("skin_merge_set_keep");
+    private final Component membersLabel = text("skin_merge_members");
+    private int keepWidth, membersWidth;
+    private String statusLine, emptyLabel;
     private Button mergeBtn, clearSelBtn, refreshBtn, unmergeBtn, exitMembersBtn;
     private Component status = Component.empty();
     private int statusColor = IntegrationSettingsStyle.SECONDARY;
@@ -61,7 +65,7 @@ final class CollectSkinMergeScreen extends Screen {
     CollectSkinMergeScreen(Screen parent, String serverKey, CollectedPlayerStore.Player player,
                            List<CollectedSkinHistory.Entry> initialEntries,
                            Consumer<List<CollectedSkinHistory.Entry>> onUpdated) {
-        super(text("skin_merge_title", player.name().isEmpty() ? player.key() : player.name()));
+        super(text("skin_merge_title", player.name().isEmpty() ? player.key() : player.name()), parent);
         this.parent = parent;
         this.serverKey = serverKey;
         this.player = player;
@@ -81,6 +85,9 @@ final class CollectSkinMergeScreen extends Screen {
         int left = panelLeft + 14;
         int contentWidth = Math.max(1, panelWidth - 28);
 
+        keepWidth = Math.clamp(Math.max(font.width(keepLabel), font.width(chooseLabel)) + 10, 52, 72);
+        membersWidth = Math.clamp(font.width(membersLabel) + 10, 52, 72);
+        emptyLabel = IntegrationSettingsStyle.fit(font, text("history_empty").getString(), Math.max(1, panelWidth - 36));
         viewportTop = 64;
         viewportBottom = Math.max(viewportTop + 24, height - 42);
         int footerY = height - 30;
@@ -124,10 +131,8 @@ final class CollectSkinMergeScreen extends Screen {
     private void syncPlayer() {
         var target = collector.target();
         if (target == null || !serverKey.equals(target.key())) return;
-        collector.views().stream()
-                .filter(v -> v.player().key().equals(player.key()))
-                .findFirst()
-                .ifPresent(v -> player = v.player());
+        var row = collector.findView(player.key());
+        if (row != null) player = row.player();
     }
 
     private void reloadHistory() {
@@ -135,7 +140,7 @@ final class CollectSkinMergeScreen extends Screen {
         int generation = ++requestId;
         busy = true;
         status = Component.translatable("config.spark_fix.operation.running");
-        statusColor = IntegrationSettingsStyle.ACCENT;
+        statusColor = IntegrationSettingsStyle.ACCENT_INK;
         updateButtons();
         collector.retryHistory(serverKey, player).whenComplete((list, error) -> minecraft.execute(() -> {
             if (generation != requestId || minecraft.gui.screen() != this) return;
@@ -185,7 +190,6 @@ final class CollectSkinMergeScreen extends Screen {
             selectedKeys.add(key);
             if (keepKey == null) keepKey = key;
         }
-        rebuildCards();
         updateButtons();
     }
 
@@ -194,14 +198,12 @@ final class CollectSkinMergeScreen extends Screen {
         String key = entry.markKey();
         selectedKeys.add(key);
         keepKey = key;
-        rebuildCards();
         updateButtons();
     }
 
     private void clearSelection() {
         selectedKeys.clear();
         keepKey = null;
-        rebuildCards();
         updateButtons();
     }
 
@@ -212,7 +214,7 @@ final class CollectSkinMergeScreen extends Screen {
         String keep = keepKey;
         List<String> keys = List.copyOf(selectedKeys);
         status = Component.translatable("config.spark_fix.operation.running");
-        statusColor = IntegrationSettingsStyle.ACCENT;
+        statusColor = IntegrationSettingsStyle.ACCENT_INK;
         updateButtons();
         collector.mergeSkins(serverKey, player, keep, keys).whenComplete((updated, error) -> minecraft.execute(() -> {
             if (generation != requestId || minecraft.gui.screen() != this) return;
@@ -246,7 +248,7 @@ final class CollectSkinMergeScreen extends Screen {
         busy = true;
         String key = entry.markKey();
         status = Component.translatable("config.spark_fix.operation.running");
-        statusColor = IntegrationSettingsStyle.ACCENT;
+        statusColor = IntegrationSettingsStyle.ACCENT_INK;
         updateButtons();
         collector.skinMergeMembers(serverKey, player, key).whenComplete((members, error) -> minecraft.execute(() -> {
             if (generation != requestId || minecraft.gui.screen() != this) return;
@@ -262,7 +264,7 @@ final class CollectSkinMergeScreen extends Screen {
                     statusColor = IntegrationSettingsStyle.SECONDARY;
                 } else {
                     status = text("skin_merge_members_count", inspectedMembers.size());
-                    statusColor = IntegrationSettingsStyle.ACCENT;
+                    statusColor = IntegrationSettingsStyle.ACCENT_INK;
                 }
                 targetScroll = scroll = 0;
             }
@@ -287,7 +289,7 @@ final class CollectSkinMergeScreen extends Screen {
         busy = true;
         String key = inspectingKey;
         status = Component.translatable("config.spark_fix.operation.running");
-        statusColor = IntegrationSettingsStyle.ACCENT;
+        statusColor = IntegrationSettingsStyle.ACCENT_INK;
         updateButtons();
         collector.unmergeSkins(serverKey, player, key).whenComplete((updated, error) -> minecraft.execute(() -> {
             if (generation != requestId || minecraft.gui.screen() != this) return;
@@ -312,6 +314,8 @@ final class CollectSkinMergeScreen extends Screen {
     }
 
     private void updateButtons() {
+        statusLine = IntegrationSettingsStyle.fit(font, status.getString(), panelWidth - 28);
+        for (EntryCard card : cards) card.updateSelection();
         boolean inMembers = inspectingKey != null;
         if (mergeBtn != null) {
             mergeBtn.visible = !inMembers;
@@ -340,8 +344,9 @@ final class CollectSkinMergeScreen extends Screen {
         dragSelection.reset();
         for (EntryCard c : cards) c.detach();
         cards.clear();
-        cardWindowStart = cardWindowEnd = -1;
+        cardOffset = -1;
         cardSource = inspectingKey != null ? inspectedMembers : entries;
+        fallback = IntegrationSettingsStyle.Initial.of(player.key(), player.name());
         int totalHeight = Math.max(0, cardSource.size() * (EntryCard.HEIGHT + EntryCard.GAP) - EntryCard.GAP);
         maxScroll = Math.max(0, totalHeight - (viewportBottom - viewportTop));
         targetScroll = Math.clamp(targetScroll, 0, maxScroll);
@@ -352,20 +357,16 @@ final class CollectSkinMergeScreen extends Screen {
     private void syncCardButtons() {
         int step = EntryCard.HEIGHT + EntryCard.GAP;
         int offset = Math.max(0, (int) Math.round(scroll));
+        if (offset == cardOffset) return;
+        cardOffset = offset;
         int first = Math.min(cardSource.size(), offset / step);
         int end = Math.min(cardSource.size(),
                 (offset + Math.max(1, viewportBottom - viewportTop) + step - 1) / step);
-        if (first != cardWindowStart || end != cardWindowEnd) {
-            for (EntryCard card : cards) card.detach();
-            cards.clear();
-            int contentWidth = Math.max(1, panelWidth - 36);
-            boolean memberMode = inspectingKey != null;
-            for (int i = first; i < end; i++) {
-                cards.add(new EntryCard(cardSource.get(i), i, cardSource.size(), memberMode, i * step, contentWidth));
-            }
-            cardWindowStart = first;
-            cardWindowEnd = end;
-        }
+        // Keep the overlap so scrolling one row only creates one new set of widgets.
+        while (!cards.isEmpty() && cards.getFirst().index < first) cards.removeFirst().detach();
+        while (!cards.isEmpty() && cards.getLast().index >= end) cards.removeLast().detach();
+        while (!cards.isEmpty() && cards.getFirst().index > first) cards.addFirst(new EntryCard(cards.getFirst().index - 1));
+        for (int i = first + cards.size(); i < end; i++) cards.add(new EntryCard(i));
         int left = panelLeft + 14;
         for (EntryCard c : cards) c.position(left, viewportTop + c.y - offset);
     }
@@ -455,15 +456,6 @@ final class CollectSkinMergeScreen extends Screen {
             if (selected) { selectedKeys.add(key); if (keepKey == null) keepKey = key; }
             else { selectedKeys.remove(key); if (Objects.equals(keepKey, key)) keepKey = selectedKeys.isEmpty() ? null : selectedKeys.iterator().next(); }
         })) {
-            for (var card : cards) {
-                if (card.selectBtn == null) continue;
-                String label = selectedKeys.contains(card.entry.markKey()) ? "✓" : "";
-                if (!label.equals(card.selectBtn.getMessage().getString())) card.selectBtn.setMessage(Component.literal(label));
-                boolean keep = Objects.equals(keepKey, card.entry.markKey());
-                Component keepLabel = text(keep ? "skin_merge_is_keep" : "skin_merge_set_keep");
-                if (!keepLabel.equals(card.keepBtn.getMessage())) card.keepBtn.setMessage(keepLabel);
-                card.keepBtn.active = !busy && !keep;
-            }
             updateButtons();
         }
     }
@@ -505,8 +497,8 @@ final class CollectSkinMergeScreen extends Screen {
 
         super.extractRenderState(g, mx, my, delta);
 
-        if (!status.getString().isEmpty()) {
-            g.text(font, IntegrationSettingsStyle.fit(font, status.getString(), panelWidth - 28),
+        if (!statusLine.isEmpty()) {
+            g.text(font, statusLine,
                     panelLeft + 14, 42, statusColor, false);
         }
 
@@ -514,11 +506,11 @@ final class CollectSkinMergeScreen extends Screen {
         int contentWidth = Math.max(1, panelWidth - 36);
         g.enableScissor(left - 2, viewportTop, left + contentWidth + 4, viewportBottom);
         if (cards.isEmpty() && !busy) {
-            g.centeredText(font, IntegrationSettingsStyle.fit(font, text("history_empty").getString(), contentWidth),
+            g.centeredText(font, emptyLabel,
                     panelLeft + panelWidth / 2, viewportTop + 20, IntegrationSettingsStyle.SECONDARY);
         } else {
             for (EntryCard c : cards) {
-                int drawY = viewportTop + c.y - (int) Math.round(scroll);
+                int drawY = viewportTop + c.y - cardOffset;
                 if (drawY + c.height < viewportTop || drawY > viewportBottom) continue;
                 c.render(g, left, drawY, mx, my, delta);
             }
@@ -542,11 +534,6 @@ final class CollectSkinMergeScreen extends Screen {
     }
 
     @Override
-    public boolean isPauseScreen() {
-        return false;
-    }
-
-    @Override
     public void removed() {
         dragSelection.reset();
         if (textures != null) textures.clear();
@@ -555,36 +542,56 @@ final class CollectSkinMergeScreen extends Screen {
     private final class EntryCard {
         static final int HEIGHT = 46, GAP = 5;
         final CollectedSkinHistory.Entry entry;
-        final int index, total, y, width, height = HEIGHT;
+        final int index, y, width, height = HEIGHT;
         final boolean memberMode;
         final Button selectBtn, keepBtn, membersBtn;
+        final CollectPlayers.ModulePortrait portrait;
+        final CollectedPlayerStore.SkinMark mark;
+        final String normalTitle, keepTitle, metadata;
+        final String overflow;
+        private List<FormattedCharSequence> tooltip;
+        boolean selected, keep;
 
-        EntryCard(CollectedSkinHistory.Entry entry, int index, int total, boolean memberMode, int y, int width) {
-            this.entry = entry;
+        EntryCard(int index) {
             this.index = index;
-            this.total = total;
-            this.memberMode = memberMode;
-            this.y = y;
-            this.width = width;
-            if (!memberMode) {
-                boolean selected = selectedKeys.contains(entry.markKey());
-                boolean isKeep = Objects.equals(keepKey, entry.markKey());
-                selectBtn = addWidget(new SettingsButton(0, 0, 22, 18,
-                        Component.literal(selected ? "✓" : ""), () -> toggleSelect(entry)));
-                selectBtn.active = !busy;
-                int keepW = Math.min(72, Math.max(52, font.width(text(isKeep ? "skin_merge_is_keep" : "skin_merge_set_keep")) + 10));
-                keepBtn = addWidget(new SettingsButton(0, 0, keepW, 18,
-                        text(isKeep ? "skin_merge_is_keep" : "skin_merge_set_keep"), () -> setKeep(entry)));
-                keepBtn.active = !busy && !isKeep;
-                int memW = Math.min(72, Math.max(52, font.width(text("skin_merge_members")) + 10));
-                membersBtn = addWidget(new SettingsButton(0, 0, memW, 18,
-                        text("skin_merge_members"), () -> openMembers(entry)));
-                membersBtn.active = !busy;
+            entry = cardSource.get(index);
+            memberMode = inspectingKey != null;
+            y = index * (HEIGHT + GAP);
+            width = Math.max(1, panelWidth - 36);
+            if (memberMode) {
+                selectBtn = keepBtn = membersBtn = null;
             } else {
-                selectBtn = null;
-                keepBtn = null;
-                membersBtn = null;
+                selectBtn = addWidget(new SettingsButton(0, 0, 22, 18, Component.empty(), () -> toggleSelect(entry)));
+                keepBtn = addWidget(new SettingsButton(0, 0, keepWidth, 18, chooseLabel, () -> setKeep(entry)));
+                membersBtn = addWidget(new SettingsButton(0, 0, membersWidth, 18, membersLabel, () -> openMembers(entry)));
+                updateSelection();
             }
+            var skin = entry.skin() == null ? null : new CollectedPlayerStore.Preview(entry.skin(), entry.firstSeen());
+            portrait = new CollectPlayers.ModulePortrait(skin, entry.preview());
+            mark = player.skinMark(entry.markKey());
+            int textWidth = Math.max(1, width - (memberMode ? 54 : 90 + keepWidth + membersWidth));
+            String kind = text("history_" + entry.kind(), index + 1, cardSource.size()).getString();
+            String number = (index + 1) + " / " + cardSource.size();
+            normalTitle = font.width(kind) <= textWidth ? kind : IntegrationSettingsStyle.fit(font, number, textWidth);
+            String withKeep = kind + "  ·  " + keepLabel.getString();
+            keepTitle = !memberMode && font.width(withKeep) <= textWidth ? withKeep : normalTitle;
+            String date = DATE_FMT.format(Instant.ofEpochMilli(entry.firstSeen()));
+            String details = date + "  ·  " + text(CollectionSkinTile.markLabel(mark)).getString();
+            metadata = font.width(details) <= textWidth ? details : font.width(date) <= textWidth ? date
+                    : IntegrationSettingsStyle.fit(font, date.substring(0, date.indexOf(' ')), textWidth);
+            overflow = normalTitle.equals(kind) && metadata.equals(details) ? null : kind + "\n" + details;
+        }
+
+        void updateSelection() {
+            if (memberMode) return;
+            boolean checked = selectedKeys.contains(entry.markKey());
+            boolean representative = Objects.equals(keepKey, entry.markKey());
+            if (checked != selected) selectBtn.setMessage(checked ? Component.literal("✓") : Component.empty());
+            if (representative != keep) keepBtn.setMessage(representative ? keepLabel : chooseLabel);
+            selected = checked;
+            keep = representative;
+            selectBtn.active = membersBtn.active = !busy;
+            keepBtn.active = !busy && !keep;
         }
 
         void detach() {
@@ -617,43 +624,31 @@ final class CollectSkinMergeScreen extends Screen {
         }
 
         void render(GuiGraphicsExtractor g, int left, int top, int mx, int my, float delta) {
-            boolean selected = !memberMode && selectedKeys.contains(entry.markKey());
-            boolean isKeep = !memberMode && Objects.equals(keepKey, entry.markKey());
             boolean hovered = mx >= left && mx < left + width && my >= top && my < top + height;
-            int bg = selected ? MERGE_ROW_SELECTED : hovered ? MERGE_ROW_HOVER : MERGE_ROW;
+            int bg = selected ? IntegrationSettingsStyle.FINDER_ROW_SELECTED : hovered ? IntegrationSettingsStyle.FINDER_ROW_HOVER : IntegrationSettingsStyle.FINDER_ROW;
             IntegrationSettingsStyle.roundedRect(g, left, top, width, height, 6, bg);
-            if (isKeep) {
+            if (keep) {
                 g.fill(left + 2, top + 6, left + 4, top + height - 6, IntegrationSettingsStyle.ACCENT);
             }
             int avatarX = memberMode ? left + 8 : left + 36;
             int avatarY = top + 9;
             int avatarSize = 28;
-            var skinPreview = entry.skin() == null ? null : new CollectedPlayerStore.Preview(entry.skin(), entry.firstSeen());
-            var portrait = new CollectPlayers.ModulePortrait(skinPreview, entry.preview());
             if (!textures.drawLayeredHead(g, portrait, avatarX, avatarY, avatarSize)) {
-                textures.drawPortrait(g, entry.preview(), avatarX, avatarY, avatarSize);
+                fallback.draw(g, font, avatarX + 1, avatarY + 1);
             }
-            var mark = player.skinMark(entry.markKey());
             if (mark != null) {
                 CollectionSkinTile.badge(g, avatarX + avatarSize - 7, avatarY + avatarSize - 7, mark);
             }
 
             int textX = avatarX + avatarSize + 8;
-            int rightReserve = memberMode ? 10 : (keepBtn.getWidth() + membersBtn.getWidth() + 18);
-            int textW = Math.max(1, width - (textX - left) - rightReserve);
+            g.text(font, keep ? keepTitle : normalTitle, textX, top + 9, IntegrationSettingsStyle.TITLE, false);
+            g.text(font, metadata, textX, top + 24, selected ? IntegrationSettingsStyle.MUTED : IntegrationSettingsStyle.SECONDARY, false);
 
-            String kind = text("history_" + entry.kind(), index + 1, total).getString();
-            if (isKeep) kind += "  ·  " + text("skin_merge_is_keep").getString();
-            g.text(font, IntegrationSettingsStyle.fit(font, kind, textW), textX, top + 9,
-                    IntegrationSettingsStyle.TITLE, false);
-
-            String markKey = mark == CollectedPlayerStore.SkinMark.STAMPED ? "skin_mark_stamped"
-                    : mark == CollectedPlayerStore.SkinMark.IGNORED ? "skin_mark_ignored" : "skin_mark_none";
-            String meta = DATE_FMT.format(Instant.ofEpochMilli(entry.firstSeen()))
-                    + "  ·  " + text(markKey).getString();
-            g.text(font, IntegrationSettingsStyle.fit(font, meta, textW), textX, top + 24,
-                    IntegrationSettingsStyle.SECONDARY, false);
-
+            if (overflow != null && hovered && my >= viewportTop && my < viewportBottom
+                    && mx >= avatarX && (memberMode || mx < keepBtn.getX()) && !dragSelection.pending()) {
+                if (tooltip == null) tooltip = font.split(Component.literal(overflow), Math.min(240, width));
+                g.setTooltipForNextFrame(font, tooltip, mx, my);
+            }
             if (selectBtn != null && selectBtn.visible) selectBtn.extractRenderState(g, mx, my, delta);
             if (keepBtn != null && keepBtn.visible) keepBtn.extractRenderState(g, mx, my, delta);
             if (membersBtn != null && membersBtn.visible) membersBtn.extractRenderState(g, mx, my, delta);

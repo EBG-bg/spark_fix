@@ -6,51 +6,29 @@ package dev.codex.spark_fix;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.gui.screens.Screen;
 
-import java.lang.reflect.Constructor;
-
 /** Selects the enhanced screen only when the optional owo library is present. */
 public final class IntegrationSettingsRouter {
-    private static final String OWO_SCREEN =
-            "dev.codex.spark_fix.OwoIntegrationSettingsScreen";
-
     private IntegrationSettingsRouter() {
     }
 
     public static Screen create(Screen parent) {
-        if (FabricLoader.getInstance().isModLoaded("owo")) {
-            try {
-                Class<?> screenClass = Class.forName(OWO_SCREEN, true,
-                        IntegrationSettingsRouter.class.getClassLoader());
-                Constructor<?> constructor = screenClass.getDeclaredConstructor(Screen.class);
-                constructor.setAccessible(true);
-                Object screen = constructor.newInstance(parent);
-                if (screen instanceof Screen owoScreen) {
-                    return owoScreen;
-                }
-            } catch (ReflectiveOperationException | LinkageError exception) {
-                SparkFixClient.LOGGER.warn(
-                        "Could not load optional owo integration settings screen; using vanilla UI.",
-                        exception
-                );
-            }
-        }
-
-        return new VanillaIntegrationSettingsScreen(parent);
+        Screen enhanced = optional(parent, "dev.codex.spark_fix.OwoIntegrationSettingsScreen");
+        return enhanced != null ? enhanced : new VanillaIntegrationSettingsScreen(parent);
     }
 
     public static Screen createLitematica(Screen parent) {
-        if (FabricLoader.getInstance().isModLoaded("owo")) {
-            try {
-                Class<?> screenClass = Class.forName("dev.codex.spark_fix.OwoLitematicaSettingsScreen", true,
-                        IntegrationSettingsRouter.class.getClassLoader());
-                Constructor<?> constructor = screenClass.getDeclaredConstructor(Screen.class);
-                constructor.setAccessible(true);
-                Object screen = constructor.newInstance(parent);
-                if (screen instanceof Screen owoScreen) return owoScreen;
-            } catch (ReflectiveOperationException | LinkageError exception) {
-                SparkFixClient.LOGGER.warn("Could not load optional owo Litematica settings screen", exception);
-            }
+        Screen enhanced = optional(parent, "dev.codex.spark_fix.OwoLitematicaSettingsScreen");
+        return enhanced != null ? enhanced : new VanillaLitematicaSettingsScreen(parent);
+    }
+
+    private static Screen optional(Screen parent, String name) {
+        if (!FabricLoader.getInstance().isModLoaded("owo")) return null;
+        try {
+            return Class.forName(name, true, IntegrationSettingsRouter.class.getClassLoader())
+                    .asSubclass(Screen.class).getDeclaredConstructor(Screen.class).newInstance(parent);
+        } catch (ReflectiveOperationException | ClassCastException | LinkageError exception) {
+            SparkFixClient.LOGGER.warn("Could not load {}. Using vanilla settings.", name, exception);
+            return null;
         }
-        return new VanillaLitematicaSettingsScreen(parent);
     }
 }

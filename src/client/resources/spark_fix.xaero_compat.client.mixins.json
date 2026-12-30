@@ -1,10 +1,20 @@
 {
   "required": false,
-  "plugin": "dev.codex.spark_fix.mixin.client.XaeroMixinPlugin",
+  "plugin": "dev.codex.spark_fix.mixin.client.PatchMonitorMixinPlugin",
   "package": "dev.codex.spark_fix.mixin.client",
   "compatibilityLevel": "JAVA_25",
   "client": [
-    "XaeroGuiWaypointsMixin"
+    "XaeroGuiWaypointsMixin",
+    "XaeroRadarListMixin",
+    "XaeroRadarUpdateMixin",
+    "XaeroRadarRuleMixin",
+    "XaeroRadarCategoryMixin",
+    "XaeroRadarResolverMixin",
+    "XaeroRegionLookupMixin",
+    "XaeroBiomeBlendAccessor",
+    "XaeroBlockTintMixin",
+    "XaeroChunkFlagAccessor",
+    "XaeroMapWriterMixin"
   ],
   "injectors": {
     "defaultRequire": 0

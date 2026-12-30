@@ -103,8 +103,8 @@ public final class TextureFaultJournal {
             long saving;
             synchronized (TextureFaultJournal.class) {
                 pending = null;
-                if (file == null) throw new CollectionOperationException("DIAGNOSTIC_NOT_READY");
-                if (unreadable) throw new CollectionOperationException("DIAGNOSTIC_JOURNAL_UNREADABLE");
+                if (file == null) throw new BackendOperationException("DIAGNOSTIC_NOT_READY");
+                if (unreadable) throw new BackendOperationException("DIAGNOSTIC_JOURNAL_UNREADABLE");
                 if (revision == savedRevision) {
                     BackendOperations.finish("diagnostic.faults.save", request, FAULTS.isEmpty(), null);
                     return file;
@@ -112,7 +112,7 @@ public final class TextureFaultJournal {
                 entries = new ArrayList<>(FAULTS.values()); saving = revision;
             }
             byte[] bytes = encode(entries);
-            CollectedPlayerStore.write(file, bytes);
+            MetadataFiles.replace(file, bytes);
             synchronized (TextureFaultJournal.class) {
                 savedRevision = saving;
                 if (revision != saving && pending == null && !IO.isShutdown())

@@ -11,7 +11,9 @@ import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
+import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
 import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.client.gui.screens.PauseScreen;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -41,12 +43,22 @@ public final class SparkFixClient implements ClientModInitializer {
             }
         });
         SparkFixConfig.load();
+        RuntimeMetrics.register();
+        SparkFixQuickSearchScreen.register();
         ItemTextureDiagnostics.register();
         StructureFinderXaeroBridge.register();
         if (SparkFixConfig.adofaigoEnabledAtStartup()) AdofoigoLaunchHud.register();
         if (SparkFixConfig.structureFinderEnabledAtStartup()) StructureFinder.register();
-        CollectPlayers.register();
-        CollectHeadHighlight.register();
+        // The pause-menu shortcut for Structure Finder is independent of collection ownership.
+        ScreenEvents.AFTER_INIT.register((client, screen, width, height) -> {
+            if (screen instanceof PauseScreen pause) PauseMenuTools.add(client, pause);
+        });
+        if (SettingsContract.collectionReplaced()) {
+            LOGGER.info("Detected collect_players. Skipping SparkFix's built-in collection module.");
+        } else {
+            CollectPlayers.register();
+            CollectHeadHighlight.register();
+        }
         if (FabricLoader.getInstance().isModLoaded("roughlyenoughitems")) {
             BridgeConfig.load();
             if (SparkFixConfig.reiRecipeBridgeEnabledAtStartup()) {
@@ -62,6 +74,7 @@ public final class SparkFixClient implements ClientModInitializer {
         );
         ClientPlayConnectionEvents.DISCONNECT.register((connection, client) -> SteamLauncher.cancelPendingLaunch());
         ClientLifecycleEvents.CLIENT_STOPPING.register(client -> SteamLauncher.cancelPendingLaunch());
+        ClientLifecycleEvents.CLIENT_STOPPING.register(client -> SparkFixConfig.flushPendingSaves());
     }
 
     // SPDX-SnippetBegin

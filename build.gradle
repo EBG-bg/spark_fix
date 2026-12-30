@@ -42,6 +42,7 @@ dependencies {
     // Optional compatibility targets. These are available while compiling but
     // remain optional at runtime and are never bundled into spark_fix.
     clientCompileOnly "maven.modrinth:axiom:${project.axiom_version}"
+    clientCompileOnly "maven.modrinth:flashback:${project.flashback_version}"
     clientCompileOnly "me.shedaniel:RoughlyEnoughItems-api-fabric:${project.rei_version}"
     clientCompileOnly "me.shedaniel:RoughlyEnoughItems-default-plugin-fabric:${project.rei_version}"
     clientCompileOnly "me.shedaniel:RoughlyEnoughItems-fabric:${project.rei_version}"
@@ -50,6 +51,7 @@ dependencies {
     clientCompileOnly "me.shedaniel.cloth:basic-math:${project.basic_math_version}"
     clientCompileOnly "maven.modrinth:modmenu:${project.modmenu_version}"
     clientCompileOnly "maven.modrinth:xaeros-minimap:${project.xaero_minimap_version}"
+    clientCompileOnly "maven.modrinth:xaeros-world-map:${project.xaero_world_map_version}"
     // Optional enhanced settings UI. The runtime screen is loaded reflectively;
     // spark_fix falls back to its vanilla UI when owo is not installed.
     clientCompileOnly "maven.modrinth:owo-lib:${project.owo_version}"

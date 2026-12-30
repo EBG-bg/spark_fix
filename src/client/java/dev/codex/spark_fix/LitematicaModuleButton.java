@@ -93,11 +93,12 @@ final class LitematicaModuleButton extends AbstractWidget {
             graphics.blit(icon.get(), x + 3, y + 3, SIZE - 6, SIZE - 6, 0, 1, 0, 1);
         } else {
             String initials = module.id().substring(0, Math.min(2, module.id().length())).toUpperCase(Locale.ROOT);
-            graphics.centeredText(Minecraft.getInstance().font, Component.literal(initials), x + SIZE / 2, y + 6, 0xFFFFFFFF);
+            graphics.centeredText(Minecraft.getInstance().font, Component.literal(initials), x + SIZE / 2, y + 6,
+                    IntegrationSettingsStyle.TITLE);
         }
         int badgeX = x + SIZE - 10;
         int badgeY = y + SIZE - 10;
-        IntegrationSettingsStyle.roundedRect(graphics, badgeX - 1, badgeY - 1, 11, 11, 4, 0xB83A5268);
+        IntegrationSettingsStyle.roundedRect(graphics, badgeX - 1, badgeY - 1, 11, 11, 4, IntegrationSettingsStyle.SHEET);
         int color = shown ? IntegrationSettingsStyle.SUCCESS : IntegrationSettingsStyle.CONTROL_ERROR;
         if (shown) {
             for (int i = 0; i < 3; i++) graphics.fill(badgeX + i, badgeY + 3 + i, badgeX + i + 2, badgeY + 5 + i, color);
